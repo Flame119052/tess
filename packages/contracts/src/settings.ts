@@ -1,6 +1,5 @@
 import { ReadAloudPreference } from "./readAloud.ts";
 import { EasDeviceHostConfigs, SimlockDeviceHostConfigs, SshDeviceHostConfigs } from "./device.ts";
-import { LoadGuardHelpersHere, MachineReserve } from "./loadGuard.ts";
 import {
   AuthOrchestrationOperateScope,
   AuthAccessWriteScope,
@@ -30,8 +29,6 @@ import { canonicalJsonDigest } from "./canonicalDigest.ts";
 import { UsageLimitSourceId } from "./usageLimitSourceId.ts";
 import { UsageModelFilter } from "./usage.ts";
 import { SecretProviderId, SecretProviderSlug } from "./secretReference.ts";
-import { TessSettingsReplayReceipts } from "./tessEntity.ts";
-import { SharedSettingsRevisions } from "./sharedSettings.ts";
 import { containsSecretReference, SettingsSecretValue } from "./settingsSecretValue.ts";
 import {
   EnvironmentMachineKind,
@@ -68,9 +65,6 @@ import {
 import { PullRequestMergeMethod } from "./pullRequest.ts";
 import {
   CloudSpeechModelId,
-  DEFAULT_PERSONAL_SPEECH_MODEL_SETTINGS,
-  PersonalSpeechModelSettings,
-  PersonalSpeechModelSettingsPatch,
   SpeechAcceleration,
   SpeechCorrectionCue,
   SpeechCustomWords,
@@ -78,38 +72,6 @@ import {
   SpeechModelUnloadTimeout,
   SpeechPostProcessingPromptSettings,
 } from "./speech.ts";
-import {
-  DEFAULT_TESS_WAKE_MODEL_SETTINGS,
-  DEFAULT_TESS_VOICE_PROFILE_SETTINGS,
-  TessVoiceProfileSettings,
-  TessVoiceProfileSettingsPatch,
-  TessWakeModelSettings,
-  TessWakeModelSettingsPatch,
-} from "./voiceModules.ts";
-import {
-  DEFAULT_TTS_MODEL_ID,
-  DEFAULT_TTS_RATE,
-  DEFAULT_TTS_UNLOAD_TIMEOUT,
-  DEFAULT_TTS_VOICE_ID,
-  TtsModelId,
-  TtsRate,
-  TessVoiceProfile,
-  TtsVoiceId,
-  WakeWordSensitivity,
-} from "./tts.ts";
-import { DEFAULT_TTS_OUTPUT_TIER_ID, TtsOutputTierId } from "./modelRegistry.ts";
-import {
-  DEFAULT_TESS_MODEL_PLACEMENT_SETTINGS,
-  TessModelPlacementSettings,
-  TessModelPlacementSettingsPatch,
-} from "./modelPlacement.ts";
-// tess: fast agent runtime settings
-import {
-  DEFAULT_TESS_RUNTIME_CONFIG,
-  TessRuntimeConfig,
-  TessRuntimeConfigPatch,
-  TessConnectorConfig,
-} from "./tessRuntime.ts";
 import {
   DisabledSkills,
   DisabledSkillsProjectOverride,
@@ -190,17 +152,8 @@ export const DEFAULT_SNOOZE_PRESETS: ReadonlyArray<SnoozePresetSetting> = [
   { kind: "at", day: "tomorrow", time: "09:00" },
   { kind: "at", day: "monday", time: "09:00" },
 ];
-
-/**
- * Per-provider overrides for which usage limit windows stay in view. Keys are provider
- * drivers, then `kind:id` window keys; absent windows follow the kind's default.
- */
-const UsageLimitWindowVisibility = Schema.Literals(["shown", "hidden"]);
-export const UsageLimitWindowVisibilityByDriver = Schema.Record(
-  Schema.String,
-  Schema.Record(Schema.String, UsageLimitWindowVisibility),
-);
-export type UsageLimitWindowVisibilityByDriver = typeof UsageLimitWindowVisibilityByDriver.Type;
+/** A wake so far out it never comes; the thread stays snoozed until woken by hand. */
+export const INDEFINITE_SNOOZE_UNTIL = "9999-12-31T23:59:59.000Z";
 
 export const MIN_GLASS_OPACITY = 40;
 export const MAX_GLASS_OPACITY = 100;
@@ -483,7 +436,13 @@ export const ClientSettingsSchema = Schema.Struct({
   notificationMode: NotificationMode.pipe(
     Schema.withDecodingDefault(Effect.succeed("off" as const)),
   ),
+  hostRequestNotificationsEnabled: Schema.Boolean.pipe(
+    Schema.withDecodingDefault(Effect.succeed(true)),
+  ),
   inAppNotificationsEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  notificationsOnlyWhenNeeded: Schema.Boolean.pipe(
+    Schema.withDecodingDefault(Effect.succeed(false)),
+  ),
   diffColorScheme: DiffColorScheme.pipe(
     Schema.withDecodingDefault(Effect.succeed("red-green" as const)),
   ),
@@ -586,9 +545,11 @@ export const ClientSettingsSchema = Schema.Struct({
   ),
   // Mirrors ServerSettings.githubStarPromptDismissed; synced directly rather than via UnifiedSettings.
   githubStarPromptDismissed: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  labsWarningAccepted: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   persistComposerContextStrip: Schema.Boolean.pipe(
     Schema.withDecodingDefault(Effect.succeed(false)),
   ),
+  sharedPanelWidth: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
 
   favorites: ModelFavorites.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
   providerModelPreferences: ProviderModelPreferences.pipe(
@@ -623,6 +584,9 @@ export const ClientSettingsSchema = Schema.Struct({
   toolCallVisibility: ToolCallVisibility.pipe(
     Schema.withDecodingDefault(Effect.succeed("showAll" as const)),
   ),
+  openThreadsAtLastUserMessage: Schema.Boolean.pipe(
+    Schema.withDecodingDefault(Effect.succeed(false)),
+  ),
   screenReaderAnnouncements: ScreenReaderAnnouncements.pipe(
     Schema.withDecodingDefault(Effect.succeed("status" as const)),
   ),
@@ -644,7 +608,10 @@ export const ClientSettingsSchema = Schema.Struct({
   sidebarRowLayout: Schema.Record(Schema.String, Schema.Array(Schema.String)).pipe(
     Schema.withDecodingDefault(Effect.succeed({})),
   ),
+  // When `sidebarRowLayout` last changed here or by an agent; only newer agent sets apply.
+  sidebarRowLayoutSetAt: Schema.String.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
   sidebarWorkingShelfEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  sidebarThreadGroupTint: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   sidebarProjectGroupingMode: SidebarProjectGroupingMode.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_SIDEBAR_PROJECT_GROUPING_MODE)),
   ),
@@ -681,22 +648,6 @@ export const ClientSettingsSchema = Schema.Struct({
     ),
   ),
   speechCorrectionWord: SpeechCorrectionCue.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
-  tessVoiceHudEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
-  tessWakeWordEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
-  tessWakeWordSensitivity: WakeWordSensitivity.pipe(
-    Schema.withDecodingDefault(Effect.succeed("balanced" as const)),
-  ),
-  tessAutoSpeakResponses: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
-  // tess: opt-in direct server-side agent runtime for low-latency voice turns
-  tessFastRuntimeEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
-  tessVoiceProfile: Schema.NullOr(TessVoiceProfile).pipe(
-    Schema.withDecodingDefault(Effect.succeed(null)),
-  ),
-  // Used when the Tess thread is (re)created; the thread itself owns the model after that.
-  tessModelSelection: Schema.NullOr(ModelSelection).pipe(
-    Schema.withDecodingDefault(Effect.succeed(null)),
-  ),
-  ttsRate: TtsRate.pipe(Schema.withDecodingDefault(Effect.succeed(DEFAULT_TTS_RATE))),
   // A locale code or "system". Open string so new locales and downgrades need no migration.
   language: Schema.String.pipe(Schema.withDecodingDefault(Effect.succeed("en"))),
   snapShotEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
@@ -713,6 +664,7 @@ export const ClientSettingsSchema = Schema.Struct({
   snapShotFlash: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   snapShotAnimations: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   wordWrap: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  broadcastMode: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   // Opt-in TeX typesetting in rendered Markdown. Off keeps math parsing and
   // KaTeX out of the render path entirely.
   mathRenderingEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
@@ -760,6 +712,7 @@ export interface ProviderSettingsFormAnnotation {
   readonly placeholder?: string | undefined;
   readonly hidden?: boolean | undefined;
   readonly clearWhenEmpty?: "omit" | "persist" | undefined;
+  readonly descriptionLink?: { readonly label: string; readonly href: string } | undefined;
 
   readonly options?: ReadonlyArray<ProviderSettingsFormOption> | undefined;
   /** Shows the field only while the named select field holds one of these values. */
@@ -1273,6 +1226,8 @@ export const ResponseStreamingMode = Schema.Literals(["turn", "paragraph"]);
 export type ResponseStreamingMode = typeof ResponseStreamingMode.Type;
 
 /** `on-request`: agents report only when the user asks. `auto`: they also report on their own. */
+export const AgentFeedbackMode = Schema.Literals(["off", "on-request", "auto"]);
+export type AgentFeedbackMode = typeof AgentFeedbackMode.Type;
 
 const StorageRetentionDays = Schema.NullOr(
   Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 3650 })),
@@ -1494,149 +1449,6 @@ export const StorageCleanupSettings = Schema.Struct({
 });
 export type StorageCleanupSettings = typeof StorageCleanupSettings.Type;
 
-/** Which threads the load guard may hold: every thread, or only work another thread started. */
-export const LoadGuardScope = Schema.Literals(["all", "agentStarted"]);
-export type LoadGuardScope = typeof LoadGuardScope.Type;
-
-/** How much pressure makes the guard hold work: only severe, or elevated too. */
-export const LoadGuardPauseAt = Schema.Literals(["elevated", "severe"]);
-export type LoadGuardPauseAt = typeof LoadGuardPauseAt.Type;
-
-const LoadGuardSpacingSeconds = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 600 }));
-const LoadGuardMaxWaitMinutes = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 240 }));
-const LoadGuardThresholdNumber = Schema.Number.check(
-  Schema.isBetween({ minimum: 0.25, maximum: 64 }),
-);
-const LoadGuardThresholdGiB = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 4096 }));
-const LoadGuardFreePercent = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 100 }));
-
-export const MAX_LOAD_GUARD_HELPERS = 64;
-const LoadGuardMaxHelpers = Schema.Int.check(
-  Schema.isBetween({ minimum: 0, maximum: MAX_LOAD_GUARD_HELPERS }),
-);
-
-// Saved on the coordinator so unattended work follows the same choices after the app closes.
-const MachinePreferences = Schema.Struct({
-  enabled: Schema.Boolean,
-  localEnvironmentId: TrimmedNonEmptyString,
-  weights: LoadBalancingWeights,
-});
-
-const LoadGuardSettingsValue = Schema.Struct({
-  enabled: Schema.Boolean,
-  /** `agentStarted` holds only work a user did not start himself, such as a subagent or a delegated task. */
-  scope: LoadGuardScope,
-  /** `severe` holds only severe pressure; `elevated` also spaces out starts while it is elevated. */
-  pauseAt: LoadGuardPauseAt,
-  /** Gap between runs released from the queue, and between starts while pressure is elevated. */
-  startSpacingSeconds: LoadGuardSpacingSeconds,
-  /** A run waits this long at most; 0 waits as long as the machine stays busy. */
-  maxWaitMinutes: LoadGuardMaxWaitMinutes,
-  /** Waits while less than `memoryFreePercent` of memory is free, and while the system reports pressure. */
-  memoryEnabled: Schema.Boolean,
-  memoryFreePercent: LoadGuardFreePercent,
-  /** Waits while sustained processor load per core reaches `cpuLoadPerCore`. */
-  cpuEnabled: Schema.Boolean,
-  cpuLoadPerCore: LoadGuardThresholdNumber,
-  /** Waits while free space on the data volume is below `diskFreeGiB`. */
-  diskEnabled: Schema.Boolean,
-  diskFreeGiB: LoadGuardThresholdGiB,
-  /** `whenAsked` keeps helpers off this machine unless a task names it, as on the machine you work at. */
-  machinePreferences: Schema.optionalKey(MachinePreferences),
-  helpersHere: LoadGuardHelpersHere,
-  /** Helpers that may run here at once; more wait in the queue. 0 means no limit. */
-  maxHelpers: LoadGuardMaxHelpers,
-  /** RAM/CPU this machine keeps for its other work; absent keeps the default (15% of RAM, at least 1 GB). */
-  reserve: Schema.optionalKey(MachineReserve),
-});
-
-type LoadGuardSettingsValue = typeof LoadGuardSettingsValue.Type;
-
-/** Every key settings could hold, including the retired two-step thresholds older builds wrote. */
-const LoadGuardSettingsInput = Schema.Struct({
-  enabled: Schema.optionalKey(Schema.Boolean),
-  scope: Schema.optionalKey(LoadGuardScope),
-  pauseAt: Schema.optionalKey(LoadGuardPauseAt),
-  startSpacingSeconds: Schema.optionalKey(LoadGuardSpacingSeconds),
-  maxWaitMinutes: Schema.optionalKey(LoadGuardMaxWaitMinutes),
-  memoryEnabled: Schema.optionalKey(Schema.Boolean),
-  memoryFreePercent: Schema.optionalKey(LoadGuardFreePercent),
-  cpuEnabled: Schema.optionalKey(Schema.Boolean),
-  cpuLoadPerCore: Schema.optionalKey(LoadGuardThresholdNumber),
-  cpuLoadSevereRatio: Schema.optionalKey(LoadGuardThresholdNumber),
-  diskEnabled: Schema.optionalKey(Schema.Boolean),
-  diskFreeGiB: Schema.optionalKey(LoadGuardThresholdGiB),
-  diskFreeSevereGiB: Schema.optionalKey(LoadGuardThresholdGiB),
-  machinePreferences: Schema.optionalKey(MachinePreferences),
-  helpersHere: Schema.optionalKey(LoadGuardHelpersHere),
-  maxHelpers: Schema.optionalKey(LoadGuardMaxHelpers),
-  reserve: Schema.optionalKey(MachineReserve),
-});
-
-const DEFAULT_LOAD_GUARD_SETTINGS_VALUE: LoadGuardSettingsValue = {
-  enabled: true,
-  // Your own turns always start; only work another thread started waits.
-  scope: "agentStarted",
-  pauseAt: "severe",
-  startSpacingSeconds: 45,
-  maxWaitMinutes: 20,
-  memoryEnabled: true,
-  memoryFreePercent: 10,
-  cpuEnabled: true,
-  cpuLoadPerCore: 4,
-  diskEnabled: true,
-  diskFreeGiB: 8,
-  helpersHere: "always",
-  maxHelpers: 0,
-};
-
-/**
- * When this machine is too busy, new runs wait in a queue instead of starting. Running turns are
- * never touched. Each criterion has its own switch and threshold, and work waits when any criterion
- * that is on is over its threshold. Swap growth, the server's own event-loop stalls and disk busy
- * always count.
- */
-export const LoadGuardSettings = LoadGuardSettingsInput.pipe(
-  Schema.decodeTo(
-    LoadGuardSettingsValue,
-    SchemaTransformation.transform({
-      // A file from before the switches kept its severe thresholds elsewhere; carry them over
-      // so a tuned machine does not start holding at the defaults.
-      decode: (raw): LoadGuardSettingsValue => ({
-        enabled: raw.enabled ?? DEFAULT_LOAD_GUARD_SETTINGS_VALUE.enabled,
-        scope: raw.scope ?? DEFAULT_LOAD_GUARD_SETTINGS_VALUE.scope,
-        pauseAt: raw.pauseAt ?? DEFAULT_LOAD_GUARD_SETTINGS_VALUE.pauseAt,
-        startSpacingSeconds:
-          raw.startSpacingSeconds ?? DEFAULT_LOAD_GUARD_SETTINGS_VALUE.startSpacingSeconds,
-        maxWaitMinutes: raw.maxWaitMinutes ?? DEFAULT_LOAD_GUARD_SETTINGS_VALUE.maxWaitMinutes,
-        memoryEnabled: raw.memoryEnabled ?? DEFAULT_LOAD_GUARD_SETTINGS_VALUE.memoryEnabled,
-        memoryFreePercent:
-          raw.memoryFreePercent ?? DEFAULT_LOAD_GUARD_SETTINGS_VALUE.memoryFreePercent,
-        cpuEnabled: raw.cpuEnabled ?? DEFAULT_LOAD_GUARD_SETTINGS_VALUE.cpuEnabled,
-        cpuLoadPerCore:
-          raw.cpuLoadPerCore ??
-          raw.cpuLoadSevereRatio ??
-          DEFAULT_LOAD_GUARD_SETTINGS_VALUE.cpuLoadPerCore,
-        diskEnabled: raw.diskEnabled ?? DEFAULT_LOAD_GUARD_SETTINGS_VALUE.diskEnabled,
-        diskFreeGiB:
-          raw.diskFreeGiB ?? raw.diskFreeSevereGiB ?? DEFAULT_LOAD_GUARD_SETTINGS_VALUE.diskFreeGiB,
-        ...(raw.machinePreferences === undefined
-          ? {}
-          : { machinePreferences: raw.machinePreferences }),
-        helpersHere: raw.helpersHere ?? DEFAULT_LOAD_GUARD_SETTINGS_VALUE.helpersHere,
-        maxHelpers: raw.maxHelpers ?? DEFAULT_LOAD_GUARD_SETTINGS_VALUE.maxHelpers,
-        ...(raw.reserve === undefined ? {} : { reserve: raw.reserve }),
-      }),
-      encode: (value) => value,
-    }),
-  ),
-);
-export type LoadGuardSettings = typeof LoadGuardSettings.Type;
-
-export const DEFAULT_LOAD_GUARD_SETTINGS: LoadGuardSettings = Schema.decodeSync(LoadGuardSettings)(
-  {},
-);
-
 export const DEFAULT_WORKFLOW_SKIPPED_RUNS_KEPT = 500;
 export const MAX_WORKFLOW_SKIPPED_RUNS_KEPT = 10_000;
 const WorkflowSkippedRunsKept = Schema.Int.check(
@@ -1655,157 +1467,22 @@ export const CloudSpeechCredentials = Schema.Struct({
   openai: CloudSpeechCredential,
   xai: CloudSpeechCredential,
   openrouter: CloudSpeechCredential,
-  eleven: CloudSpeechCredential,
-  cartesia: CloudSpeechCredential,
-  inworld: CloudSpeechCredential,
   elevenlabs: CloudSpeechCredential,
 });
 
-export const TessEnvironmentOverrides = Schema.Struct({
-  tessRuntime: Schema.optionalKey(TessRuntimeConfig),
-  tessVoiceHudEnabled: Schema.optionalKey(Schema.Boolean),
-  tessWakeWordEnabled: Schema.optionalKey(Schema.Boolean),
-  tessWakeWordSensitivity: Schema.optionalKey(WakeWordSensitivity),
-  tessAutoSpeakResponses: Schema.optionalKey(Schema.Boolean),
-  tessFastRuntimeEnabled: Schema.optionalKey(Schema.Boolean),
-  tessVoiceProfile: Schema.optionalKey(Schema.NullOr(TessVoiceProfile)),
-  tessModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
-  tessModelPlacement: Schema.optionalKey(TessModelPlacementSettings),
-  tessWakeModel: Schema.optionalKey(TessWakeModelSettings),
-  ttsModelId: Schema.optionalKey(TtsModelId),
-  ttsOutputTier: Schema.optionalKey(TtsOutputTierId),
-  ttsVoiceId: Schema.optionalKey(TtsVoiceId),
-  ttsRate: Schema.optionalKey(TtsRate),
-  ttsDirectionEnabled: Schema.optionalKey(Schema.Boolean),
-  ttsModelUnloadTimeout: Schema.optionalKey(SpeechModelUnloadTimeout),
+export const CodexMcpToolApproval = Schema.Struct({
+  projectId: ProjectId,
+  instanceId: ProviderInstanceId,
+  server: Schema.Literals(["t3-code", "t3-code-direct"]),
+  tool: TrimmedNonEmptyString,
 });
-export type TessEnvironmentOverrides = typeof TessEnvironmentOverrides.Type;
+export type CodexMcpToolApproval = typeof CodexMcpToolApproval.Type;
 
-export const TessEnvironmentOverrideKey = Schema.Literals([
-  "tessRuntime",
-  "tessVoiceHudEnabled",
-  "tessWakeWordEnabled",
-  "tessWakeWordSensitivity",
-  "tessAutoSpeakResponses",
-  "tessFastRuntimeEnabled",
-  "tessVoiceProfile",
-  "tessModelSelection",
-  "tessWakeModel",
-  "ttsModelId",
-  "ttsOutputTier",
-  "ttsVoiceId",
-  "ttsRate",
-  "ttsDirectionEnabled",
-  "ttsModelUnloadTimeout",
-]);
-export type TessEnvironmentOverrideKey = typeof TessEnvironmentOverrideKey.Type;
-
-export const TessEnvironmentOverrideResetKey = Schema.Literals([
-  ...TessEnvironmentOverrideKey.literals,
-  "tessModelPlacement",
-]);
-export type TessEnvironmentOverrideResetKey = typeof TessEnvironmentOverrideResetKey.Type;
-
-export const TessEnvironmentOverrideMutation = Schema.Union([
-  Schema.Struct({
-    operation: Schema.Literal("set"),
-    key: Schema.Literal("tessRuntime"),
-    value: TessRuntimeConfig,
-  }),
-  Schema.Struct({
-    operation: Schema.Literal("set"),
-    key: Schema.Literal("tessVoiceHudEnabled"),
-    value: Schema.Boolean,
-  }),
-  Schema.Struct({
-    operation: Schema.Literal("set"),
-    key: Schema.Literal("tessWakeWordEnabled"),
-    value: Schema.Boolean,
-  }),
-  Schema.Struct({
-    operation: Schema.Literal("set"),
-    key: Schema.Literal("tessWakeWordSensitivity"),
-    value: WakeWordSensitivity,
-  }),
-  Schema.Struct({
-    operation: Schema.Literal("set"),
-    key: Schema.Literal("tessAutoSpeakResponses"),
-    value: Schema.Boolean,
-  }),
-  Schema.Struct({
-    operation: Schema.Literal("set"),
-    key: Schema.Literal("tessFastRuntimeEnabled"),
-    value: Schema.Boolean,
-  }),
-  Schema.Struct({
-    operation: Schema.Literal("set"),
-    key: Schema.Literal("tessVoiceProfile"),
-    value: Schema.NullOr(TessVoiceProfile),
-  }),
-  Schema.Struct({
-    operation: Schema.Literal("set"),
-    key: Schema.Literal("tessModelSelection"),
-    value: Schema.NullOr(ModelSelection),
-  }),
-  Schema.Struct({
-    operation: Schema.Literal("set"),
-    key: Schema.Literal("tessWakeModel"),
-    value: TessWakeModelSettings,
-  }),
-  Schema.Struct({
-    operation: Schema.Literal("set"),
-    key: Schema.Literal("ttsModelId"),
-    value: TtsModelId,
-  }),
-  Schema.Struct({
-    operation: Schema.Literal("set"),
-    key: Schema.Literal("ttsOutputTier"),
-    value: TtsOutputTierId,
-  }),
-  Schema.Struct({
-    operation: Schema.Literal("set"),
-    key: Schema.Literal("ttsVoiceId"),
-    value: TtsVoiceId,
-  }),
-  Schema.Struct({
-    operation: Schema.Literal("set"),
-    key: Schema.Literal("ttsRate"),
-    value: TtsRate,
-  }),
-  Schema.Struct({
-    operation: Schema.Literal("set"),
-    key: Schema.Literal("ttsDirectionEnabled"),
-    value: Schema.Boolean,
-  }),
-  Schema.Struct({
-    operation: Schema.Literal("set"),
-    key: Schema.Literal("ttsModelUnloadTimeout"),
-    value: SpeechModelUnloadTimeout,
-  }),
-  Schema.Struct({ operation: Schema.Literal("reset"), key: TessEnvironmentOverrideResetKey }),
-]);
-export type TessEnvironmentOverrideMutation = typeof TessEnvironmentOverrideMutation.Type;
-
-export const ProviderSignInSource = Schema.Union([
-  Schema.Struct({ mode: Schema.Literal("linked") }),
-  Schema.Struct({ mode: Schema.Literal("off") }),
-  Schema.Struct({
-    mode: Schema.Literal("home"),
-    environmentId: EnvironmentId,
-    /**
-     * Homes, in order, that may stand in while every home ranked above them is out of reach and
-     * silent here, for the same account only. An explicit empty list pins this worker to one
-     * home even when the group enables backups. Older servers drop this and keep the one home.
-     */
-    backups: Schema.optionalKey(Schema.Array(EnvironmentId).check(Schema.isMaxLength(8))),
-  }),
-]);
-export type ProviderSignInSource = typeof ProviderSignInSource.Type;
+export function codexMcpToolApprovalKey(approval: CodexMcpToolApproval): string {
+  return JSON.stringify([approval.projectId, approval.instanceId, approval.server, approval.tool]);
+}
 
 export const ServerSettings = Schema.Struct({
-  sharedSettingsRevisions: SharedSettingsRevisions.pipe(
-    Schema.withDecodingDefault(Effect.succeed({})),
-  ),
   // Null means unmigrated; empty is authoritative and must not resurrect cleared preferences.
   favorites: Schema.NullOr(ModelFavorites).pipe(Schema.withDecodingDefault(Effect.succeed(null))),
   providerModelPreferences: Schema.NullOr(ProviderModelPreferences).pipe(
@@ -1814,10 +1491,6 @@ export const ServerSettings = Schema.Struct({
   worktreeCleanup: WorktreeCleanup.pipe(Schema.withDecodingDefault(Effect.succeed(null))),
   storageCleanup: StorageCleanupSettings.pipe(
     Schema.withDecodingDefault(Effect.succeed(Schema.decodeSync(StorageCleanupSettings)({}))),
-  ),
-
-  loadGuard: LoadGuardSettings.pipe(
-    Schema.withDecodingDefault(Effect.succeed(Schema.decodeSync(LoadGuardSettings)({}))),
   ),
 
   worktreesDirectory: TrimmedString.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
@@ -1830,21 +1503,24 @@ export const ServerSettings = Schema.Struct({
   responseStreamingMode: ResponseStreamingMode.pipe(
     Schema.withDecodingDefault(Effect.succeed("paragraph" as const)),
   ),
+  agentFeedback: Schema.Struct({
+    mode: AgentFeedbackMode.pipe(
+      Schema.withDecodingDefaultKey(Effect.succeed("on-request" as const)),
+    ),
+  }).pipe(Schema.withDecodingDefault(Effect.succeed({}))),
   enableProviderUpdateChecks: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
-  autoUpdateProviders: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
+  autoUpdateProviders: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   continueThreadsAfterServerUpdate: Schema.Boolean.pipe(
     Schema.withDecodingDefault(Effect.succeed(true)),
   ),
   /** Holds an OS sleep inhibitor while any run is active; closing a laptop lid still sleeps it. */
   keepAwakeWhileAgentsWork: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
-  enableAgentBrowserAccess: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
-  /** Local face-match cosine threshold. Biometric enrollment stays in the native secure store. */
-  identityFaceSimilarityThreshold: Schema.Number.check(
-    Schema.isBetween({ minimum: 0.5, maximum: 0.95 }),
-  ).pipe(Schema.withDecodingDefault(Effect.succeed(0.68))),
-  identityTouchIdFallbackEnabled: Schema.Boolean.pipe(
-    Schema.withDecodingDefault(Effect.succeed(true)),
+  /** New T3 Connect device keys wait for approval from someone already trusted here. */
+  requireConnectDeviceApproval: Schema.Boolean.pipe(
+    Schema.withDecodingDefault(Effect.succeed(false)),
   ),
+
+  enableAgentBrowserAccess: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   /** Lets clients reach this machine's loopback ports over `/api/preview/tunnel`. */
   enablePreviewTunnel: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
   cloudSpeechCredentials: CloudSpeechCredentials.pipe(
@@ -1855,60 +1531,9 @@ export const ServerSettings = Schema.Struct({
   speechModelId: Schema.String.pipe(
     Schema.withDecodingDefault(Effect.succeed("handy-computer/parakeet-unified-en-0.6b-gguf")),
   ),
-  speechPersonalModel: PersonalSpeechModelSettings.pipe(
-    Schema.withDecodingDefault(Effect.succeed(DEFAULT_PERSONAL_SPEECH_MODEL_SETTINGS)),
-  ),
-  tessWakeModel: TessWakeModelSettings.pipe(
-    Schema.withDecodingDefault(Effect.succeed(DEFAULT_TESS_WAKE_MODEL_SETTINGS)),
-  ),
-  tessVoiceProfiles: TessVoiceProfileSettings.pipe(
-    Schema.withDecodingDefault(Effect.succeed(DEFAULT_TESS_VOICE_PROFILE_SETTINGS)),
-  ),
   speechAcceleration: SpeechAcceleration.pipe(Schema.withDecodingDefault(Effect.succeed("auto"))),
   speechModelUnloadTimeout: SpeechModelUnloadTimeout.pipe(
     Schema.withDecodingDefault(Effect.succeed("min_15")),
-  ),
-  ttsModelId: TtsModelId.pipe(Schema.withDecodingDefault(Effect.succeed(DEFAULT_TTS_MODEL_ID))),
-  ttsOutputTier: TtsOutputTierId.pipe(
-    Schema.withDecodingDefault(Effect.succeed(DEFAULT_TTS_OUTPUT_TIER_ID)),
-  ),
-  ttsVoiceId: TtsVoiceId.pipe(Schema.withDecodingDefault(Effect.succeed(DEFAULT_TTS_VOICE_ID))),
-  ttsRate: TtsRate.pipe(Schema.withDecodingDefault(Effect.succeed(DEFAULT_TTS_RATE))),
-  ttsDirectionEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
-  ttsModelUnloadTimeout: SpeechModelUnloadTimeout.pipe(
-    Schema.withDecodingDefault(Effect.succeed(DEFAULT_TTS_UNLOAD_TIMEOUT)),
-  ),
-  // tess: server-side fast agent runtime configuration
-  tessRuntime: TessRuntimeConfig.pipe(
-    Schema.withDecodingDefault(Effect.succeed(DEFAULT_TESS_RUNTIME_CONFIG)),
-  ),
-  /** One-time convergence marker for owner-facing Tess settings formerly kept in browser storage. */
-  tessOwnerSettingsMigrationRevision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)).pipe(
-    Schema.withDecodingDefault(Effect.succeed(0)),
-  ),
-  tessSettingsReplayReceipts: Schema.optionalKey(TessSettingsReplayReceipts),
-  tessEnvironmentOverrides: TessEnvironmentOverrides.pipe(
-    Schema.withDecodingDefault(Effect.succeed({})),
-  ),
-  tessVoiceHudEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
-  tessWakeWordEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
-  tessWakeWordSensitivity: WakeWordSensitivity.pipe(
-    Schema.withDecodingDefault(Effect.succeed("balanced" as const)),
-  ),
-  tessAutoSpeakResponses: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(true))),
-  tessFastRuntimeEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
-  tessVoiceProfile: Schema.NullOr(TessVoiceProfile).pipe(
-    Schema.withDecodingDefault(Effect.succeed(null)),
-  ),
-  tessModelSelection: Schema.NullOr(ModelSelection).pipe(
-    Schema.withDecodingDefault(Effect.succeed(null)),
-  ),
-  /** Machine-local execution placement for heavy Tess model roles on this host. */
-  tessModelPlacement: TessModelPlacementSettings.pipe(
-    Schema.withDecodingDefault(Effect.succeed(DEFAULT_TESS_MODEL_PLACEMENT_SETTINGS)),
-  ),
-  tessConnectors: Schema.Array(TessConnectorConfig).pipe(
-    Schema.withDecodingDefault(Effect.succeed([])),
   ),
   // Vocabulary shared by everyone who dictates in a project; it lives with the project's environment.
   speechProjectCustomWords: SpeechCustomWords.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
@@ -1950,15 +1575,6 @@ export const ServerSettings = Schema.Struct({
     Schema.withDecodingDefault(Effect.succeed(false)),
   ),
 
-  providerUsageAccessMigrated: Schema.Boolean.pipe(
-    Schema.withDecodingDefault(Effect.succeed(false)),
-  ),
-
-  /** Fold retired registry ids into their native driver's default id once. */
-  providerInstanceAliasesFolded: Schema.Boolean.pipe(
-    Schema.withDecodingDefault(Effect.succeed(false)),
-  ),
-
   enableAgentDeviceAccess: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   /** Enabling the Device panel must not grant providers device control. */
   enableDeviceSupport: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
@@ -1981,10 +1597,6 @@ export const ServerSettings = Schema.Struct({
   snoozePresets: SnoozePresetSettings.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_SNOOZE_PRESETS)),
   ),
-  /** Which usage limit windows the user chose to show or hide, shared across linked machines. */
-  usageLimitWindowVisibility: UsageLimitWindowVisibilityByDriver.pipe(
-    Schema.withDecodingDefault(Effect.succeed({})),
-  ),
   /** Clients hide threads with these tags while `hideTaggedThreads` is on. Bad entries drop alone, so a hand edit cannot reset settings. */
   hiddenThreadTags: Schema.Array(Schema.Unknown).pipe(
     Schema.decodeTo(
@@ -1999,40 +1611,6 @@ export const ServerSettings = Schema.Struct({
   hideTaggedThreads: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   /** Beta: guest links for this machine's threads. Off refuses new links and pauses existing ones. */
   guestSharingEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
-  /**
-   * Beta: links to the user's other machines, both ways. Off refuses new links, calls over links
-   * and tasks on another machine; tasks already running there finish.
-   */
-  linkedEnvironmentsEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
-  checkLinkedEnvironments: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
-  /** Machines linked at full access are offered to the other linked machines automatically.
-   * Off refuses offers and makes none. A removed machine stays removed either way. */
-  autoLinkEnvironmentsEnabled: Schema.Boolean.pipe(
-    Schema.withDecodingDefault(Effect.succeed(true)),
-  ),
-  // Receiver policy narrows the grant on the sender's link, and never grants access.
-  providerSignInSource: ProviderSignInSource.pipe(
-    Schema.withDecodingDefault(Effect.succeed({ mode: "linked" } as const)),
-  ),
-  /**
-   * Home machines enrolled for automatic introductions; this machine counts only while listed.
-   * Empty keeps the legacy mesh; an unlisted configured machine starts/takes none; manual links unaffected.
-   */
-  homeEnvironmentIds: Schema.Array(EnvironmentId).pipe(
-    Schema.check(Schema.isUnique()),
-    Schema.withDecodingDefault(Effect.succeed([])),
-  ),
-  /**
-   * On a listed home: send provider sign-ins to every full-access worker that lists this home,
-   * including workers linked later, as if each link's sharing were on. Off leaves each link's own
-   * choice. Workers keep their own opt-outs either way.
-   */
-  providerSignInsToWorkers: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
-  /**
-   * On a home: its workers take sign-ins from the first home in `homeEnvironmentIds`, with the
-   * others standing in, in order, while it is down. Off leaves each worker's own source.
-   */
-  providerSignInBackups: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   /**
    * Beta: thread groups, for this machine's threads on every client and for its agents. Off hides
    * groups and refuses agent edits; threads keep their group.
@@ -2050,8 +1628,9 @@ export const ServerSettings = Schema.Struct({
   backgroundCompactionEnabled: Schema.Boolean.pipe(
     Schema.withDecodingDefault(Effect.succeed(false)),
   ),
-  /** Beta: agents reach HTTP MCP servers T3 signed in to through T3, which adds the sign-in. */
+  /** Labs: T3 handles HTTP sign-in and starts known Claude command servers on demand. */
   mcpGatewayEnabled: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
+  eagerMcpServers: Schema.Array(Schema.String).pipe(Schema.withDecodingDefault(Effect.succeed([]))),
   /** MCP servers whose sign-in notice the user turned off; new threads no longer show it. */
   dismissedMcpSignIns: Schema.Array(Schema.String).pipe(
     Schema.withDecodingDefault(Effect.succeed([])),
@@ -2090,6 +1669,13 @@ export const ServerSettings = Schema.Struct({
   defaultAppearanceSetAt: Schema.String.check(Schema.isMaxLength(64)).pipe(
     Schema.withDecodingDefault(Effect.succeed("")),
   ),
+  /** A sidebar row layout clients adopt once per set, like the default theme. Empty is the stock layout. */
+  defaultSidebarRowLayout: Schema.Record(Schema.String, Schema.Array(Schema.String)).pipe(
+    Schema.withDecodingDefault(Effect.succeed({})),
+  ),
+  defaultSidebarRowLayoutSetAt: Schema.String.check(Schema.isMaxLength(64)).pipe(
+    Schema.withDecodingDefault(Effect.succeed("")),
+  ),
   environmentIcon: ForwardCompatibleNullable(EnvironmentMachineKind).pipe(
     Schema.withDecodingDefault(Effect.succeed(null)),
   ),
@@ -2121,7 +1707,6 @@ export const ServerSettings = Schema.Struct({
       }),
     ),
   ),
-  sharedSettingsTextGenerationSelection: Schema.optionalKey(ModelSelection),
   threadTitleInstructions: TrimmedString.pipe(Schema.withDecodingDefault(Effect.succeed(""))),
   branchNamingMode: BranchNamingMode.pipe(
     Schema.withDecodingDefault(Effect.succeed("static" as const)),
@@ -2148,9 +1733,6 @@ export const ServerSettings = Schema.Struct({
   // Schema.Unknown preserves unknown-driver configs across versions; see providerInstance.ts.
   providerInstances: Schema.Record(ProviderInstanceId, ProviderInstanceConfig).pipe(
     Schema.withDecodingDefault(Effect.succeed({})),
-  ),
-  removedProviderInstanceIds: Schema.Array(ProviderInstanceId).pipe(
-    Schema.withDecodingDefault(Effect.succeed([])),
   ),
   observability: ObservabilitySettings.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
   sourceControlHosts: Schema.Record(Schema.String, SourceControlHostSettings).pipe(
@@ -2187,6 +1769,9 @@ export const ServerSettings = Schema.Struct({
   usageModelFilter: ForwardCompatibleOptional(UsageModelFilter),
   /** MCP servers T3 adds to every provider session, keyed by server name. */
   mcpServers: McpServers.pipe(Schema.withDecodingDefault(Effect.succeed({}))),
+  codexMcpToolApprovals: Schema.Array(CodexMcpToolApproval).pipe(
+    Schema.withDecodingDefault(Effect.succeed([])),
+  ),
   /** Skill names hidden from every agent on this environment. */
   disabledSkills: DisabledSkills.pipe(Schema.withDecodingDefault(Effect.succeed([]))),
 });
@@ -2221,6 +1806,7 @@ const ENCODED_DEFAULT_SERVER_SETTINGS = encodeServerSettingsJson(
 
 const SPARSE_NESTED_SETTINGS_KEYS: ReadonlySet<string> = new Set([
   "storageCleanup",
+  "agentFeedback",
   "cloudSpeechCredentials",
   "observability",
   "sourceControlWritingStyle",
@@ -2454,29 +2040,16 @@ export const providerInstanceConfigEnabledFlag = (config: unknown): boolean | un
 
 // Must match each driver's enabled decoding default.
 const DEFAULT_DISABLED_PROVIDER_DRIVERS: ReadonlySet<ProviderDriverKind> = new Set(
-  [
-    "cursor",
-    "grok",
-    "fx",
-    "kiro",
-    "qoder",
-    "minimaxCode",
-    "muse",
-    "pi",
-    "opencode",
-    "opendesign",
-    "nexus",
-    "antigravity",
-    "devin",
-    "mistral",
-  ].map((driver) => ProviderDriverKind.make(driver)),
+  ["cursor", "fx", "kiro", "muse", "pi", "opencode", "antigravity"].map((driver) =>
+    ProviderDriverKind.make(driver),
+  ),
 );
 
 const DEFAULT_ENABLED_DEFAULT_INSTANCES: ReadonlySet<ProviderInstanceId> = new Set(
   ["codex", "claudeAgent"].map((instanceId) => ProviderInstanceId.make(instanceId)),
 );
 
-export const isUnconfiguredDefaultInstanceEnabled = (instanceId: ProviderInstanceId): boolean =>
+const isUnconfiguredDefaultInstanceEnabled = (instanceId: ProviderInstanceId): boolean =>
   DEFAULT_ENABLED_DEFAULT_INSTANCES.has(instanceId);
 
 const defaultEnabledForDriver = (driver: ProviderDriverKind): boolean =>
@@ -2492,10 +2065,6 @@ export const resolveProviderInstanceEnabled = (
   }
   return instance.enabled ?? configEnabled ?? defaultEnabledForDriver(instance.driver);
 };
-
-export const resolveProviderInstanceSyncToLinkedMachines = (
-  instance: Pick<ProviderInstanceConfig, "syncToLinkedMachines">,
-): boolean => instance.syncToLinkedMachines ?? true;
 
 export const resolveProjectProviderInstanceEnabled = (
   settings: Pick<ServerSettings, "providerInstances" | "projectSettingsOverrides">,
@@ -2514,6 +2083,54 @@ export const resolveProjectProviderInstanceEnabled = (
   return instanceConfig !== undefined
     ? resolveProviderInstanceEnabled(instanceConfig)
     : isUnconfiguredDefaultInstanceEnabled(instanceId);
+};
+
+/**
+ * A provider snapshot the connected server is actually running.
+ * `availability` is absent on snapshots from before that field existed.
+ */
+export interface ReportedProvider {
+  readonly instanceId: ProviderInstanceId;
+  readonly driver: string;
+  readonly enabled: boolean;
+  readonly installed: boolean;
+  readonly availability?: "available" | "unavailable" | undefined;
+  readonly auth: { readonly status: string };
+}
+
+/**
+ * This client retires the legacy Grok driver. An older server can still have it
+ * signed in and ready. That snapshot outranks the retirement.
+ */
+const reportedLegacyGrokStillRuns = (provider: ReportedProvider): boolean =>
+  provider.driver === "grok" &&
+  provider.enabled &&
+  provider.installed &&
+  provider.availability !== "unavailable" &&
+  // Older Grok drivers report "unknown" when the CLI authenticates through its own config.
+  provider.auth.status !== "unauthenticated";
+
+/** Settings enablement, except a live legacy Grok snapshot stays selectable. */
+export const resolveReportedProviderEnabled = (
+  settings: Pick<ServerSettings, "providerInstances" | "projectSettingsOverrides">,
+  projectId: ProjectId | null,
+  provider: ReportedProvider,
+): boolean => {
+  if (!reportedLegacyGrokStillRuns(provider)) {
+    return resolveProjectProviderInstanceEnabled(settings, projectId, provider.instanceId);
+  }
+  const override =
+    projectId === null
+      ? undefined
+      : settings.projectSettingsOverrides[projectId]?.providerInstances?.[provider.instanceId]
+          ?.enabled;
+  if (override !== undefined) return override;
+  const instance = Object.hasOwn(settings.providerInstances, provider.instanceId)
+    ? settings.providerInstances[provider.instanceId]
+    : undefined;
+  return (
+    instance?.enabled !== false && providerInstanceConfigEnabledFlag(instance?.config) !== false
+  );
 };
 
 /** The text generator a selection names, if any; it takes precedence over a provider instance. */
@@ -2657,6 +2274,8 @@ const ModelSelectionPatch = Schema.Struct({
 });
 
 export const ServerSettingsPatch = Schema.Struct({
+  rememberCodexMcpToolApproval: Schema.optionalKey(CodexMcpToolApproval),
+  revokeCodexMcpToolApprovals: Schema.optionalKey(Schema.Array(CodexMcpToolApproval)),
   setModelFavorites: Schema.optionalKey(
     Schema.Array(Schema.Struct({ ...ModelFavorite.fields, favorite: Schema.Boolean })),
   ),
@@ -2705,88 +2324,28 @@ export const ServerSettingsPatch = Schema.Struct({
       logsAfterDays: Schema.optionalKey(StorageRetentionDays),
     }),
   ),
-  loadGuard: Schema.optionalKey(
-    Schema.Struct({
-      enabled: Schema.optionalKey(Schema.Boolean),
-      scope: Schema.optionalKey(LoadGuardScope),
-      pauseAt: Schema.optionalKey(LoadGuardPauseAt),
-      startSpacingSeconds: Schema.optionalKey(
-        Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 600 })),
-      ),
-      maxWaitMinutes: Schema.optionalKey(
-        Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 240 })),
-      ),
-      memoryEnabled: Schema.optionalKey(Schema.Boolean),
-      memoryFreePercent: Schema.optionalKey(
-        Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 100 })),
-      ),
-      cpuEnabled: Schema.optionalKey(Schema.Boolean),
-      cpuLoadPerCore: Schema.optionalKey(
-        Schema.Number.check(Schema.isBetween({ minimum: 0.25, maximum: 64 })),
-      ),
-      diskEnabled: Schema.optionalKey(Schema.Boolean),
-      diskFreeGiB: Schema.optionalKey(
-        Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 4096 })),
-      ),
-      machinePreferences: Schema.optionalKey(MachinePreferences),
-      helpersHere: Schema.optionalKey(LoadGuardHelpersHere),
-      maxHelpers: Schema.optionalKey(LoadGuardMaxHelpers),
-      reserve: Schema.optionalKey(MachineReserve),
-    }),
-  ),
   worktreesDirectory: Schema.optionalKey(TrimmedString),
   fastWorktreeCheckout: Schema.optionalKey(Schema.Boolean),
   responseStreamingMode: Schema.optionalKey(ResponseStreamingMode),
+  agentFeedback: Schema.optionalKey(Schema.Struct({ mode: AgentFeedbackMode })),
   enableProviderUpdateChecks: Schema.optionalKey(Schema.Boolean),
   autoUpdateProviders: Schema.optionalKey(Schema.Boolean),
   continueThreadsAfterServerUpdate: Schema.optionalKey(Schema.Boolean),
   keepAwakeWhileAgentsWork: Schema.optionalKey(Schema.Boolean),
+  requireConnectDeviceApproval: Schema.optionalKey(Schema.Boolean),
   enableAgentBrowserAccess: Schema.optionalKey(Schema.Boolean),
   enablePreviewTunnel: Schema.optionalKey(Schema.Boolean),
-  identityFaceSimilarityThreshold: Schema.optionalKey(
-    Schema.Number.check(Schema.isBetween({ minimum: 0.5, maximum: 0.95 })),
-  ),
-  identityTouchIdFallbackEnabled: Schema.optionalKey(Schema.Boolean),
   cloudSpeechCredentials: Schema.optionalKey(
     Schema.Struct({
       openai: Schema.optionalKey(SettingsSecretValue),
       xai: Schema.optionalKey(SettingsSecretValue),
       openrouter: Schema.optionalKey(SettingsSecretValue),
-      eleven: Schema.optionalKey(SettingsSecretValue),
-      cartesia: Schema.optionalKey(SettingsSecretValue),
-      inworld: Schema.optionalKey(SettingsSecretValue),
       elevenlabs: Schema.optionalKey(SettingsSecretValue),
     }),
   ),
   speechModelId: Schema.optionalKey(Schema.String),
-  speechPersonalModel: Schema.optionalKey(PersonalSpeechModelSettingsPatch),
-  tessWakeModel: Schema.optionalKey(TessWakeModelSettingsPatch),
-  tessVoiceProfiles: Schema.optionalKey(TessVoiceProfileSettingsPatch),
   speechAcceleration: Schema.optionalKey(SpeechAcceleration),
   speechModelUnloadTimeout: Schema.optionalKey(SpeechModelUnloadTimeout),
-  ttsModelId: Schema.optionalKey(TtsModelId),
-  ttsOutputTier: Schema.optionalKey(TtsOutputTierId),
-  ttsVoiceId: Schema.optionalKey(TtsVoiceId),
-  ttsRate: Schema.optionalKey(TtsRate),
-  ttsDirectionEnabled: Schema.optionalKey(Schema.Boolean),
-  ttsModelUnloadTimeout: Schema.optionalKey(SpeechModelUnloadTimeout),
-  // tess: server-side fast agent runtime patch
-  tessRuntime: Schema.optionalKey(TessRuntimeConfigPatch),
-  tessOwnerSettingsMigrationRevision: Schema.optionalKey(
-    Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
-  ),
-  tessEnvironmentOverrides: Schema.optionalKey(TessEnvironmentOverrides),
-  /** Sets or clears one machine-local Tess override without replacing the machine's other overrides. */
-  tessEnvironmentOverride: Schema.optionalKey(TessEnvironmentOverrideMutation),
-  tessVoiceHudEnabled: Schema.optionalKey(Schema.Boolean),
-  tessWakeWordEnabled: Schema.optionalKey(Schema.Boolean),
-  tessWakeWordSensitivity: Schema.optionalKey(WakeWordSensitivity),
-  tessAutoSpeakResponses: Schema.optionalKey(Schema.Boolean),
-  tessFastRuntimeEnabled: Schema.optionalKey(Schema.Boolean),
-  tessVoiceProfile: Schema.optionalKey(Schema.NullOr(TessVoiceProfile)),
-  tessModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
-  tessModelPlacement: Schema.optionalKey(TessModelPlacementSettingsPatch),
-  tessConnectors: Schema.optionalKey(Schema.Array(TessConnectorConfig)),
   speechProjectCustomWords: Schema.optionalKey(SpeechCustomWords),
   speechPostProcessingModelSelection: Schema.optionalKey(Schema.NullOr(ModelSelection)),
   projectAgentBrowserAccessOverrides: Schema.optionalKey(
@@ -2833,23 +2392,19 @@ export const ServerSettingsPatch = Schema.Struct({
   autoResumeLimitedThreads: Schema.optionalKey(Schema.Boolean),
   snoozeLimitedThreads: Schema.optionalKey(Schema.Boolean),
   snoozePresets: Schema.optionalKey(SnoozePresetSettings),
-  usageLimitWindowVisibility: Schema.optionalKey(UsageLimitWindowVisibilityByDriver),
   hiddenThreadTags: Schema.optionalKey(Schema.Array(Schema.String)),
   hideTaggedThreads: Schema.optionalKey(Schema.Boolean),
   guestSharingEnabled: Schema.optionalKey(Schema.Boolean),
-  linkedEnvironmentsEnabled: Schema.optionalKey(Schema.Boolean),
-  checkLinkedEnvironments: Schema.optionalKey(Schema.Boolean),
-  autoLinkEnvironmentsEnabled: Schema.optionalKey(Schema.Boolean),
-  providerSignInSource: Schema.optionalKey(ProviderSignInSource),
-  homeEnvironmentIds: Schema.optionalKey(Schema.Array(EnvironmentId).check(Schema.isUnique())),
-  providerSignInsToWorkers: Schema.optionalKey(Schema.Boolean),
-  providerSignInBackups: Schema.optionalKey(Schema.Boolean),
   threadGroupsEnabled: Schema.optionalKey(Schema.Boolean),
   workflowsEnabled: Schema.optionalKey(Schema.Boolean),
   workflowSkippedRunsKept: Schema.optionalKey(WorkflowSkippedRunsKept),
   promptSuggestionsEnabled: Schema.optionalKey(Schema.Boolean),
   backgroundCompactionEnabled: Schema.optionalKey(Schema.Boolean),
   mcpGatewayEnabled: Schema.optionalKey(Schema.Boolean),
+  eagerMcpServers: Schema.optionalKey(Schema.Array(Schema.String)),
+  setMcpServerEager: Schema.optionalKey(
+    Schema.Struct({ name: Schema.String, eager: Schema.Boolean }),
+  ),
   dismissedMcpSignIns: Schema.optionalKey(Schema.Array(Schema.String)),
   disabledAgentMcpServers: Schema.optionalKey(Schema.Array(Schema.String)),
   setAgentMcpServerOff: Schema.optionalKey(
@@ -2870,6 +2425,10 @@ export const ServerSettingsPatch = Schema.Struct({
   defaultThemeSetAt: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(64))),
   defaultAppearance: Schema.optionalKey(DefaultAppearancePreference),
   defaultAppearanceSetAt: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(64))),
+  defaultSidebarRowLayout: Schema.optionalKey(
+    Schema.Record(Schema.String, Schema.Array(Schema.String)),
+  ),
+  defaultSidebarRowLayoutSetAt: Schema.optionalKey(Schema.String.check(Schema.isMaxLength(64))),
   environmentIcon: Schema.optionalKey(Schema.NullOr(EnvironmentMachineKind)),
   environmentName: Schema.optionalKey(EnvironmentName),
   defaultThreadEnvMode: Schema.optionalKey(Schema.NullOr(ThreadEnvMode)),
@@ -2944,9 +2503,17 @@ export const ServerSettingsPatch = Schema.Struct({
 });
 export type ServerSettingsPatch = typeof ServerSettingsPatch.Type;
 
-/** The theme service sets theme defaults after it validates them, so clients cannot. */
+/** Clients choose approvals through the request that offered them. Theme tools validate their defaults. */
 export const ClientServerSettingsPatch = ServerSettingsPatch.mapFields(
-  Struct.omit(["defaultTheme", "defaultThemeSetAt", "defaultAppearance", "defaultAppearanceSetAt"]),
+  Struct.omit([
+    "rememberCodexMcpToolApproval",
+    "defaultTheme",
+    "defaultThemeSetAt",
+    "defaultAppearance",
+    "defaultAppearanceSetAt",
+    "defaultSidebarRowLayout",
+    "defaultSidebarRowLayoutSetAt",
+  ]),
 );
 
 /** The host runs saved project scripts, some without anyone asking: on worktree creation and on settle. */
@@ -2968,7 +2535,7 @@ export function requiredScopesForServerSettingsPatch(
   let changesAccess = false;
   for (const [key, value] of Object.entries(patch)) {
     if (value === undefined) continue;
-    if (key === "enablePreviewTunnel") {
+    if (key === "requireConnectDeviceApproval" || key === "enablePreviewTunnel") {
       changesAccess = true;
     } else if (
       key === "providers" ||
@@ -2976,6 +2543,7 @@ export function requiredScopesForServerSettingsPatch(
       key === "usageLimitSources" ||
       key === "textGenerators" ||
       key === "secretProviders" ||
+      key === "autoUpdateProviders" ||
       // A server is a command T3 runs for every agent, like a provider binary.
       key === "mcpServers"
     ) {
@@ -2984,22 +2552,8 @@ export function requiredScopesForServerSettingsPatch(
       changesSettings = true;
     }
   }
-  const changesVoiceEngine =
-    patch.tessRuntime?.voiceEngineEnabled !== undefined ||
-    patch.tessRuntime?.voiceEngineEntrypoint !== undefined;
   // A reference can name any secret the store holds; choosing where one goes is provider authority.
   if (containsSecretReference(patch)) changesProviders = true;
-  // Home enrollment decides whose sign-ins may sync here, so changing it needs access authority too.
-  if (
-    patch.homeEnvironmentIds !== undefined ||
-    patch.providerSignInSource !== undefined ||
-    patch.providerSignInsToWorkers !== undefined ||
-    patch.providerSignInBackups !== undefined
-  ) {
-    changesSettings = true;
-    changesAccess = true;
-    changesProviders = true;
-  }
   // Removing a secret provider also clears the settings fields that read from it.
   if (Object.values(patch.secretProviders ?? {}).some((entry) => entry === null)) {
     changesSettings = true;
@@ -3017,7 +2571,7 @@ export function requiredScopesForServerSettingsPatch(
     ...(changesProviders ? [AuthProvidersManageScope] : []),
     ...(changesAccess ? [AuthAccessWriteScope] : []),
     // Saving a script is choosing a command for the host to run, wherever the patch carries it.
-    ...(carriesProjectScripts(patch) || changesVoiceEngine ? [AuthOrchestrationOperateScope] : []),
+    ...(carriesProjectScripts(patch) ? [AuthOrchestrationOperateScope] : []),
   ];
 }
 

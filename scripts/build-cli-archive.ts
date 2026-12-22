@@ -22,9 +22,10 @@ import rootPackageJson from "../package.json" with { type: "json" };
 import serverPackageJson from "../apps/server/package.json" with { type: "json" };
 
 import {
+  assertStagedPathWithinStageDir,
   createStagePatchedDependencies,
   createStageWorkspaceConfig,
-  pruneStagedOnnxBinaries,
+  pruneOnnxBindings,
   resolveFffNativeDependencies,
   STAGE_INSTALL_ARGS,
 } from "./build-desktop-artifact.ts";
@@ -48,6 +49,7 @@ const WorkspaceConfig = Schema.Struct({
 const decodeWorkspaceConfig = Schema.decodeEffect(fromYaml(WorkspaceConfig));
 const encodeJsonString = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 const StageWorkspaceConfig = Schema.Struct({
+  enableGlobalVirtualStore: Schema.optional(Schema.Boolean),
   supportedArchitectures: Schema.Struct({
     os: Schema.Array(Schema.String),
     cpu: Schema.Array(Schema.String),
@@ -94,6 +96,15 @@ export class CliArchiveInputMissingError extends Schema.TaggedError<CliArchiveIn
 export function cliArchivePlatformKey(platform: BuildPlatform, arch: BuildArch): string {
   const nodePlatform = platform === "mac" ? "darwin" : platform === "win" ? "win32" : "linux";
   return `${nodePlatform}-${arch}`;
+}
+
+export function cliArchiveStem(version: string, platform: BuildPlatform, arch: BuildArch): string {
+  return `t3-${version}-${cliArchivePlatformKey(platform, arch)}`;
+}
+
+export function cliArchiveFileName(version: string, platform: BuildPlatform, arch: BuildArch) {
+  // Minimal hosts may lack xz, but tar and Node zlib handle gzip without it.
+  return `${cliArchiveStem(version, platform, arch)}.${platform === "win" ? "zip" : "tar.gz"}`;
 }
 
 const runCommand = Effect.fn("runCommand")(function* (
@@ -190,14 +201,13 @@ const stageRuntimeExternals = Effect.fn("stageRuntimeExternals")(function* (inpu
     ChildProcess.make(install.command, install.args, {
       cwd: input.stageDir,
       shell: install.shell,
-      env: { ONNXRUNTIME_NODE_INSTALL: "skip" },
-      extendEnv: true,
       stdout: "inherit",
       stderr: "inherit",
     }),
     "vp install --prod (cli archive runtime externals)",
   );
 
+  yield* pruneOnnxBindings(input.stageDir, input.platform, input.arch);
   const platformKey = cliArchivePlatformKey(input.platform, input.arch);
   const prebuildsDir = path.join(input.stageDir, "node_modules/node-pty/prebuilds");
   const foreignPrebuilds = (yield* fs
@@ -205,7 +215,9 @@ const stageRuntimeExternals = Effect.fn("stageRuntimeExternals")(function* (inpu
     .pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []))).filter(
     (entry) => entry !== platformKey,
   );
-  yield* pruneStagedOnnxBinaries(input.stageDir, input.platform, input.arch);
+  if (foreignPrebuilds.length > 0) {
+    yield* assertStagedPathWithinStageDir(input.stageDir, prebuildsDir, "prune node-pty prebuilds");
+  }
   for (const entry of [
     "package.json",
     "pnpm-workspace.yaml",
@@ -229,15 +241,21 @@ const removeNestedBinDirectories = Effect.fn("build-cli-archive.removeNestedBinD
     path: Path.Path,
     root: string,
   ): Effect.fn.Return<void, PlatformError.PlatformError> {
-    const entries = yield* fs.readDirectory(root).pipe(Effect.orElseSucceed(() => []));
-    for (const entry of entries) {
+    const entries = yield* fs.readDirectoryEntries(root).pipe(Effect.orElseSucceed(() => []));
+    for (const { name: entry, type } of entries) {
       const child = path.join(root, entry);
       if (entry === ".bin") {
         yield* fs.remove(child, { recursive: true, force: true });
         continue;
       }
-      const info = yield* fs.stat(child).pipe(Effect.option);
-      if (Option.isSome(info) && info.value.type === "Directory") {
+      const kind =
+        type === "Unknown"
+          ? yield* fs.lstat(child).pipe(
+              Effect.map((info) => info.type),
+              Effect.orElseSucceed(() => undefined),
+            )
+          : type;
+      if (kind === "Directory") {
         yield* removeNestedBinDirectories(fs, path, child);
       }
     }
@@ -592,18 +610,21 @@ const buildCliArchive = Effect.fn("buildCliArchive")(function* (input: {
   const path = yield* Path.Path;
   const repoRoot = yield* RepoRoot;
   const serverDir = path.join(repoRoot, "apps/server");
-  const exeSuffix = input.platform === "win" ? ".exe" : "";
-  const executableName = `tess${exeSuffix}`;
+  const executableName = input.platform === "win" ? "t3.exe" : "t3";
   // tsdown suffixes cross-built executables; prefer the exact target over the plain host build.
   const targetKey = `${input.platform === "mac" ? "darwin" : input.platform}-${input.arch}`;
-  const targetExecutable = path.join(serverDir, "dist-exe", `t3-${targetKey}${exeSuffix}`);
+  const targetExecutable = path.join(
+    serverDir,
+    "dist-exe",
+    `t3-${targetKey}${input.platform === "win" ? ".exe" : ""}`,
+  );
   // The unsuffixed executable is valid only for the host platform and architecture.
   const hostPlatform = yield* HostProcess.Platform;
   const hostKey = `${hostPlatform === "win32" ? "win" : hostPlatform}-${yield* HostProcess.Architecture}`;
   const builtExecutable = (yield* fs.exists(targetExecutable))
     ? targetExecutable
     : targetKey === hostKey
-      ? path.join(serverDir, "dist-exe", `t3${exeSuffix}`)
+      ? path.join(serverDir, "dist-exe", executableName)
       : targetExecutable;
   const webClient = path.join(serverDir, "dist/client");
   const resourceMonitorDir = Option.getOrElse(input.resourceMonitorDir, () =>
@@ -620,8 +641,7 @@ const buildCliArchive = Effect.fn("buildCliArchive")(function* (input: {
     "Build the resource monitor or pass --resource-monitor-dir.",
   );
 
-  const platformKey = cliArchivePlatformKey(input.platform, input.arch);
-  const stem = `tess-${input.version}-${platformKey}`;
+  const stem = cliArchiveStem(input.version, input.platform, input.arch);
   const stageRoot = yield* fs.makeTempDirectoryScoped({ prefix: "t3-cli-archive-" });
   const contentDir = path.join(stageRoot, stem);
   yield* fs.makeDirectory(contentDir, { recursive: true });
@@ -664,57 +684,43 @@ const buildCliArchive = Effect.fn("buildCliArchive")(function* (input: {
   }
 
   yield* fs.makeDirectory(input.outputDir, { recursive: true });
-  const writeArchive = Effect.fn("writeCliArchive")(function* (archiveStem: string) {
-    const extension = input.platform === "win" ? "zip" : "tar.gz";
-    const archivePath = path.join(input.outputDir, `${archiveStem}.${extension}`);
-    yield* fs.remove(archivePath, { force: true });
-    if (input.platform === "win" && hostPlatform !== "win32") {
-      yield* runCommand(
-        ChildProcess.make("zip", ["-q", "-r", "-X", path.resolve(archivePath), archiveStem], {
-          cwd: stageRoot,
-        }),
-        "zip",
-      );
-    } else if (input.platform === "win") {
-      // Windows ships bsdtar, which writes zip natively. Name it by path: under
-      // the Git Bash shell CI uses, a bare `tar` is GNU tar, which neither
-      // writes zip nor accepts a drive-letter path.
-      yield* runCommand(
-        ChildProcess.make(windowsSystemTar(), [
-          "-a",
-          "-c",
-          "-f",
-          archivePath,
-          "-C",
-          stageRoot,
-          archiveStem,
-        ]),
-        "tar (zip)",
-      );
-    } else {
-      // npm rejects Linux hardlink entries; macOS pnpm clones and bsdtar lacks this flag.
-      yield* runCommand(
-        ChildProcess.make("tar", [
-          ...(input.platform === "linux" ? ["--hard-dereference"] : []),
-          "-czf",
-          archivePath,
-          "-C",
-          stageRoot,
-          archiveStem,
-        ]),
-        "tar (gzip)",
-      );
-    }
-    const stat = yield* fs.stat(archivePath);
-    yield* Effect.log(`[cli-archive] Wrote ${archivePath} (${String(stat.size)} bytes).`);
-  });
-
-  yield* writeArchive(stem);
-  // Older clients expect both the t3 archive root and the t3 executable.
-  const legacyStem = `t3-${input.version}-${platformKey}`;
-  yield* fs.rename(executablePath, path.join(contentDir, `t3${exeSuffix}`));
-  yield* fs.rename(contentDir, path.join(stageRoot, legacyStem));
-  yield* writeArchive(legacyStem);
+  const archivePath = path.join(
+    input.outputDir,
+    cliArchiveFileName(input.version, input.platform, input.arch),
+  );
+  yield* fs.remove(archivePath, { force: true });
+  if (input.platform === "win" && hostPlatform !== "win32") {
+    yield* runCommand(
+      ChildProcess.make("zip", ["-q", "-r", "-X", path.resolve(archivePath), stem], {
+        cwd: stageRoot,
+      }),
+      "zip",
+    );
+  } else if (input.platform === "win") {
+    // Windows ships bsdtar, which writes zip natively. Name it by path: under
+    // the Git Bash shell CI uses, a bare `tar` is GNU tar, which neither
+    // writes zip nor accepts a drive-letter path.
+    yield* runCommand(
+      ChildProcess.make(windowsSystemTar(), ["-a", "-c", "-f", archivePath, "-C", stageRoot, stem]),
+      "tar (zip)",
+    );
+  } else {
+    // npm rejects Linux hardlink entries; macOS pnpm clones and bsdtar lacks this flag.
+    yield* runCommand(
+      ChildProcess.make("tar", [
+        ...(input.platform === "linux" ? ["--hard-dereference"] : []),
+        "-czf",
+        archivePath,
+        "-C",
+        stageRoot,
+        stem,
+      ]),
+      "tar (gzip)",
+    );
+  }
+  const stat = yield* fs.stat(archivePath);
+  yield* Effect.log(`[cli-archive] Wrote ${archivePath} (${String(stat.size)} bytes).`);
+  return archivePath;
 });
 
 const command = Command.make(

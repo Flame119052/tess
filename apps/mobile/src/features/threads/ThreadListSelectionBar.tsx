@@ -42,10 +42,7 @@ import {
   type HardwareKeyboardCommand,
 } from "../keyboard/hardwareKeyboardCommands";
 import { CustomSnoozeSheet } from "./CustomSnoozeSheet";
-import {
-  resolveThreadListV2SnoozeMenuSelection,
-  resolveThreadListV2SnoozePresets,
-} from "./threadListV2";
+import { resolveThreadListSnoozeMenuSelection, resolveThreadListSnoozePresets } from "./threadList";
 
 export interface BulkThreadListHandlers {
   readonly settleThreads: (threads: ReadonlyArray<EnvironmentThreadShell>) => Promise<number>;
@@ -203,7 +200,7 @@ export function useThreadListSelection(input: {
     snoozeEnvironmentId === undefined
       ? EMPTY_PRESETS
       : (input.resolvedSnoozePresets.get(snoozeEnvironmentId) ??
-        resolveThreadListV2SnoozePresets(
+        resolveThreadListSnoozePresets(
           { secondary: "snooze", now: input.now, presets: snoozePresetSettings },
           m,
         ));
@@ -323,8 +320,8 @@ function ThreadListSelectionBar(props: {
   readonly onArchive: () => void;
   readonly onDelete: () => void;
 }) {
-  const gt = useGT();
   const m = useMessages();
+  const gt = useGT();
   const { colorScheme } = useControlTheme();
   const [customSnoozeOpen, setCustomSnoozeOpen] = useState(false);
   const { plan, selectedCount, busy } = props;
@@ -347,13 +344,15 @@ function ThreadListSelectionBar(props: {
       setCustomSnoozeOpen(true);
       return;
     }
-    const selection = resolveThreadListV2SnoozeMenuSelection({
-      resolve: m,
-      event,
-      displayedPresets: props.snoozePresets,
-      now: new Date(),
-      presets: props.snoozePresetSettings,
-    });
+    const selection = resolveThreadListSnoozeMenuSelection(
+      {
+        event,
+        displayedPresets: props.snoozePresets,
+        now: new Date(),
+        presets: props.snoozePresetSettings,
+      },
+      m,
+    );
     if (selection._tag === "selected") {
       props.onSnooze(selection.preset.snoozedUntil);
     } else if (selection._tag === "expired") {

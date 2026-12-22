@@ -2,14 +2,12 @@ import { resolveEnvironmentMachineKind } from "@t3tools/contracts";
 import { msg, T, useGT, useMessages } from "gt-react";
 
 import {
-  useLoadBalancingSettings,
-  useUpdatePrimarySettings,
+  useClientSettings,
   useClientSettingsHydrated,
   updateClientSettings,
 } from "~/hooks/useSettings";
 import type { MessageResolver } from "~/i18n/messages";
-import { useLinkedEnvironments } from "~/state/peerLinks";
-import { usePrimaryEnvironment, type EnvironmentPresentation } from "~/state/environments";
+import type { EnvironmentPresentation } from "~/state/environments";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Switch } from "../ui/switch";
 import { EnvironmentRow, EnvironmentTransportLabel } from "./EnvironmentRow";
@@ -57,48 +55,16 @@ export function LoadBalancingSettings({
   environments: ReadonlyArray<EnvironmentPresentation>;
 }) {
   const searchableSetting = useSearchableSetting();
-  const settings = useLoadBalancingSettings();
-  const primary = usePrimaryEnvironment();
-  const linked = useLinkedEnvironments(primary?.environmentId ?? null);
-  const update = useUpdatePrimarySettings();
-  const save = (patch: Partial<typeof settings>) => {
-    const next = { ...settings, ...patch };
-    if (!primary) {
-      void updateClientSettings(patch);
-      return;
-    }
-    update(
-      {
-        loadGuard: {
-          machinePreferences: {
-            enabled: next.loadBalancingEnabled,
-            localEnvironmentId: primary.environmentId,
-            weights: next.loadBalancingWeights,
-          },
-        },
-      },
-      { onSaved: () => void updateClientSettings(next) },
-    );
-  };
-  const saved = new Set(environments.map((env) => env.environmentId));
-  const machines = [
-    ...environments.map((environment) => ({
-      environmentId: environment.environmentId,
-      label: environment.label,
-      environment,
-    })),
-    ...Array.from(linked, ([environmentId, label]) => ({
-      environmentId,
-      label,
-      environment: null,
-    })).filter((item) => !saved.has(item.environmentId)),
-  ];
+  const settings = useClientSettings((current) => ({
+    loadBalancingEnabled: current.loadBalancingEnabled,
+    loadBalancingWeights: current.loadBalancingWeights,
+  }));
   const settingsHydrated = useClientSettingsHydrated();
   const gt = useGT();
   const m = useMessages();
   const items = preferences.map((entry) => ({ ...entry, label: m(entry.label) }));
 
-  if (machines.length < 2) return null;
+  if (environments.length < 2) return null;
 
   const { id, title } = searchableSetting("load-balancing");
   return (
@@ -107,7 +73,7 @@ export function LoadBalancingSettings({
       title={title}
       summary={
         settings.loadBalancingEnabled
-          ? summarizeLoadPreferences(machines, settings.loadBalancingWeights, m)
+          ? summarizeLoadPreferences(environments, settings.loadBalancingWeights, m)
           : gt({ context: "load balancing is turned off" })`Off`
       }
       control={
@@ -115,46 +81,35 @@ export function LoadBalancingSettings({
           aria-label={gt`Automatically balance load`}
           checked={settings.loadBalancingEnabled}
           disabled={!settingsHydrated}
-          onCheckedChange={(loadBalancingEnabled) => save({ loadBalancingEnabled })}
+          onCheckedChange={(loadBalancingEnabled) => updateClientSettings({ loadBalancingEnabled })}
         />
       }
     >
       <p className="px-3 py-2.5 text-xs text-muted-foreground sm:px-4">
-        {primary ? (
-          <T>
-            Preferences guide new threads in shared projects and agents started here. Linked-only
-            machines can take agent work. Manual only keeps a machine out of automatic selection.
-          </T>
-        ) : (
-          <T>
-            New threads in shared projects start on the machine with the most free CPU and memory,
-            weighted by each machine's preference.
-          </T>
-        )}
+        <T>
+          New threads in shared projects start on the machine with the most free CPU and memory,
+          weighted by each machine's preference.
+        </T>
       </p>
-      {machines.map(({ environment, environmentId, label }) => (
+      {environments.map((environment) => (
         <EnvironmentRow
-          key={environmentId}
-          kind={environment ? resolveEnvironmentMachineKind(environment.serverConfig) : "server"}
-          label={label}
-          subtitle={
-            environment ? (
-              <EnvironmentTransportLabel environment={environment} />
-            ) : (
-              gt`Linked machines`
-            )
-          }
+          key={environment.environmentId}
+          kind={resolveEnvironmentMachineKind(environment.serverConfig)}
+          label={environment.label}
+          subtitle={<EnvironmentTransportLabel environment={environment} />}
         >
           <Select
             items={items}
-            value={loadPreferenceForWeight(settings.loadBalancingWeights[environmentId])}
+            value={loadPreferenceForWeight(
+              settings.loadBalancingWeights[environment.environmentId],
+            )}
             disabled={!settingsHydrated || !settings.loadBalancingEnabled}
             onValueChange={(value) => {
               if (value === null) return;
-              save({
+              updateClientSettings({
                 loadBalancingWeights: {
                   ...settings.loadBalancingWeights,
-                  [environmentId]: value,
+                  [environment.environmentId]: value,
                 },
               });
             }}
@@ -162,7 +117,7 @@ export function LoadBalancingSettings({
             <SelectTrigger
               size="xs"
               className="w-32"
-              aria-label={gt`${{ environment: label }} load preference`}
+              aria-label={gt`${{ environment: environment.label }} load preference`}
             >
               <SelectValue />
             </SelectTrigger>

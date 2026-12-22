@@ -12,10 +12,10 @@ import * as Scope from "effect/Scope";
 import * as Electron from "electron";
 
 import type { CustomFrontendSource } from "../app/DesktopCustomFrontend.ts";
-import { injectCustomFrontendBadge, unavailableHtml } from "../window/DesktopFrontendPages.ts";
+import { unavailableHtml } from "../window/DesktopFrontendPages.ts";
 import { proxyRequest } from "./FrontendServer.ts";
 
-const DESKTOP_HOST = "app";
+export const DESKTOP_HOST = "app";
 const DESKTOP_PRODUCTION_SCHEME = "t3code";
 const DESKTOP_DEVELOPMENT_SCHEME = "t3code-dev";
 
@@ -57,6 +57,7 @@ export class ElectronProtocolUnregistrationError extends Schema.TaggedError<Elec
 
 export type DesktopProtocolRegistrationInput = {
   readonly scheme: string;
+  readonly clerkFrontendApiHostname: string | undefined;
   readonly custom: () => CustomFrontendSource | undefined;
 } & ({ readonly assetDirectory: string } | { readonly targetOrigin: URL });
 
@@ -70,7 +71,16 @@ export class ElectronProtocol extends Context.Service<
 >()("@t3tools/desktop/electron/ElectronProtocol") {}
 
 function makeDesktopContentSecurityPolicy(input: DesktopProtocolRegistrationInput): string {
-  const scriptSources = ["'self'", "'unsafe-inline'", "'wasm-unsafe-eval'"];
+  const clerkOrigin = input.clerkFrontendApiHostname
+    ? `https://${input.clerkFrontendApiHostname}`
+    : undefined;
+  const scriptSources = [
+    "'self'",
+    "'unsafe-inline'",
+    "'wasm-unsafe-eval'",
+    ...(clerkOrigin ? [clerkOrigin] : []),
+    "https://challenges.cloudflare.com",
+  ];
 
   // User-configured environment origins are unknown here, so allow supported network schemes.
   // GLTFLoader fetches embedded textures through blob URLs.
@@ -234,27 +244,6 @@ export const make = Effect.gen(function* () {
                     "Cache-Control": "no-store",
                     "Content-Security-Policy": contentSecurityPolicy,
                   },
-                });
-              }
-              // The badge is main-process HTML stamped onto custom documents before they
-              // reach the renderer, so a broken custom UI cannot hide the way back.
-              const responseContentType = (
-                response.headers.get("content-type") ?? ""
-              ).toLowerCase();
-              if (
-                custom?.badge &&
-                response.ok &&
-                request.method === "GET" &&
-                isDocumentRequest(request) &&
-                (responseContentType.includes("text/html") ||
-                  responseContentType.includes("application/xhtml+xml"))
-              ) {
-                const html = await response.text();
-                const headers = new Headers(response.headers);
-                headers.set("Content-Security-Policy", contentSecurityPolicy);
-                return new Response(injectCustomFrontendBadge(html, custom.badge), {
-                  status: response.status,
-                  headers,
                 });
               }
               if ("assetDirectory" in source) {

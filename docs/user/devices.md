@@ -1,45 +1,45 @@
 # Devices
 
-Open a device beside your thread to watch or control an iOS simulator, Android emulator, or physical Android device. Agents can use `device_*` and `agent-device`.
+Stream and interact with live iOS Simulators, Android Emulators, and physical Android devices right beside a thread, and let agents inspect and drive them via `device_*` tools and the `agent-device` CLI.
 
 ## Open a device
 
-Choose **Device** in a project thread's right panel. First-time setup starts the hub, checks iOS and Android tools, and asks whether agents may use devices.
+Open the right panel in a project thread and choose **Device** (first-time setup starts the device hub, checks iOS/Android tools, and asks whether agents may control devices).
 
-- Start a stopped device or attach to one already running. Use **+ → Device** to add another.
-- Use the stream to click, drag, or type. The toolbar has Home, Back, Recents, rotate, power, **3D view**, folding controls on foldables, **Tools**, and **Float device over chat**.
-- **Tools drawer.** Inspect the foreground app or change dark mode, text size, accessibility overlays, permissions, and mock location. On iOS you can test notifications or VoiceOver. Android offers orientation and network toggles.
-- Close the tab to end streaming while leaving the device running. Disable **Settings → Devices → Use devices** to stop helpers.
+- Start a stopped device or attach to a running one; open additional devices via **+ → Device**.
+- Click, drag, and type directly on the live screen; use the toolbar for Home, Back, Recents, rotate, power off, **3D view** (and fold/unfold on foldables), **Tools**, or **Float device over chat**.
+- **Tools drawer**: Inspect the foreground app, toggle dark mode, text size, accessibility overlays, mock location, app permissions, iOS VoiceOver / test push notifications, and Android orientation / network toggles.
+- Closing a tab stops streaming without powering off the device. Turn off **Settings → Devices → Use devices** to stop helper processes.
 
 ## Host prerequisites
 
-Install the tools on the environment or the separate SSH or Simlock host where devices actually run.
+Devices run on the environment's server machine (or an SSH/Simlock device host):
 
 - **iOS Simulators**: macOS with Xcode.
 - **Android Emulators**: Android SDK Platform-Tools, Android Emulator, Command-line Tools (latest), an AVD created in Android Studio, and `ffmpeg` with `libx264` on `PATH` (or `SERVE_EMU_FFMPEG`). Set `ANDROID_HOME` for custom SDK paths.
 - **Physical Android devices**: SDK Platform-Tools only (no `ffmpeg`). Enable **USB debugging** (and **USB debugging (Security settings)** on Xiaomi devices), or pair wirelessly via `adb pair <addr>:<pairing-port>` then `adb connect <addr>:<port>`.
 
-After installing the SDK or editing `PATH` or `SERVE_EMU_FFMPEG`, restart the environment server.
+Restart the environment server after installing SDK tools or changing `PATH` / `SERVE_EMU_FFMPEG`.
 
 ## Agents and devices
 
-Turn on **Settings → Devices → Agents can use devices** and restart active agent sessions. The first iOS tap builds a test runner once on that host, which takes about two minutes.
+Enable **Settings → Devices → Agents can use devices** so agents can drive devices through `agent-device` (restart existing agent sessions after enabling). First iOS tap builds a small test runner once per server (~2 minutes).
 
-On desktop and web, agent-opened devices float over chat by default. Turn off **Settings → Browser → Auto-show floating preview** to use the right panel. On mobile, use the device button above the composer to watch or interact.
+When an agent opens a device, it floats over chat by default (disable **Settings → Browser → Auto-show floating preview** to open in the right panel instead). On mobile, tap the device button above the composer to watch and interact.
 
 ## Remote connections
 
-Live video reaches you through the environment server over LAN, Tailscale, or HTTPS. The client needs HTTPS or `localhost` for video. Plain remote HTTP uses still images on iOS and disables Android video except for Expo Simulators.
+Device video streams through the environment server (works over LAN, Tailscale, and T3 Connect). Live video requires HTTPS or `localhost`—plain HTTP remote origins fall back to still images on iOS and disable video on Android (except Expo Simulators).
 
 ## SSH device hosts
 
-To use a device on a separate macOS or Linux machine, configure it as an SSH source.
+Use simulators/emulators on another macOS or Linux machine (e.g., a Mac build host from Linux/Windows):
 
-1. Choose **Machine over SSH** in **Settings → Devices → Add source** and enter an alias or `user@host`. Tess uses the server's SSH config and keys, so it cannot prompt for a password.
-2. Use **Test connection** to check SSH, Node.js 22.12 or later, npm, and SDK tools. Android emulators on an SSH host need the full SDK tools and `ffmpeg`.
-3. List devices to install the pinned helpers on the SSH host.
+1. Open **Settings → Devices → Add source → Machine over SSH** and enter an SSH alias or `user@host` (uses the environment server's SSH config/keys; no password prompts).
+2. Run **Test connection** to verify SSH, Node.js 22.12+, npm, and SDK tools (Android on SSH hosts requires full SDK tools + `ffmpeg` for emulators).
+3. First listing installs pinned device helpers on the SSH host.
 
-A simulator's `localhost` is its own host. Forward the port or use a reachable address to open a dev server such as Metro.
+> Note: Remote simulators cannot reach `localhost` dev servers (like Metro) on your main host without port forwarding or a reachable network address.
 
 ## Simlock hosts (alpha)
 
@@ -59,4 +59,4 @@ The enrolled phones and tablets that are ready on a connected, undrained worker 
 
 ## Device tool updates
 
-Tess manages device hub and `agent-device` versions on the server and SSH hosts. See **Settings → Devices → Check versions**, then update the remote Tess server to get newer tools.
+The T3 server manages device hub and `agent-device` versions automatically on itself and SSH hosts. Check versions in **Settings → Devices → Check versions**; update the remote T3 server to receive newer device tools.

@@ -1386,8 +1386,8 @@ const program = Effect.gen(function* () {
                 type: "search",
                 query: "t3 code",
                 sources: [
-                  { type: "url", url: "https://example.com" },
-                  { type: "url", url: "https://example.com" },
+                  { type: "url", url: "https://t3.codes" },
+                  { type: "url", url: "https://t3.codes" },
                   { type: "url", url: "https://github.com/pingdotgg/t3code" },
                 ],
               },
@@ -1398,15 +1398,15 @@ const program = Effect.gen(function* () {
           {
             sessionUpdate: "tool_call_update",
             toolCallId: "grok-web-fetch",
-            title: "Fetch: https://example.com",
+            title: "Fetch: https://t3.codes",
             kind: "fetch",
             status: "completed",
-            rawInput: { variant: "WebFetch", url: "https://example.com" },
+            rawInput: { variant: "WebFetch", url: "https://t3.codes" },
             rawOutput: {
               type: "WebFetch",
-              Content: { url: "https://example.com", content: "Example page" },
+              Content: { url: "https://t3.codes", content: "T3 Code page" },
             },
-            content: [{ type: "content", content: { type: "text", text: "Example page" } }],
+            content: [{ type: "content", content: { type: "text", text: "T3 Code page" } }],
           },
           {
             sessionUpdate: "tool_call_update",
@@ -2155,7 +2155,20 @@ const program = Effect.gen(function* () {
       : Effect.void,
   );
 
-  return yield* Effect.never;
+  // Exit when stdin closes so a parent that dies without killing us doesn't leave an orphan.
+  return yield* Effect.callback<void>((resume) => {
+    const done = () => resume(Effect.void);
+    if (process.stdin.readableEnded || process.stdin.destroyed) {
+      done();
+      return;
+    }
+    process.stdin.once("end", done);
+    process.stdin.once("close", done);
+    return Effect.sync(() => {
+      process.stdin.off("end", done);
+      process.stdin.off("close", done);
+    });
+  });
 }).pipe(
   Effect.provide(
     EffectAcpAgent.layerStdio(

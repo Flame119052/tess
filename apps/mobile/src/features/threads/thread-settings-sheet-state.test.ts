@@ -4,7 +4,7 @@ import { vi } from "vite-plus/test";
 import { ProviderInstanceId, type ProviderOptionSelection } from "@t3tools/contracts";
 import { getProviderOptionDescriptors } from "@t3tools/shared/model";
 
-import { withStoredThreadModelOptions, type ModelOption } from "../../lib/modelOptions";
+import type { ModelOption } from "../../lib/modelOptions";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { modelOptionMemoryAtom } from "../../state/use-composer-drafts";
 import {
@@ -13,7 +13,7 @@ import {
 } from "../../state/use-model-option-memory";
 import {
   canCommitPendingModel,
-  modelMatchesCatalogQuery,
+  favoriteCatalogModels,
   pendingModelAfterPress,
 } from "./thread-settings-sheet-state";
 
@@ -74,14 +74,17 @@ afterEach(() => {
 });
 
 describe("thread settings sheet state", () => {
-  it("finds a model whose name and query encode the same accent differently", () => {
-    const model = { ...modelOption("cafe-pro"), label: "Caf\u00e9 Pro" };
-    expect(modelMatchesCatalogQuery({ model, providerLabel: "Pi", query: "Cafe\u0301 Pro" })).toBe(
-      true,
-    );
+  it("excludes a retired selection from the visible favorites", () => {
+    const retired = { ...modelOption("old"), isRetired: true };
+    expect(
+      favoriteCatalogModels(
+        [{ providerKey: "codex", providerLabel: "Codex", models: [retired, modelOption("new")] }],
+        new Set([retired.key]),
+      ),
+    ).toEqual([]);
   });
 
-  it("previews remembered options before Save when switching models", () => {
+  it("restores remembered options when switching models", () => {
     const remembered = [
       { id: "effort", value: "high" },
       { id: "serviceTier", value: "priority" },
@@ -90,7 +93,6 @@ describe("thread settings sheet state", () => {
     const pressed = modelOption("gpt-other");
 
     const pending = pendingModelAfterPress({
-      current: modelOption("gpt-next"),
       pressed,
       pressedIsApplied: false,
       restoreSelection: withRememberedModelOptions,
@@ -107,39 +109,7 @@ describe("thread settings sheet state", () => {
     expect(pending?.selection).toEqual(withRememberedModelOptions(pressed.selection));
   });
 
-  it("discards retired effort choices while restoring the other supported settings", () => {
-    const speed = { id: "serviceTier", value: "priority" };
-    rememberModelOptions("codex", "astra", [{ id: "effort", value: "persistent" }, speed]);
-    const pending = pendingModelAfterPress({
-      current: null,
-      pressed: modelOption("astra"),
-      pressedIsApplied: false,
-      restoreSelection: withRememberedModelOptions,
-    });
-    expect(pending?.selection.options).toEqual([speed]);
-  });
-
-  it("resets only this model on this instance, even after returning to a saved thread", () => {
-    const effort = [{ id: "reasoningEffort", value: "persistent" }];
-    const current = modelOption("astra").selection;
-    const stored = { ...current, options: effort };
-    rememberModelOptions("codex", "astra", effort);
-    rememberModelOptions("other", "astra", effort);
-    rememberModelOptions("codex", "second", effort);
-    expect(withRememberedModelOptions(current).options).toEqual(effort);
-    const explicit = { ...current, options: [{ id: "reasoningEffort", value: "low" }] };
-    expect(withRememberedModelOptions(explicit)).toEqual(explicit);
-    rememberModelOptions("codex", "astra", []);
-    const reset = withRememberedModelOptions({
-      instanceId: current.instanceId,
-      model: current.model,
-    });
-    expect(withStoredThreadModelOptions(reset, stored).options).toEqual([]);
-    expect(withRememberedModelOptions({ ...current, instanceId: "other" }).options).toEqual(effort);
-    expect(withRememberedModelOptions({ ...current, model: "second" }).options).toEqual(effort);
-  });
-
-  it("cannot save a staged model after sign-out removes it from the catalog", () => {
+  it("cannot select a model after sign-out removes it from the catalog", () => {
     const pending = modelOption("gemini-native");
     const group = { providerKey: "codex", providerLabel: "Codex", models: [pending] };
 

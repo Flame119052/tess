@@ -50,19 +50,6 @@ export class CheckpointWorkspacePathMissingError extends Schema.TaggedError<Chec
   }
 }
 
-export class CheckpointWorkspacePathUnavailableError extends Schema.TaggedError<CheckpointWorkspacePathUnavailableError>()(
-  "CheckpointWorkspacePathUnavailableError",
-  {
-    operation: CheckpointDiffOperation,
-    threadId: ThreadId,
-    detail: Schema.String,
-  },
-) {
-  override get message(): string {
-    return `Checkpoint unavailable for thread ${this.threadId}: ${this.detail}`;
-  }
-}
-
 export class CheckpointTurnRangeUnavailableError extends Schema.TaggedError<CheckpointTurnRangeUnavailableError>()(
   "CheckpointTurnRangeUnavailableError",
   {
@@ -99,6 +86,5 @@ export type CheckpointServiceError =
   | CheckpointDiffResultInvalidError
   | CheckpointThreadNotFoundError
   | CheckpointWorkspacePathMissingError
-  | CheckpointWorkspacePathUnavailableError
   | CheckpointTurnRangeUnavailableError
   | CheckpointRefUnavailableError;

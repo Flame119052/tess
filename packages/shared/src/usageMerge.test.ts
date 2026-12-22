@@ -10,12 +10,7 @@ import {
 import { describe, expect, it } from "vite-plus/test";
 import * as Schema from "effect/Schema";
 
-import {
-  mergeUsage,
-  usageChartUnit,
-  usageChartValue,
-  type EnvironmentUsage,
-} from "./usageMerge.ts";
+import { mergeUsage, type EnvironmentUsage } from "./usageMerge.ts";
 
 const decodeSummary = Schema.decodeUnknownSync(UsageSummary);
 
@@ -87,51 +82,37 @@ function environment(id: string, usageSummary: UsageSummary): EnvironmentUsage {
 }
 
 describe("mergeUsage", () => {
-  it("keeps dollars and credits on separate chart scales and treats missing prices as unknown", () => {
-    const qoder = bucket({
-      provider: "qoder",
-      model: "max",
-      costUsd: 0,
-      unpricedRecords: 5,
-      reportedCredits: 6.9,
-      creditRecords: 5,
+  it("distinguishes missing rates from zero savings across servers", () => {
+    const reported = bucket({ costSource: "providerReported", cacheSavingsUsd: 0 });
+    const costs = (...buckets: UsageBucket[]) =>
+      mergeUsage(
+        buckets.map((b, index) => {
+          const hostId = String(index);
+          return environment(
+            hostId,
+            summary([b], [{ provider: "claude", hostId, homePath: "/a" }]),
+          );
+        }),
+        USAGE_CONTRACT_VERSION,
+      ).costQuality;
+
+    expect(costs(reported).cacheSavingsStatus).toBe("unavailable");
+    expect(costs({ ...reported, pricedCachedInputTokens: 1000 })).toMatchObject({
+      cacheSavingsUsd: 0,
+      cacheSavingsStatus: "complete",
     });
-    const sources = [
-      { provider: "qoder" as const, hostId: "mac", homePath: "/ledger" },
-      { provider: "claude" as const, hostId: "mac", homePath: "/claude" },
-    ];
-    const merged = (...rows: UsageBucket[]) =>
-      mergeUsage([environment("a", summary(rows, sources))], USAGE_CONTRACT_VERSION);
-    const only = merged(qoder);
-    expect(usageChartUnit("cost", only.providers)).toBe("credits");
-    expect(usageChartUnit("tokens", only.providers)).toBe("tokens");
-    expect(usageChartValue("credits", only.daily[0]?.byProvider.get("qoder"))).toBe(6.9);
-    const mixed = merged(qoder, bucket());
-    expect(usageChartUnit("cost", mixed.providers)).toBe("cost");
-    expect(usageChartValue("cost", mixed.daily[0]?.byProvider.get("qoder"))).toBeUndefined();
-    expect(usageChartValue("cost", mixed.daily[0]?.byProvider.get("claude"))).toBe(10);
-    const missing = merged(bucket({ provider: "qoder", costUsd: 0, unpricedRecords: 5 }));
-    expect(usageChartUnit("cost", missing.providers)).toBe("tokens");
-    expect(usageChartValue("credits", missing.daily[0]?.byProvider.get("qoder"))).toBeUndefined();
-  });
-  it("deduplicates shared Qoder credits and counts reports with no credit reading separately", () => {
-    const source = { provider: "qoder" as const, hostId: "mac", homePath: "/ledger" };
-    const values = summary(
-      [bucket({ provider: "qoder", model: "max", reportedCredits: 5, creditRecords: 2 })],
-      [source],
-    );
-    const merged = mergeUsage(
-      [environment("a", values), environment("b", values)],
-      USAGE_CONTRACT_VERSION,
-    );
-    expect(merged.providers[0]).toMatchObject({
-      provider: "qoder",
-      reportedCredits: 5,
-      creditRecords: 2,
-      records: 5,
+    expect(costs(bucket(), { ...reported, pricedCachedInputTokens: 0 })).toMatchObject({
+      cacheSavingsUsd: 2,
+      cacheSavingsStatus: "partial",
     });
-    expect(merged.models[0]).toMatchObject({ reportedCredits: 5, creditRecords: 2, records: 5 });
+
+    const split = { input: 4, cacheRead: 1, cacheWrite: 1, output: 4 };
+    expect(costs(bucket({ categoryCostUsd: split })).cacheSavingsStatus).toBe("complete");
+    // An older server's mixed bucket: model-priced records split by category beside an unsplit charge.
+    const mixed = bucket({ categoryCostUsd: { ...split, output: 1 } });
+    expect(costs(mixed).cacheSavingsStatus).toBe("partial");
   });
+
   it("counts a shared transcript directory once", () => {
     const shared = { provider: "claude" as const, hostId: "mac", homePath: "/home/theo/.claude" };
     const merged = mergeUsage(
@@ -147,55 +128,6 @@ describe("mergeUsage", () => {
     expect(merged.sessions).toBe(1);
     expect(merged.duplicateSources).toHaveLength(1);
     expect(merged.contributingEnvironments).toEqual(["env-a"]);
-    // Per-day model cells follow the same ownership: the shared directory counts once.
-    expect(merged.modelDays).toEqual([
-      {
-        day: "2026-08-07",
-        provider: "claude",
-        model: "claude-fable-5",
-        costUsd: 10,
-        totalTokens: 1160,
-        records: 5,
-        unpricedRecords: 0,
-        unpricedTokens: 0,
-      },
-    ]);
-  });
-
-  it("keeps unpriced tokens on per-day model cells for partial subscription values", () => {
-    const shared = { provider: "opencode" as const, hostId: "mac", homePath: "/opencode" };
-    const merged = mergeUsage(
-      [
-        environment(
-          "env-a",
-          summary(
-            [
-              bucket({
-                provider: "opencode",
-                model: "nexus-fireworks/auto",
-                costUsd: 2,
-                records: 4,
-                unpricedRecords: 1,
-                costSource: "modelPriced",
-              }),
-            ],
-            [shared],
-          ),
-        ),
-      ],
-      USAGE_CONTRACT_VERSION,
-    );
-    expect(merged.modelDays).toEqual([
-      expect.objectContaining({
-        provider: "opencode",
-        model: "nexus-fireworks/auto",
-        costUsd: 2,
-        records: 4,
-        unpricedRecords: 1,
-        // No exact unpricedTokens on the bucket: estimated from the unpriced record share.
-        unpricedTokens: 290,
-      }),
-    ]);
   });
 
   it("drops only the duplicated provider, keeping the environment's other one", () => {

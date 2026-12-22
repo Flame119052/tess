@@ -1,3 +1,4 @@
+/** Keep bundler externals and staged runtime dependency roots aligned. */
 // Filesystem-loaded externals need dependencies outside the bundle.
 const CLI_RUNTIME_EXTERNAL_PREFIXES = [
   // Cursor ships computed Webpack imports and platform helper packages.
@@ -23,6 +24,7 @@ const CLI_RUNTIME_EXTERNAL_PREFIXES = [
   "commander",
   "wicked-good-xpath",
   "@napi-rs/keyring",
+  "@clerk/electron-passkeys",
   "node-gyp-build",
   "node-addon-api",
   "bufferutil",
@@ -42,9 +44,6 @@ const CURSOR_RUNTIME_DEPENDENCIES = [
   "@fastify/busboy",
 ] as const;
 
-// Tess loads these from their package directories at runtime, outside the bundler's import graph.
-const TESS_RUNTIME_PACKAGES = ["phonemizer"] as const;
-
 export function isRuntimeExternalCliDependency(id: string): boolean {
   return (
     CLI_RUNTIME_EXTERNAL_PREFIXES.some((prefix) => id.startsWith(prefix)) ||
@@ -54,8 +53,6 @@ export function isRuntimeExternalCliDependency(id: string): boolean {
 
 /** Use neverBundle: false from alwaysBundle means no opinion and leaves transitive packages bundled. */
 export function isExternalCliDependency(id: string): boolean {
-  // Cursor loads Zod from disk, but Qoder's ESM imports must resolve inside the executable.
-  if (id === "zod" || id.startsWith("zod/")) return false;
   return isRuntimeExternalCliDependency(id);
 }
 
@@ -68,11 +65,7 @@ export function selectCliRuntimeExternalDependencies(
   dependencies: Readonly<Record<string, string>>,
 ): Record<string, string> {
   return Object.fromEntries(
-    Object.entries(dependencies).filter(
-      ([name]) =>
-        isRuntimeExternalCliDependency(name) ||
-        TESS_RUNTIME_PACKAGES.some((packageName) => packageName === name),
-    ),
+    Object.entries(dependencies).filter(([name]) => isRuntimeExternalCliDependency(name)),
   );
 }
 
@@ -91,7 +84,7 @@ export function findInlinedExternalPackages(modulePaths: Iterable<string>): {
     moduleCount += 1;
     for (const candidate of modulePath.matchAll(packagePattern)) {
       const name = candidate[1];
-      if (name === undefined || name === ".pnpm") continue;
+      if (name === undefined || name === ".pnpm" || inlinedPackages.has(name)) continue;
       inlinedPackages.add(name);
       if (isExternalCliDependency(name)) inlined.add(name);
     }

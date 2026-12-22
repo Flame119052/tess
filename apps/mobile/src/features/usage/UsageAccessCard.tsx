@@ -22,7 +22,7 @@ import { EmptyState } from "../../components/ui/EmptyState";
 import { ErrorBanner } from "../../components/ui/ErrorBanner";
 import { ListRowLayout } from "../../components/ui/ListRowLayout";
 import { ThemedSwitch } from "../../components/ui/ThemedSwitch";
-import { m } from "../../i18n/messages";
+
 import { appAtomRegistry } from "../../state/atom-registry";
 import { environmentPresentations } from "../../state/presentation";
 import { serverEnvironment } from "../../state/server";
@@ -91,7 +91,7 @@ export function UsageAccessCard({ prompts }: { readonly prompts: readonly UsageA
       const cause = squashAtomCommandFailure(failure);
       setError(
         cause instanceof Error
-          ? (errorDisplayMessage(cause, m) ?? cause.message)
+          ? (errorDisplayMessage(cause, messages) ?? cause.message)
           : gt`Could not save usage access`,
       );
     }
@@ -102,7 +102,7 @@ export function UsageAccessCard({ prompts }: { readonly prompts: readonly UsageA
       <EmptyState
         variant="plain"
         title={gt`Show agent usage?`}
-        detail={gt`Tess reads these from each agent, system-wide. Pick which agents to allow.`}
+        detail={gt`T3 Code reads these from each agent, system-wide. Pick which agents to allow.`}
       />
       <View className="gap-5">
         <SettingsSection
@@ -168,24 +168,6 @@ export function UsageAccessCard({ prompts }: { readonly prompts: readonly UsageA
           />
         </View>
       </View>
-    </View>
-  );
-}
-
-export function UsageAccessDisclosure({
-  prompts,
-}: {
-  readonly prompts: readonly UsageAccessPrompt[];
-}) {
-  const [open, setOpen] = useState(false);
-  const gt = useGT();
-  return (
-    <View className="gap-3">
-      <Button
-        label={open ? gt`Hide usage access` : gt`Review excluded providers`}
-        onPress={() => setOpen(!open)}
-      />
-      {open ? <UsageAccessCard prompts={prompts} /> : null}
     </View>
   );
 }

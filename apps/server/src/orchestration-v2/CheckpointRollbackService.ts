@@ -25,10 +25,6 @@ import type * as ServerSettings from "../serverSettings.ts";
 import { makeIsManagedWorktreePath } from "../worktreesDirectory.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
 import {
-  resolveStoredPathSync,
-  volumeRelocationBlockMessage,
-} from "../workspace/volumeRelocation.ts";
-import {
   withCheckpointRestoreReservation,
   withWorkspaceLease,
 } from "../workspace/workspaceLease.ts";
@@ -156,12 +152,13 @@ export const layer: Layer.Layer<
       function* (from: string, to: string) {
         const pending = [{ from, to }];
         for (let next = pending.pop(); next !== undefined; next = pending.pop()) {
-          for (const name of yield* fileSystem.readDirectory(next.from)) {
+          for (const { name, type } of yield* fileSystem.readDirectoryEntries(next.from)) {
             const source = path.join(next.from, name);
             const target = path.join(next.to, name);
             if (!(yield* fileSystem.exists(target))) {
               yield* fileSystem.rename(source, target);
             } else if (
+              (type === "Directory" || type === "Unknown") &&
               (yield* fileSystem.lstat(source)).type === "Directory" &&
               (yield* fileSystem.lstat(target)).type === "Directory"
             ) {
@@ -208,25 +205,9 @@ export const layer: Layer.Layer<
           checkpointId: input.checkpointId,
         });
       }
-      const { providerThread, checkpoint, scope, targetAttempt, runsToRollback, staleCheckpoints } =
-        context;
+      const { providerThread, checkpoint, scope, targetAttempt, runsToRollback } = context;
       const restoreFiles = input.restoreFiles !== false;
-      const branch = context.thread.branch;
-      const worktreeResolution =
-        context.thread.worktreePath === null
-          ? null
-          : resolveStoredPathSync(path.resolve(context.thread.worktreePath));
-      if (worktreeResolution?.status === "blocked") {
-        return yield* new CheckpointRollbackExecutionError({
-          reason: "unexpected-failure",
-          threadId: input.threadId,
-          providerThreadId: input.providerThreadId,
-          checkpointId: input.checkpointId,
-          cause: volumeRelocationBlockMessage(worktreeResolution),
-        });
-      }
-      const worktreePath = worktreeResolution?.path ?? null;
-      const operationalThread = { ...context.thread, worktreePath };
+      const { worktreePath, branch } = context.thread;
       const taskFolder = worktreePath === null ? null : yield* taskFolders.find(worktreePath);
       // A linked project folder is not a repository: it has no snapshot, by design.
       const linkedProjectFolder = taskFolder !== null && !taskFolder.projectIsWorktree;
@@ -265,25 +246,13 @@ export const layer: Layer.Layer<
         });
       }
 
-      const scopeResolution = resolveStoredPathSync(path.resolve(scope.cwd));
-      if (scopeResolution.status === "blocked") {
-        return yield* new CheckpointRollbackExecutionError({
-          reason: "unexpected-failure",
-          threadId: input.threadId,
-          providerThreadId: input.providerThreadId,
-          checkpointId: input.checkpointId,
-          cause: volumeRelocationBlockMessage(scopeResolution),
-        });
-      }
-      const operationalScope = { ...scope, cwd: scopeResolution.path };
-
       const intermediateBaseline = isIntermediateCheckpointBaseline(checkpoint);
       const rewindHandoff = context.rewindHandoff;
       if (intermediateBaseline && (restoreFiles || rewindHandoff?.delivery?.status !== "inline")) {
         return yield* invalidTarget();
       }
       const targetOrdinal = checkpoint.appRunOrdinal ?? checkpoint.ordinalWithinScope;
-      let rollbackTarget: ProviderAdapter.ProviderAdapterV2RollbackTarget;
+      let rollbackTarget: ProviderAdapter.ProviderAdapterRollbackTarget;
       if (targetOrdinal === 0 || intermediateBaseline) {
         rollbackTarget = {
           type: "thread_start",
@@ -324,17 +293,12 @@ export const layer: Layer.Layer<
         };
       }
 
-      const isolated = isCheckpointRestoreIsolated(
-        operationalThread,
-        operationalScope,
-        taskFolder,
-        {
-          fileSystem,
-          projections,
-          projects,
-          path,
-        },
-      );
+      const isolated = isCheckpointRestoreIsolated(context.thread, scope, taskFolder, {
+        fileSystem,
+        projections,
+        projects,
+        path,
+      });
       const sharedWorkspace = () =>
         new CheckpointRollbackExecutionError({
           reason: "shared-workspace",
@@ -384,24 +348,12 @@ export const layer: Layer.Layer<
           yield* ensureProviderCanOpen;
           const project = yield* projects.get(context.thread.projectId);
           if (Option.isSome(project)) {
-            const projectRootResolution = resolveStoredPathSync(
-              path.resolve(project.value.workspaceRoot),
-            );
-            if (projectRootResolution.status === "blocked") {
-              return yield* new CheckpointRollbackExecutionError({
-                reason: "unexpected-failure",
-                threadId: input.threadId,
-                providerThreadId: input.providerThreadId,
-                checkpointId: input.checkpointId,
-                cause: volumeRelocationBlockMessage(projectRootResolution),
-              });
-            }
             const recreate = gitWorkflow
-              .pruneWorktrees({ cwd: projectRootResolution.path })
+              .pruneWorktrees({ cwd: project.value.workspaceRoot })
               .pipe(
                 Effect.andThen(
                   gitWorkflow.createWorktree(
-                    { cwd: projectRootResolution.path, refName: branch, path: worktreePath },
+                    { cwd: project.value.workspaceRoot, refName: branch, path: worktreePath },
                     { refreshIndexBeforeReturning: true },
                   ),
                 ),
@@ -432,7 +384,7 @@ export const layer: Layer.Layer<
       const readable =
         restoreFiles && taskFolder !== null
           ? yield* checkpoints.repositoryScopesIfReadable({
-              rootScope: operationalScope,
+              rootScope: scope,
               projectId: context.thread.projectId,
               worktreePath,
             })
@@ -467,6 +419,7 @@ export const layer: Layer.Layer<
             (candidate) =>
               candidate.scopeId === repository.id &&
               candidate.ordinalWithinScope > targetOrdinal &&
+              candidate.status !== "stale" &&
               (candidate.status === "ready" || candidate.runId !== null),
           ),
       );
@@ -477,14 +430,14 @@ export const layer: Layer.Layer<
         });
       }
       const restoreTargets = [
-        ...(checkpoint.status === "ready" ? [{ scope: operationalScope, checkpoint }] : []),
+        ...(checkpoint.status === "ready" ? [{ scope, checkpoint }] : []),
         ...repositoryTargets,
       ];
       if (restoreFiles && restoreTargets.length === 0) return yield* invalidTarget();
 
       const modelSelection = context.thread.modelSelection;
       const resolvedRuntimePolicy = yield* runtimePolicy.resolve({
-        thread: operationalThread,
+        thread: context.thread,
         modelSelection,
       });
       const existingSession = context.providerSession;
@@ -542,15 +495,31 @@ export const layer: Layer.Layer<
               providerThreadTurns,
             });
       if (restoreFiles) {
-        yield* checkpoints.restore({
-          targets: restoreTargets,
-          scopes: [operationalScope, ...repositories],
-        });
+        yield* checkpoints.restore({ targets: restoreTargets, scopes: [scope, ...repositories] });
       }
       // Lock against full-row thread writes that could restore the old native session after rollback.
-      yield* threadCommands.withLock(
+      const committed = yield* threadCommands.withLock(
         input.threadId,
         Effect.gen(function* () {
+          // A concurrent checkpoint.capture can commit between the initial load and this lock.
+          const freshContext = yield* projections.getCheckpointRollbackContext(
+            input.threadId,
+            input,
+          );
+          if (freshContext.thread.deletedAt !== null) return null;
+          if (
+            freshContext.providerThread === undefined ||
+            freshContext.providerThread.id !== freshContext.thread.activeProviderThreadId ||
+            freshContext.providerThread.providerInstanceId !==
+              freshContext.thread.modelSelection.instanceId
+          ) {
+            return yield* new CheckpointRollbackExecutionError({
+              reason: "active-provider-changed",
+              threadId: input.threadId,
+              providerThreadId: input.providerThreadId,
+              checkpointId: input.checkpointId,
+            });
+          }
           const now = yield* DateTime.now;
           const makeEvent = <Event extends OrchestrationV2DomainEvent>(event: Omit<Event, "id">) =>
             Effect.map(
@@ -564,15 +533,14 @@ export const layer: Layer.Layer<
           const events: Array<OrchestrationV2DomainEvent> = [];
           // First, so a client that sees the runs rolled back already knows what was left.
           if (input.requestId !== undefined && unrestorable.length > 0) {
-            const thread = yield* projections.getThread(input.threadId);
             events.push(
               yield* makeEvent({
                 type: "thread.metadata-updated",
                 threadId: input.threadId,
-                providerInstanceId: thread.providerInstanceId,
+                providerInstanceId: freshContext.thread.providerInstanceId,
                 occurredAt: now,
                 payload: {
-                  ...thread,
+                  ...freshContext.thread,
                   rollbackUnrestored: {
                     requestId: input.requestId,
                     repositories: unrestorable.map(
@@ -593,6 +561,9 @@ export const layer: Layer.Layer<
               occurredAt: now,
               payload: {
                 ...snapshot.providerThread,
+                // A rewind can replace the native session. Queued and starting runs still point at this row.
+                id: providerThread.id,
+                createdAt: providerThread.createdAt,
                 // Usage measured before the rewind counts discarded turns; the kept turns' reports remain.
                 contextUsage: null,
                 ...(intermediateBaseline
@@ -603,10 +574,11 @@ export const layer: Layer.Layer<
               },
             }),
           );
+          const freshRewindHandoff = freshContext.rewindHandoff;
           const handoffsToClear = [
-            ...(rewindHandoff === undefined ? [] : [rewindHandoff]),
-            ...(context.discardedInlineHandoffs ?? []).filter(
-              (candidate) => candidate.id !== rewindHandoff?.id,
+            ...(freshRewindHandoff === undefined ? [] : [freshRewindHandoff]),
+            ...(freshContext.discardedInlineHandoffs ?? []).filter(
+              (candidate) => candidate.id !== freshRewindHandoff?.id,
             ),
           ];
           for (const discarded of handoffsToClear) {
@@ -620,13 +592,13 @@ export const layer: Layer.Layer<
                 occurredAt: now,
                 payload: {
                   ...handoff,
-                  toProviderThreadId: snapshot.providerThread.id,
+                  toProviderThreadId: providerThread.id,
                   updatedAt: now,
                 },
               }),
             );
           }
-          for (const staleCheckpoint of staleCheckpoints) {
+          for (const staleCheckpoint of freshContext.staleCheckpoints) {
             events.push(
               yield* makeEvent({
                 type: "checkpoint.captured",
@@ -640,7 +612,7 @@ export const layer: Layer.Layer<
             );
           }
           // Every reader skips superseded plans, so the discarded turn's tasks and plan stop showing.
-          for (const plan of context.discardedPlans ?? []) {
+          for (const plan of freshContext.discardedPlans ?? []) {
             events.push(
               yield* makeEvent({
                 type: "plan.updated",
@@ -653,8 +625,10 @@ export const layer: Layer.Layer<
               }),
             );
           }
-          for (const run of runsToRollback) {
-            const rootNode = context.rootNodes.find((candidate) => candidate.id === run.rootNodeId);
+          const rootNodesById = new Map(freshContext.rootNodes.map((node) => [node.id, node]));
+          for (const run of freshContext.runsToRollback) {
+            const rootNode =
+              run.rootNodeId === null ? undefined : rootNodesById.get(run.rootNodeId);
             events.push(
               yield* makeEvent({
                 type: "run.updated",
@@ -681,29 +655,31 @@ export const layer: Layer.Layer<
             }
           }
           yield* eventSink.write({ events });
+          return freshContext;
         }),
       );
+      if (committed === null) return;
 
       // After the rewind commits: these wait on the folder's lock, which a turn-end capture can
       // hold until its Git timeout. Still before this effect ends, so the next turn's baseline
       // is taken after them.
-      const staleScopeCheckpoints = staleCheckpoints.filter((stale) => stale.scopeId === scope.id);
+      const staleScopeCheckpoints = committed.staleCheckpoints.filter(
+        (stale) => stale.scopeId === scope.id && stale.status !== "missing",
+      );
       if (staleScopeCheckpoints.length > 0) {
-        yield* checkpoints
-          .deleteStaleRefs({ scope: operationalScope, checkpoints: staleScopeCheckpoints })
-          .pipe(
-            Effect.catch((cause) =>
-              Effect.logWarning("Edit from here kept stale checkpoint refs", {
-                threadId: input.threadId,
-                cause,
-              }),
-            ),
-          );
+        yield* checkpoints.deleteStaleRefs({ scope, checkpoints: staleScopeCheckpoints }).pipe(
+          Effect.catch((cause) =>
+            Effect.logWarning("Edit from here kept stale checkpoint refs", {
+              threadId: input.threadId,
+              cause,
+            }),
+          ),
+        );
       }
       yield* checkpoints.discardRepositorySnapshots({
-        rootScope: operationalScope,
-        thread: operationalThread,
-        ordinals: runsToRollback.map((run) => run.ordinal),
+        rootScope: scope,
+        thread: committed.thread,
+        ordinals: committed.runsToRollback.map((run) => run.ordinal),
       });
     }, Effect.scoped);
 
@@ -714,18 +690,7 @@ export const layer: Layer.Layer<
           // Storage cleanup removes worktrees under the same lease.
           const thread = yield* projections.getThread(input.threadId);
           if (thread.worktreePath === null) return yield* execute(input);
-          const storedWorktreePath = path.resolve(thread.worktreePath);
-          const worktreeResolution = resolveStoredPathSync(storedWorktreePath);
-          if (worktreeResolution.status === "blocked") {
-            return yield* new CheckpointRollbackExecutionError({
-              reason: "unexpected-failure",
-              threadId: input.threadId,
-              providerThreadId: input.providerThreadId,
-              checkpointId: input.checkpointId,
-              cause: volumeRelocationBlockMessage(worktreeResolution),
-            });
-          }
-          const worktreePath = worktreeResolution.path;
+          const worktreePath = path.resolve(thread.worktreePath);
           const rollback = withWorkspaceLease(worktreePath, execute(input));
           // Shared-workspace restores are rejected and conversation-only rewinds
           // touch no files; reserving for them would stall turn starts on the

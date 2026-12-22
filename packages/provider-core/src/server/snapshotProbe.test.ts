@@ -9,7 +9,6 @@ import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import {
-  classifyProviderProbeFailure,
   isCommandMissingCause,
   resolveProviderProbeTimeoutMs,
   parseGenericCliVersion,
@@ -113,40 +112,6 @@ describe("ProviderCommandNotFoundError", () => {
       expect(error).not.toHaveProperty("stderr");
       expect(error.message).not.toContain("secret-token-value");
     });
-  });
-});
-
-describe("classifyProviderProbeFailure", () => {
-  const withCode = (code: string) => Object.assign(new Error(`spawn failed ${code}`), { code });
-
-  it("calls only positive missing evidence missing", () => {
-    expect(classifyProviderProbeFailure(withCode("ENOENT"))).toBe("missing");
-    expect(classifyProviderProbeFailure(withCode("ENOTDIR"))).toBe("missing");
-    expect(classifyProviderProbeFailure(new Error("spawn codex ENOENT"))).toBe("missing");
-    expect(classifyProviderProbeFailure({ cause: withCode("ENOENT") })).toBe("missing");
-  });
-
-  it("calls permission failures permission", () => {
-    expect(classifyProviderProbeFailure(withCode("EACCES"))).toBe("permission");
-    expect(classifyProviderProbeFailure(withCode("EPERM"))).toBe("permission");
-    expect(classifyProviderProbeFailure({ reason: { _tag: "PermissionDenied" } })).toBe(
-      "permission",
-    );
-  });
-
-  it("calls resource and timeout failures transient", () => {
-    for (const code of ["EAGAIN", "ENOMEM", "EMFILE", "ENFILE", "ETIMEDOUT"]) {
-      expect(classifyProviderProbeFailure(withCode(code))).toBe("transient");
-    }
-    expect(classifyProviderProbeFailure({ _tag: "TimeoutException" })).toBe("transient");
-    expect(classifyProviderProbeFailure(new Error("request timed out"))).toBe("transient");
-    expect(classifyProviderProbeFailure({ cause: withCode("EMFILE") })).toBe("transient");
-  });
-
-  it("leaves unrecognized failures other, never missing", () => {
-    expect(classifyProviderProbeFailure(new Error("boom"))).toBe("other");
-    expect(classifyProviderProbeFailure(undefined)).toBe("other");
-    expect(classifyProviderProbeFailure(null)).toBe("other");
   });
 });
 

@@ -28,7 +28,6 @@ import {
   type RefObject,
 } from "react";
 import { ChevronRightIcon } from "lucide-react";
-import { CodexPickerAccount } from "./CodexPickerAccount";
 import { ModelListRow } from "./ModelListRow";
 import { ModelPickerSidebar } from "./ModelPickerSidebar";
 import { useProviderWorkspaceSnapshotRefresh } from "./useProviderWorkspaceSnapshotRefresh";
@@ -72,12 +71,12 @@ import { Badge } from "../ui/badge";
 import {
   isProviderInstancePickerReady,
   isProviderInstancePickerVisible,
+  resolveProviderInstanceInitials,
   shouldShowInstanceBadge,
   type ProviderInstanceEntry,
 } from "../../providerInstances";
 import { providerModelKey, sortProviderModelItems } from "../../modelOrdering";
 import { hasRuntimeModelCatalog } from "../../providerModels";
-import { QoderCreditHours } from "./QoderCreditRate";
 
 type ModelPickerItem = {
   slug: string;
@@ -85,7 +84,6 @@ type ModelPickerItem = {
   shortName?: string;
   subProvider?: string;
   badge?: "new";
-  creditRate?: import("@t3tools/contracts").ProviderCreditRate;
   instanceId: ProviderInstanceId;
   driverKind: ProviderDriverKind;
   instanceDisplayName: string;
@@ -111,18 +109,7 @@ export function resolveModelPickerSelectedModel(input: {
       availableModels.find((option) => option.isDefault)
     );
   }
-  const direct = input.options.find((option) => option.slug === input.model);
-  if (direct !== undefined || input.driverKind === undefined) return direct;
-  // A name two options share cannot say which of them the selection meant.
-  const wanted = input.model.trim().toLowerCase();
-  const named = input.options.filter(
-    (option) =>
-      option.name.toLowerCase() === wanted ||
-      option.aliases?.some((alias) => alias.toLowerCase() === wanted),
-  );
-  if (named.length > 1) return undefined;
-  const resolved = resolveSelectableModel(input.driverKind, input.model, input.options);
-  return resolved === null ? undefined : input.options.find((option) => option.slug === resolved);
+  return input.options.find((option) => option.slug === input.model);
 }
 
 function shouldIncludeModelPickerOption(input: {
@@ -300,6 +287,7 @@ function ModelPickerList({
   extraData: unknown;
   renderItem: (props: { item: string; index: number }) => ReactNode;
 }) {
+  const gt = useGT();
   const [showTopScrollFade, setShowTopScrollFade] = useState(false);
   const [showBottomScrollFade, setShowBottomScrollFade] = useState(false);
   const updateScrollFades = () => {
@@ -317,7 +305,7 @@ function ModelPickerList({
         itemKeys.length > 0 ? "flex-1" : "h-0",
       )}
     >
-      <ComboboxListVirtualized>
+      <ComboboxListVirtualized aria-label={gt`Models`}>
         <LegendList<string>
           ref={scrollRef}
           data={itemKeys}
@@ -633,7 +621,6 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
           ...(model.shortName ? { shortName: model.shortName } : {}),
           ...(model.subProvider ? { subProvider: model.subProvider } : {}),
           ...(model.badge ? { badge: model.badge } : {}),
-          ...(model.creditRate ? { creditRate: model.creditRate } : {}),
           ...(model.isLegacy ? { isLegacy: true } : {}),
           ...(model.isUnavailable ? { isUnavailable: true } : {}),
           instanceId,
@@ -910,8 +897,17 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
       .filter((entry) => shouldShowInstanceBadge(entry, instanceEntries))
       .map((entry) => entry.instanceId),
   );
+  const badgeTextByInstanceId = new Map(
+    instanceEntries
+      .filter((entry) => badgedInstanceIds.has(entry.instanceId))
+      .map(
+        (entry) =>
+          [entry.instanceId, resolveProviderInstanceInitials(entry, instanceEntries)] as const,
+      ),
+  );
   const modelListExtraData = {
     badgedInstanceIds,
+    badgeTextByInstanceId,
     favoritesSet,
     modelJumpLabelByKey,
     activeModelKey,
@@ -1002,6 +998,7 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
             onSelectInstance={handleSelectInstance}
             onFocusSearch={focusSearchInput}
             instanceEntries={sidebarInstanceEntries}
+            badgeTextByInstanceId={badgeTextByInstanceId}
             showFavorites
             {...(props.onAddProvider ? { onAddProvider: props.onAddProvider } : {})}
             {...(selectableUnavailableInstanceIds ? { selectableUnavailableInstanceIds } : {})}
@@ -1253,14 +1250,8 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
                     }
                     favoriteStarOnHover={selectedInstanceId === "favorites" && !isSearching}
                     showInstanceBadge={badgedInstanceIds.has(model.instanceId)}
-                    showInstanceName={
-                      model.driverKind === "codex" &&
-                      (isSearching || selectedInstanceId === "favorites") &&
-                      badgedInstanceIds.has(model.instanceId) &&
-                      !model.instanceDisplayName.includes("@")
-                    }
+                    providerBadgeText={badgeTextByInstanceId.get(model.instanceId)}
                     showNewBadge={model.badge === "new"}
-                    creditRate={model.creditRate}
                     unavailable={model.isUnavailable === true}
                     jumpLabel={modelJumpLabelByKey.get(modelKey) ?? null}
                     disabledReason={disabledReason}
@@ -1282,18 +1273,6 @@ export const ModelPickerContent = memo(function ModelPickerContent(props: {
               onRequestClose={onRequestClose}
               onOpenProviderSetup={onOpenProviderSetup}
             />
-            {selectedEntry?.driverKind === "qoder" ? (
-              <QoderCreditHours
-                models={flatModels.filter((m) => m.instanceId === selectedInstanceId)}
-              />
-            ) : null}
-            {!isSearching && selectedEntry?.driverKind === "codex" ? (
-              <CodexPickerAccount
-                key={selectedEntry.instanceId}
-                entry={selectedEntry}
-                environmentId={props.environmentId}
-              />
-            ) : null}
             {props.listFooter}
           </div>
         </Combobox>

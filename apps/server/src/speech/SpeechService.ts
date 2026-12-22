@@ -2,15 +2,13 @@ import {
   SPEECH_STREAM_MAX_CHUNK_BYTES,
   type EnvironmentSpeechModel,
   type EnvironmentSpeechModelDownload,
-  type EnvironmentPersonalSpeechModelRequest,
-  type EnvironmentPersonalSpeechModelStatus,
   type EnvironmentSpeechStatus,
-  type EnvironmentSpeechVadResult,
   type SpeechAcceleration,
   type SpeechAudioEncoding,
   type SpeechModelUnloadTimeout,
   type SpeechTranscriptionOptions,
 } from "@t3tools/contracts";
+import { makeVoiceDecoder } from "@t3tools/shared/m4a";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { speechPcm16ToFloat32 } from "@t3tools/shared/speech";
 import * as Cause from "effect/Cause";
@@ -19,23 +17,16 @@ import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
-import * as FileSystem from "effect/FileSystem";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
 import * as ServerSettings from "../serverSettings.ts";
-import { expandHomePath } from "../os-jank.ts";
-import {
-  resolvePersonalSpeechModel,
-  type ResolvedSpeechModel,
-} from "./PersonalSpeechModelStore.ts";
 import {
   makeSpeechTextCorrector,
   normalizeSpeechCustomWords,
@@ -55,8 +46,6 @@ import { nativeSpeechLanguage } from "./nativeLanguage.ts";
 import { SILERO_VAD } from "./silero.ts";
 import { isSpeechPlatformSupported } from "./platform.ts";
 import * as SpeechModelStore from "./SpeechModelStore.ts";
-import { loadNativeVadWorker, type LoadedVadWorker } from "./vadWorker.ts";
-import * as VoiceMemoryCoordinator from "./VoiceMemoryCoordinator.ts";
 
 const PREPARED_MODEL_IDLE_MS = 5 * 60_000;
 
@@ -88,9 +77,15 @@ export function decodeSpeechPcm(
     });
   }
   // WebSocket frames can be pooled Node Buffers whose backing storage is larger
-  // than the frame. Copy the view so only the received bytes are decoded.
-  const pcm = new Float32Array(Uint8Array.from(pcmBytes).buffer);
-  for (const sample of pcm) {
+  // than the frame. Avoid copying when the view already owns its exact ArrayBuffer.
+  const pcm =
+    pcmBytes.byteOffset === 0 && pcmBytes.byteLength === pcmBytes.buffer.byteLength
+      ? new Float32Array(pcmBytes.buffer)
+      : new Float32Array(
+          pcmBytes.buffer.slice(pcmBytes.byteOffset, pcmBytes.byteOffset + pcmBytes.byteLength),
+        );
+  for (let i = 0; i < pcm.length; i++) {
+    const sample = pcm[i]!;
     if (!Number.isFinite(sample) || sample < -1 || sample > 1) {
       throw new SpeechInvalidAudioError({
         byteLength: pcmBytes.byteLength,
@@ -164,6 +159,16 @@ export type SpeechStreamWire = {
 };
 const DEFAULT_STREAM_WIRE: SpeechStreamWire = { audioEncoding: "float32", partialText: true };
 
+export const NativeSpeechRuntime = Context.Reference<{
+  readonly loadNativeSpeechModel: typeof loadNativeSpeechModel;
+  readonly listNativeSpeechGpuDevices: typeof listNativeSpeechGpuDevices;
+}>("t3/speech/NativeSpeechRuntime", {
+  defaultValue: () => ({
+    loadNativeSpeechModel,
+    listNativeSpeechGpuDevices,
+  }),
+});
+
 export class SpeechService extends Context.Service<
   SpeechService,
   {
@@ -173,9 +178,6 @@ export class SpeechService extends Context.Service<
       modelId: string,
     ) => Effect.Effect<Required<EnvironmentSpeechModelDownload>, SpeechError>;
     readonly selectModel: (modelId: string) => Effect.Effect<SpeechModels, SpeechError>;
-    readonly selectPersonalModel: (
-      request: EnvironmentPersonalSpeechModelRequest,
-    ) => Effect.Effect<EnvironmentSpeechStatus, SpeechError>;
     readonly cancelDownload: (modelId: string) => Effect.Effect<SpeechModels, SpeechError>;
     readonly removeModel: (modelId: string) => Effect.Effect<SpeechModels, SpeechError>;
     /** Uses catalog model files already on this machine, from a file or folder path. */
@@ -183,8 +185,9 @@ export class SpeechService extends Context.Service<
     readonly prepareModel: Effect.Effect<void, SpeechError>;
     readonly unloadModel: () => Effect.Effect<void, SpeechError>;
     readonly transcribe: (
-      pcmBytes: Uint8Array,
+      audioBytes: Uint8Array,
       options: SpeechTranscriptionOptions,
+      encoding?: SpeechAudioEncoding | "m4a",
     ) => Effect.Effect<string, SpeechError>;
     readonly startStream: (
       options: SpeechTranscriptionOptions,
@@ -196,9 +199,6 @@ export class SpeechService extends Context.Service<
     readonly updateModelUnloadTimeout: (
       timeout: SpeechModelUnloadTimeout,
     ) => Effect.Effect<EnvironmentSpeechStatus, SpeechError>;
-    readonly detectSpeech: (
-      pcmBytes: Uint8Array,
-    ) => Effect.Effect<EnvironmentSpeechVadResult, SpeechError>;
   }
 >()("t3/speech/SpeechService") {}
 
@@ -221,15 +221,11 @@ const UNLOAD_MILLISECONDS: Record<Exclude<SpeechModelUnloadTimeout, "never">, nu
 const make = Effect.gen(function* () {
   const platform = yield* HostProcess.Platform;
   const architecture = yield* HostProcess.Architecture;
-  const path = yield* Path.Path;
-  const fs = yield* FileSystem.FileSystem;
-  const home = yield* HostProcess.HomeDirectory;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const store = yield* SpeechModelStore.SpeechModelStore;
-  const memory = Option.getOrUndefined(
-    yield* Effect.serviceOption(VoiceMemoryCoordinator.VoiceMemoryCoordinator),
-  );
   const cleanupTagger = yield* SpeechCleanupTagger.SpeechCleanupTagger;
+  const nativeRuntime = yield* NativeSpeechRuntime;
+  const decodeVoice = yield* makeVoiceDecoder;
   const scope = yield* Effect.scope;
   const clock = yield* Clock.Clock;
   const now = () => clock.currentTimeMillisUnsafe();
@@ -243,11 +239,8 @@ const make = Effect.gen(function* () {
   let loadedAcceleration: string | undefined;
   let autoCpuModel: string | undefined;
   let loading: Promise<LoadedModel> | undefined;
-  let vadWorker: LoadedVadWorker | undefined;
-  let vadLoading: Promise<LoadedVadWorker> | undefined;
-  let vadActive = false;
   const discoverGpuDevices = yield* Effect.tryPromise({
-    try: () => listNativeSpeechGpuDevices(),
+    try: () => nativeRuntime.listNativeSpeechGpuDevices(),
     catch: (cause) => new SpeechOperationError({ operation: "discover GPU devices", cause }),
   }).pipe(Effect.cachedWithTTL((exit) => (Exit.isSuccess(exit) ? Duration.infinity : "1 minute")));
   let downloading:
@@ -261,7 +254,6 @@ const make = Effect.gen(function* () {
   let activeTranscriptions = 0;
   // One native request at a time; the slot is a promise so unload waits for it.
   let activeOperation: Promise<unknown> | undefined;
-  const operationBusy = () => Boolean(activeOperation || downloading);
   let closing = false;
   // oxlint-disable-next-line effecttsgo/abort-controller-in-effect -- Cached native workers must also stop on service shutdown.
   let lifetime = new AbortController();
@@ -279,39 +271,11 @@ const make = Effect.gen(function* () {
     });
   };
 
-  const syncSttMemory = (loaded: boolean, rssBytes = 0) => {
-    if (!memory) return;
-    memory.reportSync("stt", {
-      loaded,
-      active: activeTranscriptions > 0,
-      rssBytes,
-      unload: () =>
-        Effect.promise(() => disposeModel().catch(() => undefined)).pipe(Effect.uninterruptible),
-    });
-  };
-  const syncVadMemory = (loaded: boolean, rssBytes = 0) => {
-    if (!memory) return;
-    memory.reportSync("vad", {
-      loaded,
-      active: vadActive,
-      rssBytes,
-      unload: () =>
-        Effect.promise(() => disposeVad().catch(() => undefined)).pipe(Effect.uninterruptible),
-    });
-  };
-  const disposeVad = async () => {
-    const target = vadWorker;
-    if (!target) return;
-    vadWorker = undefined;
-    await target.dispose().catch(() => undefined);
-    syncVadMemory(false, 0);
-  };
   const forgetModel = (target: LoadedModel) => {
     if (model !== target) return;
     model = undefined;
     loadedModelId = undefined;
     loadedAcceleration = undefined;
-    syncSttMemory(false, 0);
   };
   const disposeModel = async () => {
     const target = model;
@@ -343,7 +307,6 @@ const make = Effect.gen(function* () {
       clearUnloadTimer();
       lifetime.abort();
       await disposeModel();
-      await disposeVad();
     }).pipe(Effect.andThen(cleanupTagger.release)),
   );
 
@@ -355,7 +318,7 @@ const make = Effect.gen(function* () {
             Effect.gen(function* () {
               yield* Effect.sleep(Math.max(0, request.deadline - now()));
               if (closing) return;
-              if (operationBusy() || activeTranscriptions || loading) {
+              if (activeOperation || activeTranscriptions || loading) {
                 scheduleUnload(1000);
                 return;
               }
@@ -377,95 +340,13 @@ const make = Effect.gen(function* () {
   const selectedModel = (settings: SettingsSnapshot): SpeechModel =>
     getSpeechModel(settings.speechModelId) ?? getSpeechModel(DEFAULT_SPEECH_MODEL_ID)!;
 
-  type ActiveSpeechModel = {
-    readonly definition: SpeechModel;
-    readonly catalogDefinition: SpeechModel;
-    readonly resolution: ResolvedSpeechModel;
-    readonly personalStatus: EnvironmentPersonalSpeechModelStatus;
-    readonly modelPath: Effect.Effect<string, SpeechError>;
-  };
-
-  let personalResolutionCache:
-    | { readonly key: string; readonly resolution: ResolvedSpeechModel }
-    | undefined;
-
-  const resolveActiveModel = Effect.fn("SpeechService.resolveActiveModel")(function* (
-    settings: SettingsSnapshot,
-  ): Effect.fn.Return<ActiveSpeechModel, SpeechError> {
-    const catalogDefinition = selectedModel(settings);
-    const personal = settings.speechPersonalModel ?? {
-      enabled: false,
-      modelPath: "",
-      expectedSha256: "",
-    };
-    const expandedPath = personal.modelPath.trim()
-      ? yield* expandHomePath(personal.modelPath.trim()).pipe(
-          Effect.provideService(Path.Path, path),
-          Effect.provideService(HostProcess.HomeDirectory, home),
-          Effect.mapError(
-            (cause) => new SpeechOperationError({ operation: "personal model path", cause }),
-          ),
-        )
-      : personal.modelPath;
-    let statKey = "missing";
-    if (expandedPath) {
-      const stat = yield* fs.stat(expandedPath).pipe(Effect.orElseSucceed(() => undefined));
-      const modifiedAt = stat && Option.isSome(stat.mtime) ? stat.mtime.value.getTime() : 0;
-      if (stat?.type === "File") statKey = `${stat.size}:${modifiedAt}`;
-    }
-    const cacheKey = [
-      personal.enabled,
-      expandedPath,
-      personal.expectedSha256,
-      catalogDefinition.id,
-      statKey,
-    ].join("\0");
-    if (personalResolutionCache?.key !== cacheKey) {
-      personalResolutionCache = {
-        key: cacheKey,
-        resolution: resolvePersonalSpeechModel({
-          enabled: personal.enabled,
-          id: "tess-personal-parakeet",
-          label: "Tess personal Parakeet",
-          localPath: expandedPath,
-          expectedSha256: personal.expectedSha256,
-          fallbackCatalogId: catalogDefinition.id,
-        }),
-      };
-    }
-    const resolution = personalResolutionCache.resolution;
-    const active = resolution.source === "personal_local_gguf" && resolution.resolvedPath !== null;
-    const definition = active
-      ? {
-          ...catalogDefinition,
-          id: `${resolution.activeModelId}@${resolution.sha256?.slice(0, 12) ?? "unverified"}`,
-          name: "Tess personal Parakeet",
-        }
-      : catalogDefinition;
-    return {
-      definition,
-      catalogDefinition,
-      resolution,
-      personalStatus: {
-        enabled: personal.enabled,
-        modelPath: personal.modelPath,
-        expectedSha256: personal.expectedSha256,
-        activeSource: resolution.source,
-        resolvedPath: resolution.resolvedPath,
-        actualSha256: resolution.sha256,
-        fallbackReason: resolution.fallbackReason,
-      },
-      modelPath: active
-        ? Effect.succeed(resolution.resolvedPath!)
-        : installedModelPath(catalogDefinition),
-    };
-  });
-
   let silenceRetryAt = 0;
   const acquireSilenceModel = Effect.fn("SpeechService.acquireSilenceModel")(function* (
     purpose: "installation" | "recording",
   ) {
     if (purpose === "recording" && now() < silenceRetryAt) return undefined;
+    // A model download already fetches Silero; avoid racing on the shared .part file.
+    if (purpose === "recording" && downloading) return yield* store.installedPath(SILERO_VAD);
     const path = yield* store.download(SILERO_VAD).pipe(
       Effect.timeout(purpose === "recording" ? "15 seconds" : "2 minutes"),
       Effect.orElseSucceed(() => undefined),
@@ -482,7 +363,7 @@ const make = Effect.gen(function* () {
   const downloadFiber = Effect.fn("SpeechService.downloadFiber")(function* (modelId: string) {
     const definition = getSpeechModel(modelId);
     if (!definition) return yield* new SpeechModelNotFoundError({ modelId });
-    if (closing || activeOperation || (downloading && downloading.modelId !== modelId))
+    if (closing || (downloading ? downloading.modelId !== modelId : activeOperation))
       return yield* new SpeechBusyError({ operation: "model download" });
     if (downloading) return yield* Deferred.await(downloading.fiber);
     const transfer = {
@@ -569,7 +450,13 @@ const make = Effect.gen(function* () {
     const pending = disposeModel()
       .then(() => {
         signal.throwIfAborted();
-        return loadNativeSpeechModel(modelPath, signal, undefined, acceleration, vadPath);
+        return nativeRuntime.loadNativeSpeechModel(
+          modelPath,
+          signal,
+          undefined,
+          acceleration,
+          vadPath,
+        );
       })
       .then(async (loaded) => {
         if (closing || signal.aborted) {
@@ -580,7 +467,6 @@ const make = Effect.gen(function* () {
         model = loaded;
         loadedModelId = definition.id;
         loadedAcceleration = acceleration;
-        syncSttMemory(true, loaded.rssBytes?.() ?? definition.size);
         scheduleAfterLoad();
         return loaded;
       });
@@ -608,10 +494,15 @@ const make = Effect.gen(function* () {
 
   // The busy slot is released by a finalizer, so interrupting the fiber frees it at
   // once instead of waiting for native work that may never settle.
-  const exclusive = <A, E, R>(operation: string, effect: Effect.Effect<A, E, R>) =>
+  const exclusive = <A, E, R>(
+    operation: string,
+    effect: Effect.Effect<A, E, R>,
+    blockedByDownload = () => Boolean(downloading),
+  ) =>
     Effect.uninterruptibleMask((restore) =>
       Effect.suspend<A, E | SpeechBusyError, R>(() => {
-        if (closing || operationBusy()) return Effect.fail(new SpeechBusyError({ operation }));
+        if (closing || activeOperation || blockedByDownload())
+          return Effect.fail(new SpeechBusyError({ operation }));
         const gate = Promise.withResolvers<void>();
         activeOperation = gate.promise;
         return restore(effect).pipe(
@@ -652,14 +543,10 @@ const make = Effect.gen(function* () {
 
   const currentStatus = Effect.fn("SpeechService.currentStatus")(function* (
     settings: SettingsSnapshot,
-  ): Effect.fn.Return<EnvironmentSpeechStatus, SpeechError> {
+  ): Effect.fn.Return<EnvironmentSpeechStatus> {
     if (unsupportedReason) return { supported: false, reason: unsupportedReason };
-    const active = yield* resolveActiveModel(settings);
-    const definition = active.definition;
-    const ready =
-      active.resolution.source === "personal_local_gguf"
-        ? true
-        : yield* store.isReady(active.catalogDefinition);
+    const definition = selectedModel(settings);
+    const ready = yield* store.isReady(definition);
     const gpuDevices = yield* discoverGpuDevices.pipe(Effect.orElseSucceed(() => []));
     const autoUsesCpu =
       gpuDevices.length === 0 ||
@@ -690,7 +577,6 @@ const make = Effect.gen(function* () {
       modelUnloadTimeout: settings.speechModelUnloadTimeout,
       modelLoadState: activeOperation || loading ? "busy" : model ? "loaded" : "unloaded",
       gpuDevices,
-      personalModel: active.personalStatus,
     };
   });
 
@@ -782,13 +668,9 @@ const make = Effect.gen(function* () {
     const { signal } = lifetime;
     const settings = yield* readSettings("model preparation");
     yield* requireSupported;
-    const active = yield* resolveActiveModel(settings);
-    const definition = active.definition;
+    const definition = selectedModel(settings);
     if (closing || downloading?.modelId === definition.id) return;
-    const modelPath = yield* active.modelPath;
-    if (memory && (!model || loadedModelId !== definition.id) && !loading) {
-      yield* memory.reserveBudget("stt", definition.size + 64 * 1_024 * 1_024);
-    }
+    const modelPath = yield* installedModelPath(definition);
     const vadPath = yield* store.installedPath(SILERO_VAD);
     // The load and its deadline run in the service scope: a client that leaves must not abort a
     // load a recording may be waiting on, and a stalled load must still end.
@@ -840,31 +722,39 @@ const make = Effect.gen(function* () {
   });
 
   const transcribe: SpeechService["Service"]["transcribe"] = Effect.fn("SpeechService.transcribe")(
-    function* (pcmBytes, options) {
+    function* (audioBytes, options, encoding = "float32") {
       const settings = yield* readSettings("transcription");
       return yield* exclusive(
         "transcription",
         Effect.gen(function* () {
           yield* requireSupported;
+          const definition = selectedModel(settings);
+          const [modelPath, installedVadPath] = yield* Effect.all(
+            [installedModelPath(definition), store.installedPath(SILERO_VAD)],
+            { concurrency: "unbounded" },
+          );
+          // Bound decoded PCM16 to the same duration as a 1 GiB Float32 upload.
+          const samples =
+            encoding === "m4a"
+              ? yield* decodeVoice(audioBytes, 512 * 1024 * 1024)
+              : Option.some(audioBytes);
+          if (Option.isNone(samples))
+            return yield* new SpeechInvalidAudioError({
+              byteLength: audioBytes.byteLength,
+              message: "Invalid M4A audio.",
+            });
           const pcm = yield* Effect.try({
-            try: () => decodeSpeechPcm(pcmBytes),
+            try: () => decodeSpeechPcm(samples.value, encoding === "m4a" ? "pcm16" : encoding),
             catch: (cause) => speechError("transcription", cause),
           });
           if (pcm.length === 0) return "";
           activeTranscriptions += 1;
-          if (memory) yield* memory.setActive("stt", true);
           return yield* Effect.gen(function* () {
-            const active = yield* resolveActiveModel(settings);
-            const definition = active.definition;
-            if (memory && (!model || loadedModelId !== definition.id)) {
-              yield* memory.reserveBudget("stt", definition.size + 64 * 1_024 * 1_024);
-            }
             const language = effectiveSpeechLanguage(definition, options.speechLanguage);
             const translateToEnglish =
               options.speechTranslateToEnglish &&
               definition.supportsTranslation &&
               language !== "en";
-            const modelPath = yield* active.modelPath;
             const loaded = yield* Effect.tryPromise({
               try: (signal) =>
                 loadModel(
@@ -872,6 +762,7 @@ const make = Effect.gen(function* () {
                   definition,
                   AbortSignal.any([signal, lifetime.signal]),
                   settings.speechAcceleration,
+                  installedVadPath,
                 ),
               catch: (cause) => speechError("model preparation", cause),
             });
@@ -946,12 +837,11 @@ const make = Effect.gen(function* () {
             Effect.ensuring(
               Effect.sync(() => {
                 activeTranscriptions -= 1;
-                if (model) syncSttMemory(true, model.rssBytes?.() ?? 0);
-                else if (memory) memory.setActiveSync("stt", activeTranscriptions > 0);
               }),
             ),
           );
         }),
+        () => downloading?.modelId === selectedModel(settings).id,
       );
     },
   );
@@ -973,7 +863,7 @@ const make = Effect.gen(function* () {
     let loaded: LoadedModel | undefined;
     yield* Effect.acquireRelease(
       Effect.suspend(() => {
-        if (closing || operationBusy()) return Effect.fail(new SpeechBusyError({ operation }));
+        if (closing || activeOperation) return Effect.fail(new SpeechBusyError({ operation }));
         activeOperation = released.promise;
         activeTranscriptions += 1;
         return Effect.void;
@@ -1010,24 +900,32 @@ const make = Effect.gen(function* () {
       }),
     );
     const settings = yield* readSettings(operation);
-    const active = yield* resolveActiveModel(settings);
-    const definition = active.definition;
+    const definition = selectedModel(settings);
+    if (downloading?.modelId === definition.id) return yield* new SpeechBusyError({ operation });
     const language = effectiveSpeechLanguage(definition, options.speechLanguage);
     const dictionary = normalizeSpeechCustomWords(options.speechCustomWords);
     const customWords = dictionary.map(({ term }) => term);
     const recognitionWords = speechRecognitionWords(options.speechHints, customWords);
-    let correct = makeSpeechTextCorrector(customWords, dictionary);
-    const modelPath = yield* active.modelPath;
-    if (memory && (!model || loadedModelId !== definition.id)) {
-      yield* memory.reserveBudget("stt", definition.size + 64 * 1_024 * 1_024);
-    }
-    const installedVadPath = yield* store.installedPath(SILERO_VAD);
+    let correct: (text: string) => string = (text) => text;
+    const [modelPath, installedVadPath] = yield* Effect.all(
+      [installedModelPath(definition), store.installedPath(SILERO_VAD)],
+      { concurrency: "unbounded" },
+    );
     let streamModel = yield* attempt(operation, () =>
       loadModel(modelPath, definition, signal, settings.speechAcceleration, installedVadPath),
     );
     loaded = streamModel;
     const vadPath = yield* silenceModelPath(streamModel, options, streamModel.supportsStreaming);
     let translateToEnglish = false;
+    // Native streaming decoders ignore vocabulary, so a stream with dictionary terms decodes
+    // the finished recording once more the way a batch transcription would. Hints alone
+    // (sent with nearly every recording) are not worth a second decode.
+    const finalPass = () =>
+      streamModel.supportsStreaming && streamModel.supportsVocabulary && customWords.length > 0;
+    const finalVadPath = finalPass()
+      ? yield* silenceModelPath(streamModel, options, false)
+      : undefined;
+    let nativeOptions: Parameters<LoadedModel["begin"]>[0] = { timestamps: "none" };
     const beginStream = async () => {
       translateToEnglish =
         options.speechTranslateToEnglish &&
@@ -1039,22 +937,21 @@ const make = Effect.gen(function* () {
           ? recognitionWords
           : undefined;
       const hint = nativeSpeechLanguage(streamModel.languages, language);
-      await streamModel.begin(
-        {
-          timestamps: "none",
-          ...(hint ? { language: hint } : {}),
-          ...(translateToEnglish ? { task: "translate", targetLanguage: "en" } : {}),
-          ...(vocabulary ? { vocabulary } : {}),
-        },
-        options.speechSilenceFiltering,
-        vadPath,
-      );
+      nativeOptions = {
+        timestamps: "none",
+        ...(hint ? { language: hint } : {}),
+        ...(translateToEnglish ? { task: "translate", targetLanguage: "en" } : {}),
+        ...(vocabulary ? { vocabulary } : {}),
+      };
+      await streamModel.begin(nativeOptions, options.speechSilenceFiltering, vadPath);
       correct = makeSpeechTextCorrector(vocabulary ? [] : customWords, dictionary);
       started = true;
     };
-    // Audio already fed is kept so a CPU restart can replay it; the limit caps it at one recording.
+    // Audio already fed is kept only for the final pass or while a CPU restart is still possible.
     const received: Float32Array[] = [];
     let retriedOnCpu = false;
+    const shouldRetainForRetry = () =>
+      !retriedOnCpu && canRetryOnCpu(settings.speechAcceleration, streamModel);
     const recoverOnCpu = async (cause: unknown) => {
       started = false;
       if (closed || signal.aborted || retriedOnCpu) throw cause;
@@ -1063,12 +960,13 @@ const make = Effect.gen(function* () {
       forgetModel(streamModel);
       await streamModel.dispose();
       if (closed || signal.aborted) throw cause;
-      streamModel = await loadModel(modelPath, definition, signal, "cpu");
+      streamModel = await loadModel(modelPath, definition, signal, "cpu", installedVadPath);
       autoCpuModel = definition.id;
       loaded = streamModel;
       await beginStream();
       let update: Awaited<ReturnType<LoadedModel["feed"]>> | undefined;
-      for (const chunk of received) {
+      const replay = finalPass() ? [...received] : received.splice(0, received.length);
+      for (const chunk of replay) {
         if (closed || signal.aborted) throw new Error("Speech stream is closed.");
         update = await streamModel.feed(chunk);
       }
@@ -1085,6 +983,8 @@ const make = Effect.gen(function* () {
     // Client revisions stay monotonic across a native restart, whose own counter resets.
     let revisionBase = 0;
     let lastNativeRevision = 0;
+    let lastRawCommitted = "";
+    let lastCorrectedCommitted = "";
     const run = <A>(work: () => Promise<A>) =>
       attempt(operation, async () => {
         if (busy || finished || closed || !started || signal.aborted)
@@ -1105,7 +1005,7 @@ const make = Effect.gen(function* () {
               message: "Speech stream audio limit exceeded.",
             });
           const pcm = decodeSpeechPcm(bytes, wire.audioEncoding);
-          received.push(pcm);
+          if (finalPass() || shouldRetainForRetry()) received.push(pcm);
           let update: Awaited<ReturnType<LoadedModel["feed"]>> | undefined;
           try {
             update = await streamModel.feed(pcm);
@@ -1113,14 +1013,22 @@ const make = Effect.gen(function* () {
             update = await recoverOnCpu(cause);
             revisionBase += lastNativeRevision;
             lastNativeRevision = 0;
+            lastRawCommitted = "";
+            lastCorrectedCommitted = "";
           }
           if (update) lastNativeRevision = update.revision;
+          if (wire.partialText && update?.text) {
+            if (update.text.committed !== lastRawCommitted) {
+              lastRawCommitted = update.text.committed;
+              lastCorrectedCommitted = correct(update.text.committed);
+            }
+          }
           return {
             revision: revisionBase + (update?.revision ?? lastNativeRevision),
             text:
               wire.partialText && update?.text
                 ? {
-                    committed: correct(update.text.committed),
+                    committed: lastCorrectedCommitted,
                     tentative: correct(update.text.tentative),
                   }
                 : null,
@@ -1137,6 +1045,27 @@ const make = Effect.gen(function* () {
         } catch (cause) {
           started = false;
           throw cause;
+        }
+        if (text && finalPass()) {
+          const recording = new Float32Array(
+            received.reduce((sum, chunk) => sum + chunk.length, 0),
+          );
+          let offset = 0;
+          for (const chunk of received.splice(0, received.length)) {
+            recording.set(chunk, offset);
+            offset += chunk.length;
+          }
+          const inference = streamModel;
+          text = await inference
+            .transcribe(recording, nativeOptions, options.speechSilenceFiltering, finalVadPath)
+            .then(
+              (result) => result.text || text,
+              () => {
+                // The streamed text stands; a model that failed a run is not reused.
+                dropModel(inference);
+                return text;
+              },
+            );
         }
         finished = true;
         return correct(text);
@@ -1165,6 +1094,7 @@ const make = Effect.gen(function* () {
           Effect.andThen(attempt("model unload", unloadModel)),
           Effect.uninterruptible,
         ),
+        () => false,
       ),
     ),
     transcribe,
@@ -1196,24 +1126,9 @@ const make = Effect.gen(function* () {
           yield* attempt("model selection", unloadModel);
           yield* writeSettings("model selection", { speechModelId: modelId });
         }),
+        () => downloading?.modelId === modelId,
       ).pipe(Effect.andThen(modelsEffect)),
     ),
-    selectPersonalModel: Effect.fn("SpeechService.selectPersonalModel")(function* (request) {
-      yield* exclusive(
-        "personal model selection",
-        Effect.gen(function* () {
-          yield* attempt("personal model selection", unloadModel);
-          yield* writeSettings("personal model selection", {
-            speechPersonalModel: {
-              enabled: request.enabled,
-              modelPath: request.modelPath,
-              expectedSha256: request.expectedSha256,
-            },
-          });
-        }),
-      );
-      return yield* freshStatus("personal model selection");
-    }),
     cancelDownload: Effect.fn("SpeechService.cancelDownload")((modelId) =>
       Effect.suspend(() =>
         downloading?.modelId === modelId
@@ -1272,63 +1187,6 @@ const make = Effect.gen(function* () {
         Effect.andThen(freshStatus("model unload timeout update")),
       ),
     ),
-    detectSpeech: Effect.fn("SpeechService.detectSpeech")(function* (pcmBytes) {
-      yield* requireSupported;
-      const pcm = yield* Effect.try({
-        try: () => decodeSpeechPcm(pcmBytes),
-        catch: (cause) => speechError("vad", cause),
-      });
-      if (pcm.length === 0) {
-        return { hasSpeech: false, maxProbability: 0, speechFrames: 0, totalFrames: 0 };
-      }
-      const vadPath = yield* acquireSilenceModel("recording");
-      if (!vadPath) {
-        // Fallback energy check when Silero weights cannot be downloaded.
-        let peak = 0;
-        for (const sample of pcm) {
-          const abs = Math.abs(sample);
-          if (abs > peak) peak = abs;
-        }
-        return {
-          hasSpeech: peak > 0.04,
-          maxProbability: Math.min(1, peak * 4),
-          speechFrames: peak > 0.04 ? 1 : 0,
-          totalFrames: Math.max(1, Math.ceil(pcm.length / 512)),
-        };
-      }
-      vadActive = true;
-      if (memory) yield* memory.setActive("vad", true);
-      return yield* Effect.tryPromise({
-        try: async (signal) => {
-          let active = vadWorker;
-          if (!active) {
-            if (!vadLoading) {
-              vadLoading = loadNativeVadWorker(vadPath, AbortSignal.any([signal, lifetime.signal]));
-            }
-            try {
-              active = await vadLoading;
-              vadWorker = active;
-            } finally {
-              vadLoading = undefined;
-            }
-          }
-          const result = await active.detect(pcm);
-          syncVadMemory(true, active.rssBytes());
-          return result;
-        },
-        catch: (cause) => {
-          void disposeVad();
-          return speechError("vad", cause);
-        },
-      }).pipe(
-        Effect.ensuring(
-          Effect.sync(() => {
-            vadActive = false;
-            if (memory) memory.setActiveSync("vad", false);
-          }),
-        ),
-      );
-    }),
   });
 });
 

@@ -4,6 +4,7 @@
 import * as NodeFSP from "node:fs/promises";
 import * as NodeCrypto from "node:crypto";
 import * as NodeModule from "node:module";
+import { macOfficeUnpackPatterns } from "./lib/mac-update-assets.ts";
 // plist is CommonJS; Node cannot load its named exports from an ES module.
 import Plist from "plist";
 
@@ -17,6 +18,7 @@ import {
 
 import { fromYaml } from "@t3tools/shared/schemaYaml";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { clerkFrontendApiHostnameFromPublishableKey } from "@t3tools/shared/relayAuth";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
 import rootPackageJson from "../package.json" with { type: "json" };
 import desktopPackageJson from "../apps/desktop/package.json" with { type: "json" };
@@ -46,9 +48,9 @@ import { resolveTaggedSourceVersion } from "./lib/tagged-source-version.ts";
 
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { tessConfig } from "@t3tools/shared/tessEnvironment";
 import * as Config from "effect/Config";
 import * as Duration from "effect/Duration";
+import { resolveEntryType } from "@t3tools/shared/directoryEntries";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
@@ -63,7 +65,7 @@ import { Command, Flag } from "effect/cli";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 const LINUX_ICON_SIZES = [16, 22, 24, 32, 48, 64, 128, 256, 512] as const;
-const DESKTOP_APP_ID = "codes.tess.app";
+const DESKTOP_APP_ID = "com.t3tools.t3code";
 const APPLE_TEAM_ID_PATTERN = /^[A-Z0-9]{10}$/u;
 
 const BuildPlatform = Schema.Literals(["mac", "linux", "win"]);
@@ -78,6 +80,7 @@ const WorkspaceConfig = Schema.Struct({
 type WorkspaceConfig = typeof WorkspaceConfig.Type;
 
 const StageWorkspaceConfig = Schema.Struct({
+  enableGlobalVirtualStore: Schema.optional(Schema.Boolean),
   supportedArchitectures: Schema.Struct({
     os: Schema.Array(Schema.String),
     cpu: Schema.Array(Schema.String),
@@ -226,6 +229,20 @@ export class MacPasskeySigningConfigurationResolutionError extends Schema.Tagged
   }
 }
 
+export class StagePackageMutationOutsideStageError extends Schema.TaggedError<StagePackageMutationOutsideStageError>()(
+  "StagePackageMutationOutsideStageError",
+  {
+    stageDir: Schema.String,
+    targetPath: Schema.String,
+    resolvedPath: Schema.String,
+    operation: Schema.String,
+  },
+) {
+  override get message(): string {
+    return `Refusing to ${this.operation} outside stage directory (${this.stageDir}): ${this.targetPath} resolves to ${this.resolvedPath}`;
+  }
+}
+
 export class KeyringNativePackageMissingError extends Schema.TaggedError<KeyringNativePackageMissingError>()(
   "KeyringNativePackageMissingError",
   {
@@ -239,6 +256,22 @@ export class KeyringNativePackageMissingError extends Schema.TaggedError<Keyring
 ) {
   override get message(): string {
     return `Keyring native package is missing: ${this.packageName}`;
+  }
+}
+
+export class ClerkPasskeyNativePackageMissingError extends Schema.TaggedError<ClerkPasskeyNativePackageMissingError>()(
+  "ClerkPasskeyNativePackageMissingError",
+  {
+    packageName: Schema.String,
+    binaryFileName: Schema.String,
+    packageEntryPath: Schema.String,
+    platform: BuildPlatform,
+    arch: BuildArch,
+    cause: Schema.Defect(),
+  },
+) {
+  override get message(): string {
+    return `Clerk passkey native package is missing: ${this.packageName}`;
   }
 }
 
@@ -646,20 +679,6 @@ export class MissingDesktopBuildInputError extends Schema.TaggedError<MissingDes
   }
 }
 
-class TessVoiceBundleError extends Schema.TaggedError<TessVoiceBundleError>()(
-  "TessVoiceBundleError",
-  { reason: Schema.Literals(["signing-required", "incomplete-bundle", "invalid-local-signing"]) },
-) {
-  override get message(): string {
-    if (this.reason === "invalid-local-signing") {
-      return "Local Tess voice signing requires a signed ARM64 macOS preview directory build and a voice bundle.";
-    }
-    return this.reason === "signing-required"
-      ? "TESS_DESKTOP_TESS_VOICE_BUNDLE_DIR requires a signed macOS build."
-      : "The Tess voice bundle must include tess.sh, python/bin/python3 and bin/aec_mic.";
-  }
-}
-
 export class MacProvisioningProfileNotFoundError extends Schema.TaggedError<MacProvisioningProfileNotFoundError>()(
   "MacProvisioningProfileNotFoundError",
   {
@@ -862,9 +881,9 @@ const spawnAndCollectOutput = Effect.fn("spawnAndCollectOutput")(function* (
   return { stdout, stderr, exitCode } as const;
 });
 
-export const resolveGitCommitHash = Effect.fn("resolveGitCommitHash")(function* (repoRoot: string) {
+const resolveGitCommitHash = Effect.fn("resolveGitCommitHash")(function* (repoRoot: string) {
   const result = yield* spawnAndCollectOutput(
-    ChildProcess.make("git", ["rev-parse", "HEAD"], {
+    ChildProcess.make("git", ["rev-parse", "--short=12", "HEAD"], {
       cwd: repoRoot,
     }),
   ).pipe(
@@ -997,10 +1016,6 @@ export const DESKTOP_FILE_EXCLUSIONS = [
   "!apps/desktop/prod-resources/browser-secret/**/*",
   "!apps/desktop/prod-resources/apple-speech",
   "!apps/desktop/prod-resources/apple-speech/**/*",
-  "!apps/desktop/prod-resources/tess-voice",
-  "!apps/desktop/prod-resources/tess-voice/**/*",
-  "!apps/desktop/prod-resources/tess-workspace",
-  "!apps/desktop/prod-resources/tess-workspace/**/*",
   "!apps/desktop/prod-resources/windows-server",
   "!apps/desktop/prod-resources/windows-server/**/*",
   "!apps/desktop/prod-resources/wsl-runtime.tar.gz",
@@ -1132,9 +1147,6 @@ export const LINUX_REQUIRED_RESOURCE_EXECUTABLES = [
 export const MAC_APPLE_SPEECH_EXTRA_RESOURCES = [
   { from: "apps/desktop/prod-resources/apple-speech", to: "apple-speech" },
 ] as const;
-export const MAC_TESS_WORKSPACE_EXTRA_RESOURCES = [
-  { from: "apps/desktop/prod-resources/tess-workspace", to: "tess-workspace" },
-] as const;
 
 export interface MacPasskeySigningConfiguration {
   readonly appId: string;
@@ -1194,7 +1206,18 @@ export class MissingMacPasskeyDomainConfigurationError extends Schema.TaggedErro
   {},
 ) {
   override get message(): string {
-    return "T3CODE_PASSKEY_RP_DOMAINS is required for signed macOS passkey builds.";
+    return "T3CODE_CLERK_PUBLISHABLE_KEY or T3CODE_CLERK_PASSKEY_RP_DOMAINS is required for signed macOS passkey builds.";
+  }
+}
+
+export class InvalidMacPasskeyPublishableKeyError extends Schema.TaggedError<InvalidMacPasskeyPublishableKeyError>()(
+  "InvalidMacPasskeyPublishableKeyError",
+  {
+    cause: Schema.Defect(),
+  },
+) {
+  override get message(): string {
+    return "T3CODE_CLERK_PUBLISHABLE_KEY is invalid.";
   }
 }
 
@@ -1203,7 +1226,7 @@ export class MissingMacPasskeyRpDomainError extends Schema.TaggedError<MissingMa
   {},
 ) {
   override get message(): string {
-    return "At least one passkey RP domain is required.";
+    return "At least one Clerk passkey RP domain is required.";
   }
 }
 
@@ -1212,6 +1235,7 @@ export const MacPasskeySigningConfigurationError = Schema.Union([
   InvalidAppleTeamIdError,
   MissingMacPasskeyProvisioningProfileError,
   MissingMacPasskeyDomainConfigurationError,
+  InvalidMacPasskeyPublishableKeyError,
   MissingMacPasskeyRpDomainError,
 ]);
 export type MacPasskeySigningConfigurationError = typeof MacPasskeySigningConfigurationError.Type;
@@ -1271,11 +1295,23 @@ export function resolveMacPasskeySigningConfiguration(
     throw new MissingMacPasskeyProvisioningProfileError();
   }
 
-  const configuredRpDomains = env.T3CODE_PASSKEY_RP_DOMAINS?.trim();
-  if (!configuredRpDomains) {
-    throw new MissingMacPasskeyDomainConfigurationError();
+  const configuredRpDomains = env.T3CODE_CLERK_PASSKEY_RP_DOMAINS?.trim();
+  let rpDomains: readonly string[];
+  if (configuredRpDomains) {
+    rpDomains = configuredRpDomains.split(",").map(normalizePasskeyRpDomain);
+  } else {
+    const publishableKey = env.T3CODE_CLERK_PUBLISHABLE_KEY?.trim();
+    if (!publishableKey) {
+      throw new MissingMacPasskeyDomainConfigurationError();
+    }
+    let hostname: string;
+    try {
+      hostname = clerkFrontendApiHostnameFromPublishableKey(publishableKey);
+    } catch (cause) {
+      throw new InvalidMacPasskeyPublishableKeyError({ cause });
+    }
+    rpDomains = [normalizePasskeyRpDomain(hostname)];
   }
-  const rpDomains = configuredRpDomains.split(",").map(normalizePasskeyRpDomain);
 
   const uniqueRpDomains = [...new Set(rpDomains)];
   if (uniqueRpDomains.length === 0) {
@@ -1454,15 +1490,38 @@ export const stageCursorSdkPlatformPackages = Effect.fn("stageCursorSdkPlatformP
   },
 );
 
-export interface NativeArtifact {
+export interface ClerkPasskeyNativeArtifact {
   readonly packageName: string;
   readonly binaryFileName: string;
+}
+
+export function resolveClerkPasskeyNativeArtifacts(
+  platform: typeof BuildPlatform.Type,
+  arch: typeof BuildArch.Type,
+): readonly ClerkPasskeyNativeArtifact[] {
+  const architectures = arch === "universal" ? (["arm64", "x64"] as const) : [arch];
+
+  if (platform === "mac") {
+    return architectures.map((architecture) => ({
+      packageName: `@clerk/electron-passkeys-darwin-${architecture}`,
+      binaryFileName: `electron-passkeys.darwin-${architecture}.node`,
+    }));
+  }
+
+  if (platform === "win") {
+    return architectures.map((architecture) => ({
+      packageName: `@clerk/electron-passkeys-win32-${architecture}-msvc`,
+      binaryFileName: `electron-passkeys.win32-${architecture}-msvc.node`,
+    }));
+  }
+
+  return [];
 }
 
 export function resolveKeyringNativeArtifacts(
   platform: typeof BuildPlatform.Type,
   arch: typeof BuildArch.Type,
-): readonly NativeArtifact[] {
+): readonly ClerkPasskeyNativeArtifact[] {
   const architectures = arch === "universal" ? (["arm64", "x64"] as const) : [arch];
 
   if (platform === "mac") {
@@ -1485,6 +1544,30 @@ export function resolveKeyringNativeArtifacts(
   }));
 }
 
+export const assertStagedPathWithinStageDir = Effect.fn("assertStagedPathWithinStageDir")(
+  function* (stageDir: string, targetPath: string, operation: string) {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const resolvedStageDir = yield* fs.realPath(stageDir);
+    const resolvedPath = yield* fs.realPath(targetPath);
+    const relativePath = path.relative(resolvedStageDir, resolvedPath);
+    if (
+      relativePath === "" ||
+      relativePath === ".." ||
+      relativePath.startsWith(`..${path.sep}`) ||
+      path.isAbsolute(relativePath)
+    ) {
+      return yield* new StagePackageMutationOutsideStageError({
+        stageDir: resolvedStageDir,
+        targetPath,
+        resolvedPath,
+        operation,
+      });
+    }
+    return resolvedPath;
+  },
+);
+
 /** electron-builder omits pnpm-nested platform packages; stage keyring's binary beside its loader, which checks there first. */
 const stageKeyringNativeBinaries = Effect.fn("stageKeyringNativeBinaries")(function* (
   stageAppDir: string,
@@ -1496,7 +1579,11 @@ const stageKeyringNativeBinaries = Effect.fn("stageKeyringNativeBinaries")(funct
   const packageEntryPath = yield* fs.realPath(
     path.join(stageAppDir, "node_modules", "@napi-rs", "keyring", "index.js"),
   );
-  const packageDir = path.dirname(packageEntryPath);
+  const packageDir = yield* assertStagedPathWithinStageDir(
+    stageAppDir,
+    path.dirname(packageEntryPath),
+    "stage keyring native binaries",
+  );
   const packageRequire = NodeModule.createRequire(packageEntryPath);
 
   for (const artifact of resolveKeyringNativeArtifacts(platform, arch)) {
@@ -1513,6 +1600,87 @@ const stageKeyringNativeBinaries = Effect.fn("stageKeyringNativeBinaries")(funct
         }),
     });
     yield* fs.copyFile(sourcePath, path.join(packageDir, artifact.binaryFileName));
+  }
+});
+
+// Stage pnpm-nested Clerk binaries beside index.js so the loader finds them and electron-builder unpacks them.
+const stageClerkPasskeyNativeBinaries = Effect.fn("stageClerkPasskeyNativeBinaries")(function* (
+  stageAppDir: string,
+  platform: typeof BuildPlatform.Type,
+  arch: typeof BuildArch.Type,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const packageEntryPath = yield* fs.realPath(
+    path.join(stageAppDir, "node_modules", "@clerk", "electron-passkeys", "index.js"),
+  );
+  const packageDir = yield* assertStagedPathWithinStageDir(
+    stageAppDir,
+    path.dirname(packageEntryPath),
+    "stage Clerk passkey native binaries",
+  );
+  const packageRequire = NodeModule.createRequire(packageEntryPath);
+
+  for (const artifact of resolveClerkPasskeyNativeArtifacts(platform, arch)) {
+    const sourcePath = yield* Effect.try({
+      try: () => packageRequire.resolve(artifact.packageName),
+      catch: (cause) =>
+        new ClerkPasskeyNativePackageMissingError({
+          packageName: artifact.packageName,
+          binaryFileName: artifact.binaryFileName,
+          packageEntryPath,
+          platform,
+          arch,
+          cause,
+        }),
+    });
+    yield* fs.copyFile(sourcePath, path.join(packageDir, artifact.binaryFileName));
+  }
+});
+
+// ONNX ships every native binding in one package. Smart unpack would put foreign ELF files
+// next to the Linux app, and signing would pick up other architectures on macOS and Windows.
+export const pruneOnnxBindings = Effect.fn("pruneOnnxBindings")(function* (
+  stageDir: string,
+  platform: typeof BuildPlatform.Type,
+  arch: typeof BuildArch.Type,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const bin = yield* assertStagedPathWithinStageDir(
+    stageDir,
+    path.join(stageDir, "node_modules/onnxruntime-node/bin/napi-v6"),
+    "prune onnxruntime-node bindings",
+  );
+  const { os, cpu } = createStageWorkspaceConfig({ platform, arch }).supportedArchitectures;
+  for (const system of yield* fs.readDirectory(bin)) {
+    const dir = path.join(bin, system);
+    if (!os.includes(system)) {
+      yield* fs.remove(dir, { recursive: true });
+      continue;
+    }
+    for (const machine of yield* fs.readDirectory(dir)) {
+      const machineDir = path.join(dir, machine);
+      if (!cpu.includes(machine)) {
+        yield* fs.remove(machineDir, { recursive: true });
+      } else if (system === "darwin") {
+        // The binding loads @rpath/libonnxruntime.1.dylib. The npm package ships the same bytes
+        // under the full version too, and signing both turns them into distinct binaries.
+        const staged = yield* assertStagedPathWithinStageDir(
+          stageDir,
+          machineDir,
+          "prune ONNX dylib",
+        );
+        const library = path.join(staged, "libonnxruntime.1.dylib");
+        if ((yield* fs.exists(library)) && (yield* fs.realPath(library)) === library) {
+          for (const file of yield* fs.readDirectory(staged)) {
+            if (/^libonnxruntime\.1\.\d+\.\d+\.dylib$/.test(file)) {
+              yield* fs.remove(path.join(staged, file));
+            }
+          }
+        }
+      }
+    }
   }
 });
 
@@ -1540,6 +1708,8 @@ export function createStageWorkspaceConfig(input: {
         };
 
   return {
+    // Staging mutates installed packages in place; never link into a shared global virtual store.
+    enableGlobalVirtualStore: false,
     supportedArchitectures,
     ...(allowBuilds && Object.keys(allowBuilds).length > 0 ? { allowBuilds } : {}),
     ...(patchedDependencies && Object.keys(patchedDependencies).length > 0
@@ -1549,30 +1719,6 @@ export function createStageWorkspaceConfig(input: {
     packageExtensions: STAGE_PACKAGE_EXTENSIONS,
   };
 }
-
-export const pruneStagedOnnxBinaries = Effect.fn("pruneStagedOnnxBinaries")(function* (
-  stageDir: string,
-  platform: typeof BuildPlatform.Type,
-  arch: typeof BuildArch.Type,
-) {
-  const fs = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
-  const binaries = path.join(stageDir, "node_modules/onnxruntime-node/bin/napi-v6");
-  if (!(yield* fs.exists(binaries))) return;
-  const targetPlatform = platform === "mac" ? "darwin" : platform === "win" ? "win32" : "linux";
-  for (const entry of yield* fs.readDirectory(binaries)) {
-    const platformDir = path.join(binaries, entry);
-    if (entry !== targetPlatform) {
-      yield* fs.remove(platformDir, { recursive: true });
-    } else if (arch !== "universal") {
-      for (const binaryArch of yield* fs.readDirectory(platformDir)) {
-        if (binaryArch !== arch) {
-          yield* fs.remove(path.join(platformDir, binaryArch), { recursive: true });
-        }
-      }
-    }
-  }
-});
 
 export function createStagePatchedDependencies(
   patchedDependencies: Record<string, string>,
@@ -2134,14 +2280,15 @@ export const copyDirectoryPreservingSymlinks = Effect.fn("copyDirectoryPreservin
         sourceDirectory: string,
         destinationDirectory: string,
       ): Effect.fn.Return<void, PlatformError | BundleNotSelfContainedError> {
-        for (const entry of yield* fs.readDirectory(sourceDirectory)) {
+        for (const { name: entry, type } of yield* fs.readDirectoryEntries(sourceDirectory)) {
           const sourceEntry = path.join(sourceDirectory, entry);
           const destinationEntry = path.join(destinationDirectory, entry);
-          const linkTarget = yield* fs.readLink(sourceEntry).pipe(Effect.option);
-          if (Option.isSome(linkTarget)) {
-            const absoluteSourceTarget = path.isAbsolute(linkTarget.value)
-              ? linkTarget.value
-              : path.resolve(path.dirname(sourceEntry), linkTarget.value);
+          const kind = type === "Unknown" ? (yield* fs.lstat(sourceEntry)).type : type;
+          if (kind === "SymbolicLink") {
+            const linkTarget = yield* fs.readLink(sourceEntry);
+            const absoluteSourceTarget = path.isAbsolute(linkTarget)
+              ? linkTarget
+              : path.resolve(path.dirname(sourceEntry), linkTarget);
             const sourceRelativeTarget = path.relative(source, absoluteSourceTarget);
             if (
               sourceRelativeTarget === ".." ||
@@ -2163,11 +2310,8 @@ export const copyDirectoryPreservingSymlinks = Effect.fn("copyDirectoryPreservin
                   output: `Could not isolate ${sourceEntry}: ${String(cause)}`,
                 }),
             });
-          } else {
-            const info = yield* fs.stat(sourceEntry);
-            if (info.type === "Directory") {
-              yield* restoreRelativeSymlinks(sourceEntry, destinationEntry);
-            }
+          } else if (kind === "Directory") {
+            yield* restoreRelativeSymlinks(sourceEntry, destinationEntry);
           }
         }
       },
@@ -2432,31 +2576,6 @@ export const stageBrowserSecret = Effect.fn("stageBrowserSecret")(function* (inp
       { cwd: input.repoRoot },
     ),
     { label: "build Linux browser secret helper", verbose: input.verbose },
-  );
-});
-
-export const stageTessWorkspace = Effect.fn("stageTessWorkspace")(function* (input: {
-  readonly repoRoot: string;
-  readonly stageResourcesDir: string;
-  readonly platform: typeof BuildPlatform.Type;
-  readonly arch: typeof BuildArch.Type;
-  readonly verbose: boolean;
-}) {
-  if (input.platform !== "mac") return;
-  const path = yield* Path.Path;
-  yield* runCommand(
-    ChildProcess.make(
-      "node",
-      [
-        path.join(input.repoRoot, "apps/desktop/scripts/build-tess-workspace.mjs"),
-        "--arch",
-        input.arch,
-        "--output",
-        path.join(input.stageResourcesDir, "tess-workspace", "tess-workspace"),
-      ],
-      { cwd: input.repoRoot },
-    ),
-    { label: "build macOS Tess workspace helper", verbose: input.verbose },
   );
 });
 
@@ -2784,8 +2903,8 @@ export function resolvePackageManagerUserAgent(packageManager: string): string {
 
 export function resolveDesktopProductName(version: string): string {
   return resolveDesktopUpdateChannel(version) === "nightly"
-    ? "Tess (Nightly)"
-    : (desktopPackageJson.productName ?? "Tess");
+    ? "T3 Code (Nightly)"
+    : (desktopPackageJson.productName ?? "T3 Code");
 }
 
 export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
@@ -2803,13 +2922,13 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
     | undefined,
   wslRuntimeBundled = false,
   arch?: typeof BuildArch.Type,
-  tessVoiceBundled = false,
+  officeUnpack: readonly string[] = [],
 ) {
   const buildConfig: Record<string, unknown> = {
     afterPack: (yield* Path.Path).join(yield* RepoRoot, "scripts/prepare-server-compile-cache.cjs"),
     appId: DESKTOP_APP_ID,
     productName: resolveDesktopProductName(version),
-    artifactName: "Tess-${version}-${arch}.${ext}",
+    artifactName: "T3-Code-${version}-${arch}.${ext}",
     electronLanguages: [...DESKTOP_ELECTRON_LANGUAGES],
     // runAsNode stays on: the app starts its server, helpers and the `t3` shim by running this
     // binary as Node, and that mode still accepts inspector flags.
@@ -2837,7 +2956,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
             "**/node_modules/@transcribe-cpp/**/*.{dylib,so,so.*}",
             // Independent ZIP entries let the Mac updater reuse these assets across ASAR changes.
             ...(platform === "mac"
-              ? ["apps/server/dist/client/assets/*.{otf,ttf,woff,woff2,glb}"]
+              ? ["apps/server/dist/client/assets/*.{otf,ttf,woff,woff2,glb}", ...officeUnpack]
               : []),
           ],
         }),
@@ -2846,10 +2965,6 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
       ...(platform === "linux" ? LINUX_CAPTURE_EXTRA_RESOURCES : []),
       ...(platform === "linux" ? LINUX_BROWSER_SECRET_EXTRA_RESOURCES : []),
       ...(platform === "mac" ? MAC_APPLE_SPEECH_EXTRA_RESOURCES : []),
-      ...(platform === "mac" && signed && tessVoiceBundled
-        ? [{ from: "apps/desktop/prod-resources/tess-voice", to: "tess-voice" }]
-        : []),
-      ...(platform === "mac" ? MAC_TESS_WORKSPACE_EXTRA_RESOURCES : []),
       ...(platform === "win" ? WINDOWS_SERVER_EXTRA_RESOURCES : []),
       ...(platform === "win" && wslRuntimeBundled ? WSL_RUNTIME_EXTRA_RESOURCES : []),
     ],
@@ -2874,6 +2989,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
   if (platform === "mac") {
     const path = yield* Path.Path;
     const repoRoot = yield* RepoRoot;
+    buildConfig.afterPack = path.join(repoRoot, "scripts/macos-after-pack.ts");
     buildConfig.mac = {
       target: target === "dmg" ? [target, "zip"] : [target],
       icon: "icon.icns",
@@ -2882,22 +2998,23 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
         // macOS 26 offers Messages/Mail codes in every text field unless opted out.
         NSAutoFillRequiresTextContentTypeForOneTimeCodeOnMac: true,
         NSLocalNetworkUsageDescription:
-          "Tess connects to devices on your local network for remote environments and commands run by terminals and coding agents.",
-        NSCalendarsUsageDescription: "Commands you run in Tess may need access to your calendars.",
+          "T3 Code connects to devices on your local network for remote environments and commands run by terminals and coding agents.",
+        NSCalendarsUsageDescription:
+          "Commands you run in T3 Code may need access to your calendars.",
         NSCalendarsFullAccessUsageDescription:
-          "Commands you run in Tess may need to read and write your calendar events.",
+          "Commands you run in T3 Code may need to read and write your calendar events.",
         NSCalendarsWriteOnlyAccessUsageDescription:
-          "Commands you run in Tess may need to add events to your calendars.",
+          "Commands you run in T3 Code may need to add events to your calendars.",
         NSScreenCaptureUsageDescription:
-          "Tess captures the active window when you use the window capture shortcut.",
+          "T3 Code captures the active window when you use the window capture shortcut.",
         NSCameraUsageDescription:
-          "Tess lets commands run by terminals and coding agents use the camera.",
+          "T3 Code lets commands run by terminals and coding agents use the camera.",
         NSMicrophoneUsageDescription:
-          "Tess lets commands run by terminals and coding agents use the microphone.",
+          "T3 Code lets commands run by terminals and coding agents use the microphone.",
         NSAppleEventsUsageDescription:
-          "Tess lets commands run by terminals and coding agents control other apps.",
+          "T3 Code lets commands run by terminals and coding agents control other apps.",
         NSSpeechRecognitionUsageDescription:
-          "Tess transcribes your dictation on this Mac when you choose Apple Speech.",
+          "T3 Code transcribes your dictation on this Mac when you choose Apple Speech.",
         // macOS lists an app under Default web browser only when it opens web
         // pages as documents as well as http and https links (see protocols).
         CFBundleDocumentTypes: [
@@ -2911,8 +3028,8 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
       },
       protocols: [
         {
-          name: "Tess",
-          schemes: ["t3code", "t3code-dev", "tess", "tess-dev"],
+          name: "T3 Code",
+          schemes: ["t3code", "t3code-dev"],
         },
         {
           name: "Web site URL",
@@ -2957,21 +3074,21 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
     buildConfig.afterPack = path.join(repoRoot, "scripts/linux-after-pack.ts");
     buildConfig.linux = {
       target: target === "AppImage" ? [target, "deb"] : [target],
-      executableName: "tess",
+      executableName: "t3code",
       icon: "icons",
       category: "Development",
       synopsis: "Desktop GUI for coding agents",
-      maintainer: "Tess (unofficial T3 Code fork) <https://github.com/Flame119052/tess>",
+      maintainer: "T3 Tools <hello@t3.codes>",
       protocols: [
         {
-          name: "Tess",
-          schemes: ["t3code", "t3code-dev", "tess", "tess-dev"],
+          name: "T3 Code",
+          schemes: ["t3code", "t3code-dev"],
         },
       ],
       desktop: {
         entry: {
           // Match Electron's WM_CLASS from setDesktopName so docks use this launcher.
-          StartupWMClass: "codes.tess.app",
+          StartupWMClass: "com.t3tools.T3Code",
         },
       },
     };
@@ -2979,13 +3096,13 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
     if (buildConfig.publish) {
       buildConfig.appImage = {
         artifactName:
-          updateChannel === "nightly" ? "Tess-Nightly-${arch}.${ext}" : "Tess-${arch}.${ext}",
+          updateChannel === "nightly" ? "T3-Code-Nightly-${arch}.${ext}" : "T3-Code-${arch}.${ext}",
       };
     }
     buildConfig.deb = {
       // FPM runs outside the staged app directory, so source paths must be absolute.
       fpm: [
-        `${path.join(repoRoot, "apps/desktop/resources/linux/codes.tess.app.metainfo.xml")}=/usr/share/metainfo/codes.tess.app.metainfo.xml`,
+        `${path.join(repoRoot, "apps/desktop/resources/linux/com.t3tools.t3code.metainfo.xml")}=/usr/share/metainfo/com.t3tools.t3code.metainfo.xml`,
         `${path.join(repoRoot, "LICENSE")}=/usr/share/doc/t3code/copyright`,
       ],
       // Debian 13 and Ubuntu 24.04 use 64-bit-time names; retain old-name fallbacks.
@@ -3084,7 +3201,7 @@ export const stageWslRuntimeArchive = Effect.fn("stageWslRuntimeArchive")(functi
   );
 });
 
-// WSL embeds the compatibility archive for the Windows host's architecture.
+// Match cliArchiveStem without its circular import. WSL uses the Windows host's architecture.
 export const wslRuntimeArchiveStem = (version: string, arch: typeof BuildArch.Type): string =>
   `t3-${version}-linux-${arch}`;
 
@@ -3208,13 +3325,11 @@ export const stageWindowsServerSidecar = Effect.fn("stageWindowsServerSidecar")(
     ChildProcess.make(installCommand.command, installCommand.args, {
       cwd: serverStageDir,
       shell: installCommand.shell,
-      env: { ONNXRUNTIME_NODE_INSTALL: "skip" },
-      extendEnv: true,
     }),
     { label: "vp install --prod (server sidecar)", verbose: input.verbose },
   );
-  yield* pruneStagedOnnxBinaries(serverStageDir, "win", input.arch);
 
+  yield* pruneOnnxBindings(serverStageDir, "win", input.arch);
   yield* Effect.log("[desktop-artifact] Packing server.asar...");
   yield* fs.makeDirectory(path.dirname(input.asarPath), { recursive: true });
   yield* packWindowsServerAsar({
@@ -3253,13 +3368,13 @@ const countPayloadFiles = Effect.fn("desktopArtifact.countPayloadFiles")(functio
   while (pendingDirectories.length > 0) {
     const directory = pendingDirectories.pop();
     if (directory === undefined) break;
-    const entries = yield* fs.readDirectory(directory);
-    for (const entry of entries) {
-      const entryPath = path.join(directory, entry);
-      const stat = yield* fs.stat(entryPath);
-      if (stat.type === "Directory") {
+    const entries = yield* fs.readDirectoryEntries(directory);
+    for (const { name, type } of entries) {
+      const entryPath = path.join(directory, name);
+      const kind = yield* resolveEntryType(fs, entryPath, type);
+      if (kind === "Directory") {
         pendingDirectories.push(entryPath);
-      } else if (stat.type === "File") {
+      } else if (kind === "File") {
         count += 1;
       }
     }
@@ -3394,14 +3509,16 @@ export const validateWindowsPackagedPayload = Effect.fn(
       Effect.map((stat) => stat.type === "File"),
       Effect.orElseSucceed(() => false),
     );
-  const stageEntries = yield* fs.readDirectory(input.stageDistDir);
+  const stageEntries = yield* fs.readDirectoryEntries(input.stageDistDir);
   let packagedAppDir: string | undefined;
 
-  for (const entry of stageEntries) {
-    if (!entry.endsWith("-unpacked")) continue;
-    const candidate = path.join(input.stageDistDir, entry);
-    const stat = yield* fs.stat(candidate).pipe(Effect.orElseSucceed(() => null));
-    if (stat?.type === "Directory") {
+  for (const { name, type } of stageEntries) {
+    if (!name.endsWith("-unpacked")) continue;
+    const candidate = path.join(input.stageDistDir, name);
+    const kind = yield* resolveEntryType(fs, candidate, type).pipe(
+      Effect.orElseSucceed(() => null),
+    );
+    if (kind === "Directory") {
       packagedAppDir = candidate;
       break;
     }
@@ -3857,37 +3974,6 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     prefix: `t3code-desktop-${options.platform}-stage-`,
   });
 
-  // scripts/fork/build-tess-voice-bundle stages the lab engine and its relocatable runtime.
-  const tessVoiceBundle = yield* Config.option(
-    tessConfig("T3CODE_DESKTOP_TESS_VOICE_BUNDLE_DIR", Config.String),
-  );
-  const localTessVoiceSigning = yield* tessConfig(
-    "T3CODE_DESKTOP_TESS_VOICE_LOCAL_SIGNING",
-    Config.Boolean,
-  ).pipe(Config.withDefault(false));
-  if (
-    localTessVoiceSigning &&
-    (Option.isNone(tessVoiceBundle) ||
-      options.platform !== "mac" ||
-      options.arch !== "arm64" ||
-      options.target !== "dir" ||
-      !options.signed ||
-      !isDesktopPreviewVersion(appVersion))
-  ) {
-    return yield* new TessVoiceBundleError({ reason: "invalid-local-signing" });
-  }
-  if (Option.isSome(tessVoiceBundle)) {
-    if (options.platform !== "mac" || !options.signed) {
-      return yield* new TessVoiceBundleError({ reason: "signing-required" });
-    }
-    const files = yield* Effect.forEach(["tess.sh", "python/bin/python3", "bin/aec_mic"], (file) =>
-      fs.stat(path.join(tessVoiceBundle.value, file)).pipe(Effect.option),
-    );
-    if (files.some((file) => Option.isNone(file) || file.value.type !== "File")) {
-      return yield* new TessVoiceBundleError({ reason: "incomplete-bundle" });
-    }
-  }
-
   const stageAppDir = path.join(stageRoot, "app");
   const stageResourcesDir = path.join(stageAppDir, "apps/desktop/resources");
   const distDirs = {
@@ -4035,13 +4121,6 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     arch: options.arch,
     verbose: options.verbose,
   });
-  yield* stageTessWorkspace({
-    repoRoot,
-    stageResourcesDir,
-    platform: options.platform,
-    arch: options.arch,
-    verbose: options.verbose,
-  });
 
   yield* assertPlatformBuildResources(
     options.platform,
@@ -4057,17 +4136,9 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
   // electron-builder is filtering out stageResourcesDir directory in the AppImage for production
   const stageProdResourcesDir = path.join(stageAppDir, "apps/desktop/prod-resources");
   yield* fs.copy(stageResourcesDir, stageProdResourcesDir);
-  if (Option.isSome(tessVoiceBundle)) {
-    const from = tessVoiceBundle.value;
-    const to = path.join(stageProdResourcesDir, "tess-voice");
-    yield* Effect.tryPromise({
-      try: () => NodeFSP.cp(from, to, { recursive: true, verbatimSymlinks: true }),
-      catch: (cause) => new DesktopBuildArtifactCopyError({ from, to, cause }),
-    });
-  }
 
   const configuredMacPasskeySigning =
-    options.platform === "mac" && options.signed && !localTessVoiceSigning
+    options.platform === "mac" && options.signed
       ? yield* Effect.try({
           try: () => resolveMacPasskeySigningConfiguration(loadRepoEnv({ repoRoot })),
           catch: MacPasskeySigningConfigurationResolutionError.fromCause,
@@ -4133,10 +4204,10 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     private: true,
     packageManager: rootPackageJson.packageManager,
     description:
-      "Tess is an open-source desktop app for coding agents. Work with your existing agent subscriptions, review code changes, and run commands in your projects. Connect from desktop, web, or mobile to continue working remotely.",
+      "T3 Code is an open-source desktop app for coding agents. Work with your existing agent subscriptions, review code changes, and run commands in your projects. Connect from desktop, web, or mobile to continue working remotely.",
     license: "MIT",
-    homepage: "https://github.com/Flame119052/tess",
-    author: "Tess (unofficial T3 Code fork)",
+    homepage: "https://t3.codes",
+    author: "T3 Tools",
     main: "apps/desktop/dist-electron/boot.cjs",
     build: yield* createBuildConfig(
       options.platform,
@@ -4153,7 +4224,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
         : undefined,
       bundlesWslRuntime({ platform: options.platform, runtimeArchivePath: options.wslRuntime }),
       options.arch,
-      Option.isSome(tessVoiceBundle),
+      options.platform === "mac" ? yield* macOfficeUnpackPatterns(repoRoot, stageAppDir) : [],
     ),
     dependencies: stageDependencies,
     devDependencies: {
@@ -4186,13 +4257,13 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     ChildProcess.make(installCommand.command, installCommand.args, {
       cwd: stageAppDir,
       shell: installCommand.shell,
-      env: { ONNXRUNTIME_NODE_INSTALL: "skip" },
-      extendEnv: true,
     }),
     { label: "vp install --prod", verbose: options.verbose },
   );
-  yield* pruneStagedOnnxBinaries(stageAppDir, options.platform, options.arch);
+  yield* stageClerkPasskeyNativeBinaries(stageAppDir, options.platform, options.arch);
   yield* stageKeyringNativeBinaries(stageAppDir, options.platform, options.arch);
+  if (options.platform !== "win")
+    yield* pruneOnnxBindings(stageAppDir, options.platform, options.arch);
 
   if (options.platform === "win" && windowsServerAsarPath) {
     yield* stageWindowsServerSidecar({
@@ -4232,6 +4303,8 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
   const buildEnv: NodeJS.ProcessEnv = {
     ...process.env,
   };
+  // 7-Zip encodes DOS timestamps in local time, including for assets with a fixed mtime.
+  if (options.platform === "mac") buildEnv.TZ = "UTC";
   buildEnv.npm_config_user_agent = resolvePackageManagerUserAgent(rootPackageJson.packageManager);
   for (const [key, value] of Object.entries(buildEnv)) {
     if (value === "") {
@@ -4249,11 +4322,8 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     delete buildEnv.CSC_LINK;
     delete buildEnv.CSC_KEY_PASSWORD;
   }
-  if (!options.signed || localTessVoiceSigning) {
+  if (!options.signed) {
     buildEnv.CSC_IDENTITY_AUTO_DISCOVERY = "false";
-    delete buildEnv.CSC_NAME;
-    delete buildEnv.APPLE_ID;
-    delete buildEnv.APPLE_APP_SPECIFIC_PASSWORD;
     delete buildEnv.CSC_LINK;
     delete buildEnv.CSC_KEY_PASSWORD;
     delete buildEnv.APPLE_API_KEY;
@@ -4317,18 +4387,6 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     });
   }
 
-  if (localTessVoiceSigning) {
-    const app = path.join(
-      stageDistDir,
-      "mac-arm64",
-      `${resolveDesktopProductName(appVersion)}.app`,
-    );
-    yield* runCommand(
-      ChildProcess.make(path.join(repoRoot, "scripts/fork/sign-tess-local-app"), [app]),
-      { label: "Sign and verify Tess's local macOS voice preview", verbose: options.verbose },
-    );
-  }
-
   if (options.platform === "win") {
     yield* validateWindowsPackagedPayload({
       stageDistDir,
@@ -4383,15 +4441,14 @@ export const copyDesktopBuildArtifacts = Effect.fn("copyDesktopBuildArtifacts")(
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const stageEntries = yield* fs.readDirectory(stageDistDir);
+  const stageEntries = yield* fs.readDirectoryEntries(stageDistDir);
   yield* fs.makeDirectory(outputDir, { recursive: true });
 
   const copiedArtifacts: string[] = [];
-  for (const entry of stageEntries) {
+  for (const { name: entry, type } of stageEntries) {
     const from = path.join(stageDistDir, entry);
-    const stat = yield* fs.stat(from).pipe(Effect.orElseSucceed(() => null));
-    if (!stat || (stat.type !== "File" && !(includeDirectories && stat.type === "Directory")))
-      continue;
+    const kind = yield* resolveEntryType(fs, from, type).pipe(Effect.orElseSucceed(() => null));
+    if (kind !== "File" && !(includeDirectories && kind === "Directory")) continue;
 
     const to = path.join(outputDir, entry);
     // Replace whatever a reused output dir already holds at this path. fs.cp refuses to

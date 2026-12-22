@@ -283,17 +283,6 @@ export function getProviderOptionStatedValue(
 /** The variant choice that sends no variant; distinct from any variant name a provider defines. */
 export const DEFAULT_VARIANT_CHOICE_ID = "t3:default";
 
-function supportsOptionValue(
-  descriptor: ProviderOptionDescriptor,
-  value: string | boolean | undefined,
-): value is string | boolean {
-  return descriptor.type === "boolean"
-    ? typeof value === "boolean"
-    : typeof value === "string" &&
-        descriptor.options.some((option) => option.id === value) &&
-        !descriptor.promptInjectedValues?.includes(value);
-}
-
 export function getProviderOptionCurrentValue(
   descriptor: ProviderOptionDescriptor | null | undefined,
   selection?: ModelSelection | null,
@@ -305,8 +294,7 @@ export function getProviderOptionCurrentValue(
   const hasExplicitOption = selection?.options?.some((option) => option.id === descriptor.id);
   // Reported values are display-only; callers that build dispatch options omit this context.
   const reportedValue = getReportedOptionValue(descriptor.id, selection, reportedSelection);
-  if (supportsOptionValue(descriptor, reportedValue)) return reportedValue;
-  if (descriptor.id === "variant" && typeof reportedValue === "string") return reportedValue;
+  if (reportedValue !== undefined) return reportedValue;
   // Without an explicit variant none is sent, which is exactly the catalog's Default choice.
   if (
     descriptor.type === "select" &&
@@ -335,10 +323,14 @@ export function getProviderOptionCurrentLabel(
   if (!descriptor) {
     return undefined;
   }
-  const currentValue = getProviderOptionCurrentValue(descriptor, selection, reportedSelection);
   if (descriptor.type === "boolean") {
-    return typeof currentValue === "boolean" ? (currentValue ? "On" : "Off") : undefined;
+    return typeof descriptor.currentValue === "boolean"
+      ? descriptor.currentValue
+        ? "On"
+        : "Off"
+      : undefined;
   }
+  const currentValue = getProviderOptionCurrentValue(descriptor, selection, reportedSelection);
   return (
     descriptor.options.find((option) => option.id === currentValue)?.label ??
     (getReportedOptionValue(descriptor.id, selection, reportedSelection) === "default"
@@ -349,34 +341,39 @@ export function getProviderOptionCurrentLabel(
   );
 }
 
+export function buildProviderOptionSelectionsFromDescriptors(
+  descriptors: ReadonlyArray<ProviderOptionDescriptor> | null | undefined,
+): Array<ProviderOptionSelection> | undefined {
+  if (!descriptors || descriptors.length === 0) {
+    return undefined;
+  }
+
+  const nextSelections: Array<ProviderOptionSelection> = [];
+
+  for (const descriptor of descriptors) {
+    const value = getProviderOptionCurrentValue(descriptor);
+    if (typeof value === "string" || typeof value === "boolean") {
+      nextSelections.push({ id: descriptor.id, value });
+    }
+  }
+
+  return nextSelections.length > 0 ? nextSelections : undefined;
+}
+
 export function buildExplicitProviderOptionSelectionsFromDescriptors(
   descriptors: ReadonlyArray<ProviderOptionDescriptor> | null | undefined,
   selections: ReadonlyArray<ProviderOptionSelection> | null | undefined,
 ): Array<ProviderOptionSelection> | undefined {
-  if (!descriptors?.length || !selections?.length) return undefined;
-  const explicit = withLegacyUltracodeEffort(descriptors, selections);
-  const supported: ProviderOptionSelection[] = [];
-  for (const descriptor of descriptors) {
-    const value = getRawSelectionValueById(explicit, descriptor.id);
-    if (supportsOptionValue(descriptor, value)) supported.push({ id: descriptor.id, value });
+  if (!selections || selections.length === 0) {
+    return undefined;
   }
-  return supported.length > 0 ? supported : undefined;
-}
-
-export function changeProviderOption(
-  descriptors: ReadonlyArray<ProviderOptionDescriptor>,
-  selections: ReadonlyArray<ProviderOptionSelection> | null | undefined,
-  change: ProviderOptionSelection,
-): ReadonlyArray<ProviderOptionSelection> | null {
-  const descriptor = descriptors.find(({ id }) => id === change.id);
-  if (!descriptor || !supportsOptionValue(descriptor, change.value)) return null;
-  const previous = withLegacyUltracodeEffort(descriptors, selections) ?? [];
-  return (
-    buildExplicitProviderOptionSelectionsFromDescriptors(descriptors, [
-      ...previous.filter(({ id }) => id !== change.id),
-      change,
-    ]) ?? null
+  const explicitIds = new Set(
+    withLegacyUltracodeEffort(descriptors, selections).map(({ id }) => id),
   );
+  const normalized = buildProviderOptionSelectionsFromDescriptors(descriptors)?.filter(
+    (selection) => explicitIds.has(selection.id),
+  );
+  return normalized && normalized.length > 0 ? normalized : undefined;
 }
 
 export function isClaudeUltrathinkPrompt(text: string | null | undefined): boolean {
@@ -550,6 +547,57 @@ export function createModelSelection(
   return selections.length > 0 ? { ...base, options: selections } : base;
 }
 
+// A queued turn keeps its other explicit choices even if the catalog changed while offline.
+export function normalizeQueuedCodexEffort(
+  selection: ModelSelection,
+  capabilities: ModelCapabilities | null | undefined,
+): ModelSelection {
+  const effort = getModelSelectionStringOptionValue(selection, "reasoningEffort");
+  if (!capabilities || !effort || !selection.options) return selection;
+  const descriptor = capabilities.optionDescriptors?.find(({ id }) => id === "reasoningEffort");
+  const value =
+    descriptor?.type === "select" ? resolveDescriptorChoiceValue(descriptor, effort) : undefined;
+  if (value === effort) return selection;
+  const options = selection.options.filter(({ id }) => id !== "reasoningEffort");
+  if (value) options.push({ id: "reasoningEffort", value });
+  return createModelSelection(selection.instanceId, selection.model, options);
+}
+
+export function normalizeSelectionOptions(
+  selection: ModelSelection,
+  driver: string | undefined,
+  capabilities: ModelCapabilities | null | undefined,
+): ModelSelection {
+  if (!capabilities || !selection.options?.length || driver === "antigravity") return selection;
+  let selections = selection.options;
+  if (driver === "codex") {
+    const saved = getModelSelectionStringOptionValue(selection, "serviceTier");
+    const tier = capabilities.optionDescriptors?.find(({ id }) => id === "serviceTier");
+    const wantsFast =
+      saved === "fast" ||
+      saved === "priority" ||
+      (saved === undefined && getModelSelectionBooleanOptionValue(selection, "fastMode"));
+    if (wantsFast && tier?.type === "select" && !tier.options.some(({ id }) => id === saved)) {
+      const fast =
+        tier.options.find(({ id }) => id === "fast" || id === "priority") ??
+        tier.options.find(({ label }) => label === "Fast");
+      if (fast) {
+        selections = [
+          ...selections.filter(({ id }) => id !== "serviceTier"),
+          { id: "serviceTier", value: fast.id },
+        ];
+      }
+    }
+  }
+  const options = buildExplicitProviderOptionSelectionsFromDescriptors(
+    getProviderOptionDescriptors({ caps: capabilities, selections }),
+    selections,
+  );
+  return options
+    ? { ...selection, options }
+    : { instanceId: selection.instanceId, model: selection.model };
+}
+
 /** A model picker's pick: re-picking the current model keeps its options, another model starts without any. */
 export function pickModelSelection(
   current: ModelSelection | null | undefined,
@@ -577,7 +625,7 @@ export function resolvePromptInjectedEffort(
 }
 
 // Command names allow any token without a second slash.
-const SLASH_COMMAND_PATTERN = /^\/[^\s/]+(?:\s|$)/u;
+export const SLASH_COMMAND_PATTERN = /^\/[^\s/]+(?:\s|$)/u;
 
 /**
  * Before further lines, the first line's indentation belongs to the code or outline they form, so

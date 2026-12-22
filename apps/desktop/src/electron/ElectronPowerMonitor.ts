@@ -16,14 +16,7 @@ export class ElectronPowerMonitor extends Context.Service<
     readonly getSystemIdleState: (idleThresholdSeconds: number) => Effect.Effect<ElectronIdleState>;
     readonly getCurrentThermalState: Effect.Effect<ElectronThermalState>;
     readonly onSimpleEvent: (
-      eventName:
-        | "lock-screen"
-        | "unlock-screen"
-        | "on-ac"
-        | "on-battery"
-        | "suspend"
-        | "resume"
-        | "shutdown",
+      eventName: "lock-screen" | "unlock-screen" | "on-ac" | "on-battery" | "suspend" | "resume",
       listener: () => void,
     ) => Effect.Effect<void, never, Scope.Scope>;
     readonly onThermalStateChange: (

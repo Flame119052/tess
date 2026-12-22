@@ -80,7 +80,8 @@ const PI_DEFAULT_MODEL: ServerProviderModel = {
 
 interface PiDiscovery extends PiDiscoveredCommands {
   readonly models: ReadonlyArray<ServerProviderModel>;
-  readonly runtimeDefaultModel: string | undefined;
+  /** Pi default runs Pi's active model, so it offers that model's options. */
+  readonly defaultModelCapabilities: ServerProviderModel["capabilities"];
   readonly authenticated: boolean;
   /** Pi's active model when Pi lists no model of its provider, so it cannot start a turn. */
   readonly unavailableActiveModel: { readonly provider: string; readonly id: string } | undefined;
@@ -91,9 +92,10 @@ interface PiDiscovery extends PiDiscoveredCommands {
 function piModelsFromSettings(
   customModels: ReadonlyArray<CustomModelSetting> | undefined,
   discovered: ReadonlyArray<ServerProviderModel> = [],
+  defaultModelCapabilities: ServerProviderModel["capabilities"] = PI_DEFAULT_MODEL.capabilities,
 ): ReadonlyArray<ServerProviderModel> {
   return providerModelsFromSettings(
-    [PI_DEFAULT_MODEL, ...discovered],
+    [{ ...PI_DEFAULT_MODEL, capabilities: defaultModelCapabilities }, ...discovered],
     customModels ?? [],
     EMPTY_PI_MODEL_CAPABILITIES,
   );
@@ -288,12 +290,12 @@ const discoverPiViaRpc = Effect.fn("PiProviderStatus.discoverPiViaRpc")(function
               ? model
               : { ...model, supportsTextGeneration: false },
           ),
+    defaultModelCapabilities:
+      discoveredModels.find((model) => model.slug === `${activeProvider}/${activeModelId}`)
+        ?.capabilities ?? PI_DEFAULT_MODEL.capabilities,
     slashCommands: withPiBuiltinSlashCommands(slashCommands),
     skills,
     authenticated: discoveredModels.length > 0,
-    runtimeDefaultModel: discoveredModels.find(
-      (model) => model.slug === `${activeProvider}/${activeModelId}`,
-    )?.slug,
     unavailableActiveModel:
       activeProvider !== undefined &&
       activeModelId !== undefined &&
@@ -417,7 +419,7 @@ export const buildInitialPiProviderSnapshot = Effect.fn(
         version: null,
         status: "warning",
         auth: { status: "unknown" },
-        message: "Pi is disabled in Tess settings.",
+        message: "Pi is disabled in T3 Code settings.",
       },
     });
   }
@@ -427,7 +429,7 @@ export const buildInitialPiProviderSnapshot = Effect.fn(
     checkedAt,
     models,
     probe: {
-      installed: true,
+      installed: false,
       version: null,
       status: "warning",
       auth: { status: "unknown" },
@@ -456,7 +458,7 @@ export const checkPiProviderStatus = Effect.fn("checkPiProviderStatus")(function
         version: null,
         status: "warning",
         auth: { status: "unknown" },
-        message: "Pi is disabled in Tess settings.",
+        message: "Pi is disabled in T3 Code settings.",
       },
     });
   }
@@ -534,7 +536,7 @@ export const checkPiProviderStatus = Effect.fn("checkPiProviderStatus")(function
         version: null,
         status: "error",
         auth: { status: "unknown" },
-        message: "Tess could not determine the Pi version. Update Pi, then refresh its status.",
+        message: "T3 Code could not determine the Pi version. Update Pi, then refresh its status.",
       },
     });
   }
@@ -609,7 +611,7 @@ export const checkPiProviderStatus = Effect.fn("checkPiProviderStatus")(function
         status: "ready",
         auth: { status: "unknown" },
         message:
-          "Pi is available, but Tess could not refresh its models and commands. The live session will retry startup.",
+          "Pi is available, but T3 Code could not refresh its models and commands. The live session will retry startup.",
       },
     });
   }
@@ -631,7 +633,11 @@ export const checkPiProviderStatus = Effect.fn("checkPiProviderStatus")(function
   }
 
   const discovery = discoveryExit.value.value;
-  const models = piModelsFromSettings(piSettings.customModels, discovery.models);
+  const models = piModelsFromSettings(
+    piSettings.customModels,
+    discovery.models,
+    discovery.defaultModelCapabilities,
+  );
   const message = !discovery.authenticated
     ? "Pi has no usable models. Run `pi` in a terminal and use /login, or configure an API key in ~/.pi/agent."
     : discovery.unavailableActiveModel === undefined
@@ -659,9 +665,6 @@ export const checkPiProviderStatus = Effect.fn("checkPiProviderStatus")(function
         ...(message === undefined ? {} : { message }),
       },
     }),
-    ...(discovery.runtimeDefaultModel === undefined
-      ? {}
-      : { runtimeDefaultModel: discovery.runtimeDefaultModel }),
     ...(discovery.textGenerationUnavailable ? { supportsTextGeneration: false } : {}),
   };
 });

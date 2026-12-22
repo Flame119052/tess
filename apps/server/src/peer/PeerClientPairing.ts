@@ -3,6 +3,7 @@ import {
   type AuthSessionId,
   AuthStandardClientScopes,
   EnvironmentHttpApi,
+  managedCapabilityDenial,
   type PeerLinkClientPairingCredential,
   type PeerLinkClientPairingInput,
   type PeerLinkClientPairingRequest,
@@ -37,14 +38,7 @@ const ClientPairingApi = HttpApi.make(EnvironmentHttpApi.identifier)
 export class PeerClientPairingRefused extends Schema.TaggedError<PeerClientPairingRefused>()(
   "PeerClientPairingRefused",
   {
-    reason: Schema.Literals([
-      "disabled",
-      "auto_link_off",
-      "removed",
-      "not_a_full_access_link",
-      "no_scopes",
-      "policy",
-    ]),
+    reason: Schema.Literals(["disabled", "not_a_full_access_link", "no_scopes", "policy"]),
     message: Schema.String,
   },
 ) {}
@@ -61,7 +55,9 @@ export class PeerClientPairingIssuer extends Context.Service<
       request: PeerLinkClientPairingRequest,
     ) => Effect.Effect<
       PeerLinkClientPairingCredential,
-      PeerClientPairingRefused | EnvironmentAuth.ServerAuthInternalError
+      | PeerClientPairingRefused
+      | EnvironmentAuth.ServerAuthInvalidCredentialError
+      | EnvironmentAuth.ServerAuthInternalError
     >;
   }
 >()("t3/peer/PeerClientPairing/PeerClientPairingIssuer") {}
@@ -95,24 +91,13 @@ const makeIssuer = Effect.gen(function* () {
   const auth = yield* EnvironmentAuth.EnvironmentAuth;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const maxRuntimeMode = serverSettings.managedPolicy?.limits?.maxRuntimeMode;
-  const enabled = serverSettings.getSettings.pipe(
-    Effect.map((settings) => settings.linkedEnvironmentsEnabled),
-    Effect.orElseSucceed(() => false),
-  );
-  const autoLinkEnabled = serverSettings.getSettings.pipe(
-    Effect.map((settings) => settings.autoLinkEnvironmentsEnabled),
-    Effect.orElseSucceed(() => false),
-  );
-  const peerLinks = yield* Effect.serviceOption(PeerLinks.PeerLinks);
+  const disabled = managedCapabilityDenial(serverSettings.managedPolicy, "linkedEnvironments");
 
   const issue: PeerClientPairingIssuer["Service"]["issue"] = Effect.fn(
     "PeerClientPairingIssuer.issue",
   )(function* (caller, request) {
-    if (!(yield* enabled)) {
-      return yield* new PeerClientPairingRefused({
-        reason: "disabled",
-        message: PeerLinks.LINKED_ENVIRONMENTS_OFF,
-      });
+    if (disabled !== undefined) {
+      return yield* new PeerClientPairingRefused({ reason: "disabled", message: disabled });
     }
     // A full-access link's agents already run as this machine's user and could run
     // `t3 auth pairing create` themselves, so minting here adds no power. Any lower link would
@@ -127,50 +112,20 @@ const makeIssuer = Effect.gen(function* () {
         message: "Only a full-access link may pair a client here.",
       });
     }
-    const prefix = [PeerLinks.LINK_CLIENT_NAME_PREFIX, "T3 Code · "].find((value) =>
-      caller.label.startsWith(value),
-    );
-    const via = prefix === undefined ? caller.label : caller.label.slice(prefix.length);
+    const via = caller.label.startsWith(PeerLinks.LINK_CLIENT_NAME_PREFIX)
+      ? caller.label.slice(PeerLinks.LINK_CLIENT_NAME_PREFIX.length)
+      : caller.label;
     const refusedByPolicy = (error: { readonly message: string }) =>
       Effect.fail(new PeerClientPairingRefused({ reason: "policy", message: error.message }));
     if (request.link !== undefined) {
-      // An automatic introduction's code is minted here, so this machine's own
-      // switch and removals decide it too: off refuses, and a machine removed
-      // here stays removed. A code a person asked for live is not theirs to refuse.
-      if (request.link.auto !== undefined) {
-        if (!(yield* autoLinkEnabled)) {
-          return yield* new PeerClientPairingRefused({
-            reason: "auto_link_off",
-            message:
-              "Automatic linking is off on this machine. Turn it on in Settings → Labs to accept an introduction.",
-          });
-        }
-        if (Option.isNone(peerLinks)) {
-          return yield* new PeerClientPairingRefused({
-            reason: "policy",
-            message: "Automatic linking is not available here.",
-          });
-        }
-        // Fail closed: a removal that cannot be read still stops the mint.
-        const removed = yield* peerLinks.value
-          .autoLinkRemoved(request.link.auto.forEnvironmentId)
-          .pipe(Effect.orElseSucceed(() => true));
-        if (removed) {
-          return yield* new PeerClientPairingRefused({
-            reason: "removed",
-            message:
-              "That machine was removed here, so it is not linked automatically. Link it by hand if that was a mistake.",
-          });
-        }
-      }
       // A link pairing code, as this machine's own Sharing & access would mint: the full-access
       // caller could mint it by running the CLI here, so no access level is more than it holds.
       const issued = yield* auth
-        .issuePairingCredential({
-          access: request.link.access,
-          purpose: "peer-link",
-          label: `Link · via ${via}`,
-        })
+        .issuePairingCredential(
+          { access: request.link.access, purpose: "peer-link", label: `Link · via ${via}` },
+          undefined,
+          caller.sessionId,
+        )
         .pipe(Effect.catchTags({ ManagedPolicyRefusedError: refusedByPolicy }));
       return { credential: issued.credential, expiresAt: issued.expiresAt };
     }
@@ -185,6 +140,7 @@ const makeIssuer = Effect.gen(function* () {
     const clientLabel = Array.from(request.clientLabel).slice(0, CLIENT_LABEL_MAX_LENGTH).join("");
     const issued = yield* auth
       .createPairingLink({
+        callerSessionId: caller.sessionId,
         scopes,
         ttl: CLIENT_PAIRING_TTL,
         label: `${clientLabel} · via ${via}`,
@@ -211,7 +167,7 @@ const make = Effect.gen(function* () {
           sessions.find((session) => session.sessionId === sessionId)?.client,
         ),
       ),
-      Effect.orElseSucceed(() => "Tess client"),
+      Effect.orElseSucceed(() => "T3 Code client"),
     );
 
   /** Asks the linked environment for a pairing; `payload` says for whom. */
@@ -220,11 +176,8 @@ const make = Effect.gen(function* () {
     sessionId: AuthSessionId,
     payload: (clientLabel: string) => PeerLinkClientPairingRequest,
   ) {
-    if (!(yield* links.enabled)) {
-      return yield* new PeerLinkError({
-        reason: "disabled",
-        message: PeerLinks.LINKED_ENVIRONMENTS_OFF,
-      });
+    if (links.disabled !== undefined) {
+      return yield* new PeerLinkError({ reason: "disabled", message: links.disabled });
     }
     const stored = yield* links.get(input.environmentId);
     if (Option.isNone(stored)) {

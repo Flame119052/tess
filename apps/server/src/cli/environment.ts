@@ -1,4 +1,3 @@
-import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import {
   AuthMcpClientAccess,
   ENVIRONMENT_NAME_MAX_LENGTH,
@@ -23,12 +22,8 @@ import * as Command from "effect/cli/Command";
 import * as Flag from "effect/cli/Flag";
 import * as GlobalFlag from "effect/cli/GlobalFlag";
 
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import * as NodeServices from "@effect/platform-node/NodeServices";
-
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
-import * as GitHubAppBroker from "../github/GitHubAppBroker.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import { resolveServerEnvironmentLabel } from "../environment/ServerEnvironmentLabel.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
@@ -78,14 +73,6 @@ const runWithPeerLinks = Effect.fn("environment.runWithPeerLinks")(function* <A,
           ),
         ),
         Layer.provide(ServerConfig.layer(config)),
-        Layer.provide(
-          GitHubAppBroker.layer.pipe(
-            Layer.provide(FetchHttpClient.layer),
-            Layer.provideMerge(ServerSecretStore.layer),
-            Layer.provideMerge(ServerConfig.layer(config)),
-            Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-          ),
-        ),
         Layer.provide(
           Layer.succeed(References.MinimumLogLevel, options?.quietLogs ? "Error" : config.logLevel),
         ),
@@ -224,7 +211,7 @@ const environmentLinkCommand = Command.make("link", {
   ...authLocationFlags,
   url: Argument.String("url").pipe(
     Argument.withDescription(
-      "Where the other environment answers: its Tailscale, LAN or loopback address.",
+      "Where the other environment answers: its T3 Connect, Tailscale, LAN or loopback address.",
     ),
     Argument.optional,
   ),
@@ -233,7 +220,7 @@ const environmentLinkCommand = Command.make("link", {
     Flag.atLeast(0),
   ),
   pairingCode: Flag.String("pairing-code").pipe(
-    Flag.withDescription("A pairing code from the other environment (`tess pair` there)."),
+    Flag.withDescription("A pairing code from the other environment (`t3 pair` there)."),
     Flag.optional,
   ),
   from: Flag.String("from").pipe(
@@ -250,7 +237,7 @@ const environmentLinkCommand = Command.make("link", {
   ),
 }).pipe(
   Command.withDescription(
-    "Link another Tess environment, so agents here can work there. It shows up there under Authorized clients in Settings → Sharing & access, where it can be revoked.",
+    "Link another T3 Code environment, so agents here can work there. It shows up there under Authorized clients in Settings → Sharing & access, where it can be revoked.",
   ),
   Command.withHandler((flags) =>
     Effect.gen(function* () {
@@ -309,7 +296,8 @@ const environmentListCommand = Command.make("list", { ...authLocationFlags, json
 const environmentUnlinkCommand = Command.make("unlink", {
   ...authLocationFlags,
   environmentId: Argument.String("environment-id").pipe(
-    Argument.withDescription("The linked environment's id, from `tess environment list`."),
+    Argument.withDescription("The linked environment's id, from `t3 environment list`."),
+    Argument.withSchema(Schema.String.pipe(Schema.decodeTo(Schema.toType(EnvironmentId)))),
   ),
 }).pipe(
   Command.withDescription(
@@ -318,9 +306,7 @@ const environmentUnlinkCommand = Command.make("unlink", {
   Command.withHandler((flags) =>
     runWithPeerLinks(flags, (links) =>
       Effect.gen(function* () {
-        const { removed, endedThere } = yield* links.unlink(
-          EnvironmentId.make(flags.environmentId),
-        );
+        const { removed, endedThere } = yield* links.unlink(flags.environmentId);
         yield* Console.log(
           !removed
             ? `No linked environment ${flags.environmentId}.\n`
@@ -402,7 +388,7 @@ const environmentNameCommand = Command.make("name", {
 
 export const environmentCommand = Command.make("environment").pipe(
   Command.withDescription(
-    "Name this environment, or link other Tess environments so agents here can work there.",
+    "Name this environment, or link other T3 Code environments so agents here can work there.",
   ),
   Command.withSubcommands([
     environmentNameCommand,

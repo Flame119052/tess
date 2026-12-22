@@ -1,6 +1,5 @@
 import type {
   ModelSelection,
-  OrchestrationV2RemoteTaskChild,
   OrchestrationV2TurnItemStatus,
   OrchestrationV2ThreadShell,
   OrchestrationProjectShell,
@@ -11,89 +10,12 @@ import { fileDisplayName } from "@t3tools/shared/path";
 import { graphemeCutIndex, trimCutPrefix } from "@t3tools/shared/String";
 import { resolveModelShortName } from "../providerClients.ts";
 import { isTerminalSubagentStatus } from "./subagentRuntime.ts";
-import { mFallback, msg, plural, part } from "gt-i18n";
+import { mSource, msg, plural, part } from "gt-i18n";
 import type { M } from "gt-i18n";
-
-export function isSubagentStopPending(
-  remoteChild: Pick<OrchestrationV2RemoteTaskChild, "stoppedThere"> | null | undefined,
-  status?: OrchestrationV2TurnItemStatus,
-): boolean {
-  if (!remoteChild || remoteChild.stoppedThere === true) return false;
-  // A first cancellation can have no flag. Stopping an already settled task sets false.
-  return remoteChild.stoppedThere === false || status === "cancelled" || status === "interrupted";
-}
-
-export function subagentStopPendingLabel(resolve: M = mFallback): string {
-  return resolve(msg`Stop pending`);
-}
-
-const errorReason = (error: unknown, tag: string): string | null => {
-  if (typeof error !== "object" || error === null) return null;
-  const record = error as Readonly<Record<string, unknown>>;
-  return record._tag === tag && typeof record.reason === "string" ? record.reason : null;
-};
-
-const DELEGATE_INVALID_MESSAGE = msg`This task cannot start there. Check the machine, project, and provider, then try again.`;
-const DELEGATE_UNAVAILABLE_MESSAGE = msg`No machine can take this task right now. Check the machines below, or try again shortly.`;
-const DELEGATE_FAILED_MESSAGE = msg`Failed to start the task. Try again, or pick another machine or provider.`;
-const CANCEL_NOT_RUNNING_MESSAGE = msg`This agent has already stopped.`;
-const CANCEL_UNAVAILABLE_MESSAGE = msg`This agent cannot be stopped from here.`;
-const CANCEL_FAILED_MESSAGE = msg`Could not stop this agent. Try again.`;
-
-/**
- * What to tell the user when starting an agent from the app fails. Only the contract's
- * reason crosses: the underlying cause can name internal machinery, so it never shows.
- */
-export function delegateTaskErrorMessage(error: unknown, resolve: M = mFallback): string {
-  switch (errorReason(error, "OrchestrationV2DelegateTaskError")) {
-    case "invalid-request":
-      return resolve(DELEGATE_INVALID_MESSAGE);
-    case "unavailable":
-      return resolve(DELEGATE_UNAVAILABLE_MESSAGE);
-    default:
-      return resolve(DELEGATE_FAILED_MESSAGE);
-  }
-}
-
-/** What to tell the user when stopping one linked agent from the app fails. */
-export function cancelTaskErrorMessage(error: unknown, resolve: M = mFallback): string {
-  switch (errorReason(error, "OrchestrationV2CancelTaskError")) {
-    case "not-running":
-      return resolve(CANCEL_NOT_RUNNING_MESSAGE);
-    case "unavailable":
-      return resolve(CANCEL_UNAVAILABLE_MESSAGE);
-    default:
-      return resolve(CANCEL_FAILED_MESSAGE);
-  }
-}
-
-/**
- * The run on the linked machine ended, but its compute result could not be
- * brought back here, so commits may be stranded in that machine's outbox.
- * The result text names where it remains and the next step.
- */
-export function isSubagentResultNotDelivered(
-  remoteChild: Pick<OrchestrationV2RemoteTaskChild, "resultNotDelivered"> | null | undefined,
-  status?: OrchestrationV2TurnItemStatus,
-): boolean {
-  return (
-    (status === "completed" || status === "cancelled" || status === "interrupted") &&
-    remoteChild?.resultNotDelivered !== undefined
-  );
-}
-
-export function subagentResultNotDeliveredLabel(
-  status: OrchestrationV2TurnItemStatus | undefined,
-  resolve: M = mFallback,
-): string {
-  return status === "cancelled" || status === "interrupted"
-    ? resolve(msg`Stopped · result not brought back`)
-    : resolve(msg`Finished · result not brought back`);
-}
 
 export function subagentGroupSummary(
   members: ReadonlyArray<{ readonly status: OrchestrationV2TurnItemStatus }>,
-  resolve: M = mFallback,
+  resolve: M = mSource,
 ) {
   const active = members.some(
     ({ status }) => status === "pending" || status === "running" || status === "waiting",
@@ -133,7 +55,7 @@ const SUBAGENT_STATUS_COUNTS = {
 
 export function summarizeSubagentStatuses(
   statuses: ReadonlyArray<OrchestrationV2TurnItemStatus>,
-  resolve: M = mFallback,
+  resolve: M = mSource,
 ): string {
   const counts = { working: 0, done: 0, failed: 0, stopped: 0, idle: 0 };
   for (const status of statuses) {
@@ -177,11 +99,17 @@ export function resolveSubagentMetadata(
       | null
       | undefined;
   },
-  resolve: M = mFallback,
+  resolve: M = mSource,
 ) {
   const model = input.model?.trim() || input.modelSelection?.model.trim();
+  // A reported ID outside the catalog (e.g. one encoding the effort) can still have a catalog selection.
   const slug = input.provider
-    ? resolveSelectableModel(input.provider.driver, model, input.provider.models)
+    ? (resolveSelectableModel(input.provider.driver, model, input.provider.models) ??
+      resolveSelectableModel(
+        input.provider.driver,
+        input.modelSelection?.model,
+        input.provider.models,
+      ))
     : model;
   const catalogModel = input.provider?.models.find((candidate) => candidate.slug === slug);
   const reportedLabel = catalogModel
@@ -278,9 +206,14 @@ const CHILD_TASK_ENDED = /^Child task ended with status\b/i;
  * runs before anything joins the lines: after that a `#` in a sentence looks like a heading.
  */
 function markdownText(markdown: string): string {
+  if (!/[[#*`_-]/.test(markdown)) return markdown;
   return (
     markdown
-      .replace(/!?\[([^\]]+)\]\((?:\\.|[^\\()]|\((?:\\.|[^\\()])*\))*\)/g, "$1")
+      // Brackets that are no link are matched and kept whole: retrying from each `[` is quadratic.
+      .replace(
+        /!?\[([^\]]+)(?:$|\](\((?:\\.|[^\\()]|\((?:\\.|[^\\()])*\))*\))?)/g,
+        (match, label: string, destination?: string) => (destination === undefined ? match : label),
+      )
       .replace(/^[ \t]*[-*][ \t]+/gm, "")
       .replace(/^[ \t]{0,3}#{1,6}[ \t]+(?=\S)/gm, "")
       // Odd parts are code spans, where `*` and `_` are literal.

@@ -133,7 +133,15 @@ function McpServerForm({
     setAttempted(true);
     if (removed || draftProblem(draft, taken) !== undefined) return;
     const name = draft.name.trim();
-    const config = configOf(draft, mode.kind === "edit" ? mode.config : undefined);
+    // An import is off only when every agent that names it has it switched off.
+    const config = configOf(
+      draft,
+      mode.kind === "edit"
+        ? mode.config
+        : mode.kind === "import"
+          ? { enabled: mode.server.sources.some((source) => source.disabled !== true) }
+          : undefined,
+    );
     setSaving(true);
     setFailure(null);
     // T3's sign-in belongs to the server's address: a new one would strand the old grant, out of
@@ -172,11 +180,11 @@ function McpServerForm({
             ? gt`Add an MCP server`
             : mode.kind === "edit"
               ? gt`Edit ${{ server: mode.name }}`
-              : gt`Add ${{ server: mode.name }} to Tess`}
+              : gt`Add ${{ server: mode.name }} to T3 Code`}
         </DialogTitle>
         <DialogDescription>
           {mode.kind === "import" ? (
-            <T>Every agent gets it from Tess. The agent's own config stays as it is.</T>
+            <T>Every agent gets it from T3 Code. The agent's own config stays as it is.</T>
           ) : (
             <T>Every agent in this environment gets it.</T>
           )}
@@ -204,7 +212,7 @@ function McpServerForm({
           </Field>
           {mode.kind === "add" ? (
             <ToggleGroup
-              aria-label={gt`How Tess reaches it`}
+              aria-label={gt`How T3 Code reaches it`}
               value={[draft.kind]}
               onValueChange={(values) => {
                 const kind = values[0];
@@ -238,6 +246,7 @@ function McpServerForm({
                 problem={problem?.field === "command" ? problem : undefined}
               >
                 <Input
+                  dir="ltr"
                   value={draft.command}
                   autoComplete="off"
                   spellCheck={false}
@@ -248,6 +257,7 @@ function McpServerForm({
               </Field>
               <Field label={<T>Arguments, one per line</T>}>
                 <Textarea
+                  dir="ltr"
                   value={draft.args}
                   rows={3}
                   spellCheck={false}
@@ -257,8 +267,8 @@ function McpServerForm({
             </>
           )}
           <div className="grid gap-2">
-            <div className="flex items-center justify-between gap-2">
-              <Label render={<span />}>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <Label render={<span />} className="grow basis-0">
                 {http ? <T>Headers</T> : <T>Environment variables</T>}
               </Label>
               <Button
@@ -320,11 +330,11 @@ function McpServerForm({
                 {draft.oauth.manual ? (
                   <T>
                     Use a client you registered with the server, for servers such as Google's that
-                    don't let Tess register one.
+                    don't let T3 Code register one.
                   </T>
                 ) : (
                   <T>
-                    Tess registers a client itself when the server signs in with OAuth and allows
+                    T3 Code registers a client itself when the server signs in with OAuth and allows
                     it.
                   </T>
                 )}
@@ -399,7 +409,7 @@ function McpServerForm({
           ) : null}
           {mode.kind === "import" && mode.server.dropped.length > 0 ? (
             <p className="text-xs text-muted-foreground">
-              {gt`Tess doesn't keep these settings: ${{ settings: mode.server.dropped.join(", ") }}.`}
+              {gt`T3 Code doesn't keep these settings: ${{ settings: mode.server.dropped.join(", ") }}.`}
             </p>
           ) : null}
           {removed ? (
@@ -449,7 +459,7 @@ function ProblemText({ problem }: { readonly problem: McpServerDraftProblem }) {
     switch (problem.field) {
       case "name":
         return problem.reason === "taken" ? (
-          <T>Tess already has a server with this name.</T>
+          <T>T3 Code already has a server with this name.</T>
         ) : (
           <T>Use lowercase letters, digits, - and _, starting with a letter.</T>
         );
@@ -514,6 +524,7 @@ function VariableRow({
           onChange={(event) => onChange({ name: event.target.value })}
         />
         <Input
+          dir="ltr"
           size="sm"
           className="min-w-0 flex-1"
           type={variable.sensitive ? "password" : "text"}

@@ -17,14 +17,11 @@ import {
 } from "@t3tools/contracts";
 import { acpRegistryClient } from "@t3tools/provider-acp-registry/client";
 import { cursorClient } from "@t3tools/provider-cursor/client";
-import { devinClient } from "@t3tools/provider-devin/client";
 import { fxClient } from "@t3tools/provider-fx/client";
 import { kiroClient } from "@t3tools/provider-kiro/client";
-import { mistralClient } from "@t3tools/provider-mistral/client";
 import { museClient } from "@t3tools/provider-muse/client";
-import { openCodeClient, openDesignClient } from "@t3tools/provider-opencode/client";
+import { openCodeClient } from "@t3tools/provider-opencode/client";
 import { piClient } from "@t3tools/provider-pi/client";
-import { qoderClient } from "@t3tools/provider-qoder/client";
 import type { ProviderClientDefinition } from "@t3tools/provider-core/client";
 
 interface KnownDriver {
@@ -46,14 +43,10 @@ const known = (
 
 const PACKAGED_CLIENTS: ReadonlyArray<ProviderClientDefinition> = [
   cursorClient,
-  devinClient,
   fxClient,
   kiroClient,
-  qoderClient,
-  mistralClient,
   museClient,
   openCodeClient,
-  openDesignClient,
   piClient,
   acpRegistryClient,
 ];
@@ -402,7 +395,6 @@ export function makeManagedProviders(
     for (const driver of pins.keys()) {
       const instanceId = defaultInstanceIdForDriver(driver);
       if (KNOWN_DRIVERS.get(driver)?.hasDefaultInstance === false) continue;
-      if (settings.removedProviderInstanceIds.includes(instanceId)) continue;
       if (providerInstances[instanceId] === undefined) providerInstances[instanceId] = { driver };
     }
     for (const [instanceId, instance] of Object.entries(providerInstances)) {
@@ -425,6 +417,12 @@ export function makeManagedProviders(
         : null,
       reviewGuideModelSelection: allowedSelection(settings, settings.reviewGuideModelSelection)
         ? settings.reviewGuideModelSelection
+        : null,
+      speechPostProcessingModelSelection: allowedSelection(
+        settings,
+        settings.speechPostProcessingModelSelection,
+      )
+        ? settings.speechPostProcessingModelSelection
         : null,
     };
     cache.set(settings, result);

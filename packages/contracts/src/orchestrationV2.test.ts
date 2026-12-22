@@ -14,9 +14,11 @@ import {
   TrimmedNonEmptyString,
   TurnItemId,
 } from "./index.ts";
+import { ThreadTurnRepositoryDiff } from "./checkpointDiff.ts";
 import {
   latestProviderTurnForAttempt,
   repositoryRewindCheckpoint,
+  OrchestrationV2CheckpointScopeJson,
   OrchestrationV2ProviderCapabilities,
   OrchestrationV2ProviderThread,
   OrchestrationV2ProviderThreadJson,
@@ -24,10 +26,8 @@ import {
   OrchestrationV2ShellStreamItem,
   OrchestrationV2SubscribeThreadInput,
   OrchestrationV2ThreadHistoryPage,
-  OrchestrationV2ThreadProjectionJson,
   OrchestrationV2TurnItem,
   OrchestrationV2TurnItemJson,
-  messageIsAgentWork,
   withMessageSenderNote,
 } from "./orchestrationV2.ts";
 
@@ -476,21 +476,6 @@ describe("background work kinds from older or newer servers", () => {
         { kind: "delegated_task", taskIds: ["task-1"], childThreadId: "child" },
         { kind: "delegated_task", taskIds: ["task-1"] },
       ],
-      [
-        {
-          kind: "delegated_task",
-          taskIds: ["task-1"],
-          remoteChild: { environmentId: "env-box", threadId: "thread-remote", label: "Box" },
-        },
-        { kind: "delegated_task", taskIds: ["task-1"] },
-      ],
-      [
-        {
-          kind: "subagent",
-          remoteChild: { environmentId: "env-box", threadId: "thread-remote", label: "Box" },
-        },
-        { kind: "background_task" },
-      ],
     ] as const;
     for (const [source, preSpecificKindsSource] of cases) {
       const item = decodeOrchestrationV2TurnItemJson(storedNotification(source));
@@ -529,7 +514,13 @@ describe("background work kinds from older or newer servers", () => {
       pendingBackgroundTasks: [
         { taskId: "bg-1", description: "Background sleep", taskType: "local_bash" },
         { taskId: "bg-2" },
-        { taskId: "bg-3", description: "Nightly", kind: "workflow", schedule: "0 3 * * *" },
+        {
+          taskId: "bg-3",
+          description: "Nightly",
+          kind: "workflow",
+          runId: "run-1",
+          schedule: "0 3 * * *",
+        },
         { taskId: "bg-4", description: "npm test", kind: "command" },
         { taskId: "bg-5", kind: "subagent", childThreadId: "thread-child" },
         { taskId: "bg-6", kind: "subagent", providerInstanceId: "claudeAgent" },
@@ -538,7 +529,7 @@ describe("background work kinds from older or newer servers", () => {
     expect(providerThread.pendingBackgroundTasks).toEqual([
       { taskId: "bg-1", description: "Background sleep", kind: "background_task" },
       { taskId: "bg-2", kind: "background_task" },
-      { taskId: "bg-3", description: "Nightly", kind: "background_task" },
+      { taskId: "bg-3", description: "Nightly", kind: "background_task", runId: "run-1" },
       { taskId: "bg-4", description: "npm test", kind: "command" },
       { taskId: "bg-5", kind: "subagent", childThreadId: "thread-child" },
       { taskId: "bg-6", kind: "subagent", providerInstanceId: "claudeAgent" },
@@ -622,130 +613,6 @@ describe("repositoryRewindCheckpoint", () => {
   });
 });
 
-describe("thread projection subagents", () => {
-  const at = DateTime.formatIso(now);
-  const subagent = (id: string, completionWake: string) => ({
-    id,
-    threadId: "thread-1",
-    runId: null,
-    parentNodeId: "node-1",
-    origin: "app_owned",
-    createdBy: "agent",
-    driver: "codex",
-    providerInstanceId: "codex",
-    providerThreadId: null,
-    childThreadId: null,
-    nativeTaskRef: null,
-    prompt: "task",
-    title: null,
-    model: null,
-    completionWake,
-    status: "cancelled",
-    result: null,
-    startedAt: null,
-    completedAt: null,
-    updatedAt: at,
-  });
-
-  it("round-trips every pending request on a remote task without losing the primary field", () => {
-    const decodeSubagents = Schema.decodeUnknownSync(
-      OrchestrationV2ThreadProjectionJson.fields.subagents,
-    );
-    const encodeSubagents = Schema.encodeSync(OrchestrationV2ThreadProjectionJson.fields.subagents);
-    const decoded = decodeSubagents([
-      {
-        ...subagent("node-remote", "always"),
-        remoteChild: {
-          environmentId: "env-box",
-          threadId: "thread-remote",
-          label: "Box",
-          pendingRuntimeRequest: {
-            id: "request-approval",
-            kind: "command",
-            createdAt: at,
-            blocking: true,
-            runId: "run-1",
-          },
-          pendingRuntimeRequests: [
-            {
-              id: "request-approval",
-              kind: "command",
-              createdAt: at,
-              blocking: true,
-              runId: "run-1",
-            },
-            {
-              id: "request-question",
-              kind: "user_input",
-              createdAt: at,
-              blocking: false,
-              userOnly: false,
-              runId: "run-1",
-            },
-          ],
-        },
-      },
-    ]);
-    expect(decoded[0]?.remoteChild?.pendingRuntimeRequest?.id).toBe("request-approval");
-    expect(decoded[0]?.remoteChild?.pendingRuntimeRequests?.map((request) => request.id)).toEqual([
-      "request-approval",
-      "request-question",
-    ]);
-    expect(decoded[0]?.remoteChild?.pendingRuntimeRequests?.[1]).toMatchObject({
-      blocking: false,
-      userOnly: false,
-      createdAt: DateTime.makeUnsafe(at),
-    });
-    const encoded = encodeSubagents(decoded);
-    expect(encoded[0]?.remoteChild?.pendingRuntimeRequests?.[1]?.createdAt).toBe(at);
-  });
-
-  it("round-trips a remote task's pending request timestamp as ISO", () => {
-    const decodeSubagents = Schema.decodeUnknownSync(
-      OrchestrationV2ThreadProjectionJson.fields.subagents,
-    );
-    const encodeSubagents = Schema.encodeSync(OrchestrationV2ThreadProjectionJson.fields.subagents);
-    const decoded = decodeSubagents([
-      {
-        ...subagent("node-remote", "always"),
-        remoteChild: {
-          environmentId: "env-box",
-          threadId: "thread-remote",
-          label: "Box",
-          pendingRuntimeRequest: {
-            id: "request-1",
-            kind: "user_input",
-            createdAt: at,
-            blocking: true,
-            runId: "run-1",
-          },
-        },
-      },
-    ]);
-    expect(decoded[0]?.remoteChild?.pendingRuntimeRequest).toMatchObject({
-      id: "request-1",
-      kind: "user_input",
-      blocking: true,
-      runId: "run-1",
-      createdAt: DateTime.makeUnsafe(at),
-    });
-    const encoded = encodeSubagents(decoded);
-    expect(encoded[0]?.remoteChild?.pendingRuntimeRequest?.createdAt).toBe(at);
-  });
-
-  it("drops a subagent record with an unknown field value instead of failing the thread", () => {
-    const decodeSubagents = Schema.decodeUnknownSync(
-      OrchestrationV2ThreadProjectionJson.fields.subagents,
-    );
-    const decoded = decodeSubagents([
-      subagent("node-good", "always"),
-      subagent("node-future", "sometimes"),
-      subagent("node-also-good", "never"),
-    ]);
-    expect(decoded.map((record) => record.id)).toEqual(["node-good", "node-also-good"]);
-  });
-});
-
 describe("withMessageSenderNote", () => {
   const thread = {
     createdBy: "agent",
@@ -753,15 +620,9 @@ describe("withMessageSenderNote", () => {
     senderThreadId: ThreadId.make("t"),
   } as const;
   it.each([
-    [thread, "Hi", '[Tess: the agent in Tess thread "t" sent this message, not the user.]\n\nHi'],
-    [thread, "", '[Tess: the agent in Tess thread "t" sent this message, not the user.]'],
+    [thread, "Hi", '[T3 Code: the agent in T3 thread "t" sent this message, not the user.]\n\nHi'],
     [thread, " /git/review staged", " /git/review staged"],
     [thread, "$deploy ship it", "$deploy ship it"],
-    [
-      thread,
-      "$25 left",
-      '[Tess: the agent in Tess thread "t" sent this message, not the user.]\n\n$25 left',
-    ],
     [
       {
         createdBy: "agent",
@@ -773,55 +634,21 @@ describe("withMessageSenderNote", () => {
         },
       },
       "Hi",
-      '[Tess: the agent in Tess thread "r" on linked environment "e" sent this message, not the user.]\n\nHi',
+      '[T3 Code: the agent in T3 thread "r" on linked environment "e" sent this message, not the user.]\n\nHi',
     ],
     [
       { createdBy: "user", creationSource: "web", scheduledTaskId: ScheduledTaskId.make("s") },
       "Hi",
-      '[Tess: scheduled task "s" sent this prompt, not the user typing in this chat.]\n\nHi',
+      '[T3 Code: scheduled task "s" sent this prompt, not the user typing in this chat.]\n\nHi',
     ],
     [
       { createdBy: "agent", creationSource: "mcp" },
       "Hi",
-      "[Tess: this message came through Tess's tools, not from the user typing in this chat.]\n\nHi",
+      "[T3 Code: this message came through T3 Code's tools, not from the user typing in this chat.]\n\nHi",
     ],
     [{ createdBy: "user", creationSource: "web" }, "Hi", "Hi"],
   ] as const)("labels %j's message %j for the provider", (message, text, expected) => {
     expect(withMessageSenderNote(message, text)).toBe(expected);
-  });
-});
-
-describe("messageIsAgentWork", () => {
-  it("counts a user's line in an agent's thread as the user's work", () => {
-    expect(messageIsAgentWork({ createdBy: "user", creationSource: "web" })).toBe(false);
-  });
-
-  it("counts an agent line in the user's own thread as agent work", () => {
-    expect(messageIsAgentWork({ createdBy: "agent", creationSource: "web" })).toBe(true);
-  });
-
-  it.each([
-    [{ createdBy: "user", creationSource: "web", senderThreadId: ThreadId.make("t") }],
-    [
-      {
-        createdBy: "user",
-        creationSource: "web",
-        linkedSender: {
-          threadId: ThreadId.make("t"),
-          environmentId: EnvironmentId.make("e"),
-          title: "Researcher",
-        },
-      },
-    ],
-    [
-      {
-        createdBy: "user",
-        creationSource: "web",
-        scheduledTaskId: ScheduledTaskId.make("task"),
-      },
-    ],
-  ] as const)("counts %j as agent work whatever it claims", (message) => {
-    expect(messageIsAgentWork(message)).toBe(true);
   });
 });
 
@@ -881,5 +708,37 @@ describe("thread stream text-delta contract", () => {
       threadId: ThreadId.make("thread-1"),
       acceptTextDeltas: true,
     });
+  });
+});
+
+describe("checkpoint scope and turn diff repository paths", () => {
+  const decodeScopeJson = Schema.decodeUnknownSync(OrchestrationV2CheckpointScopeJson);
+  const decodeRepoDiff = Schema.decodeUnknownSync(ThreadTurnRepositoryDiff);
+  const scope = {
+    id: "scope-1",
+    threadId: "thread-1",
+    runId: "run-1",
+    nodeId: "node-1",
+    parentScopeId: null,
+    providerThreadId: null,
+    kind: "manual",
+    ordinalWithinParent: 1,
+    advancesAppRunCount: false,
+    createdAt: DateTime.formatIso(now),
+  };
+  const repoDiff = { name: "repo", relativePath: "repo ", diff: "" };
+
+  it("keeps edge whitespace in paths", () => {
+    const paths = { cwd: " /tmp/repo ", repositoryPath: " /tmp/repo " };
+    expect(decodeScopeJson({ ...scope, ...paths })).toMatchObject(paths);
+    expect(decodeRepoDiff({ ...repoDiff, repositoryPath: "/tmp/repo " }).repositoryPath).toBe(
+      "/tmp/repo ",
+    );
+  });
+
+  it("rejects blank paths", () => {
+    expect(() => decodeScopeJson({ ...scope, cwd: " ", repositoryPath: "/tmp/repo" })).toThrow();
+    expect(() => decodeScopeJson({ ...scope, cwd: "/tmp/repo", repositoryPath: "\t" })).toThrow();
+    expect(() => decodeRepoDiff({ ...repoDiff, repositoryPath: " " })).toThrow();
   });
 });

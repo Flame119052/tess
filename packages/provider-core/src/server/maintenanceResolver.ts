@@ -3,13 +3,10 @@ import * as NodeCrypto from "node:crypto";
 export type {
   ProviderMaintenanceCapabilities,
   ProviderMaintenanceCommandAction,
-  ProviderSelfUpdateAction,
-  ProviderSelfUpdateOutcome,
 } from "@t3tools/provider-core/server/maintenance";
 import type {
   ProviderMaintenanceCapabilities,
   ProviderMaintenanceCommandAction,
-  ProviderSelfUpdateAction,
 } from "@t3tools/provider-core/server/maintenance";
 import {
   ProviderDriverKind,
@@ -128,7 +125,7 @@ function quoteShellWord(word: string, platform: NodeJS.Platform): string {
   const safeWord = platform === "win32" ? /^[\w./:\\@=-]+$/ : /^[\w./:@=-]+$/;
   if (safeWord.test(word)) return word;
   return platform === "win32"
-    ? `'${word.replace(/['\u2018\u2019]/g, "$&$&")}'`
+    ? `'${word.replace(/['\u2018-\u201b]/g, "$&$&")}'`
     : `'${word.replaceAll("'", "'\\''")}'`;
 }
 
@@ -240,30 +237,6 @@ export function makeManualOnlyProviderMaintenanceCapabilities(input: {
   };
 }
 
-/** T3 Code owns this install, so it replaces it instead of running the provider's own updater. */
-export function makeSelfUpdateProviderMaintenanceCapabilities(input: {
-  readonly provider: ProviderDriverKind;
-  readonly packageName: string | null;
-  readonly selfUpdate: ProviderSelfUpdateAction;
-  readonly lookupLatestVersion?: Effect.Effect<string | null>;
-  readonly latestVersion?: string | null;
-}): ProviderMaintenanceCapabilities {
-  return {
-    ...makeProviderMaintenanceCapabilities({
-      provider: input.provider,
-      packageName: input.packageName,
-      updateExecutable: null,
-      updateArgs: [],
-      updateLockKey: null,
-      ...(input.lookupLatestVersion
-        ? { latestVersion: null, lookupLatestVersion: input.lookupLatestVersion }
-        : {}),
-      ...("latestVersion" in input ? { latestVersion: input.latestVersion } : {}),
-    }),
-    selfUpdate: input.selfUpdate,
-  };
-}
-
 export function normalizeCommandPath(commandPath: string): string {
   return commandPath.replaceAll("\\", "/").toLowerCase();
 }
@@ -279,24 +252,8 @@ function isVitePlusGlobalCommandPath(commandPath: string): boolean {
   );
 }
 
-/** The bun install root (`$BUN_INSTALL`, normally ~/.bun) owning a global package launcher. */
-function bunInstallRootForCommandPath(commandPath: string, env: NodeJS.ProcessEnv): string | null {
-  const slashPath = commandPath.replaceAll("\\", "/");
-  const normalizedPath = normalizeCommandPath(commandPath);
-  const configuredRoot = env.BUN_INSTALL?.trim().replace(/[\\/]+$/, "");
-  if (configuredRoot) {
-    const normalizedRoot = normalizeCommandPath(configuredRoot);
-    if (
-      normalizedPath.startsWith(`${normalizedRoot}/bin/`) ||
-      normalizedPath.startsWith(`${normalizedRoot}/install/global/node_modules/`)
-    ) {
-      return configuredRoot;
-    }
-  }
-  // A package can be reached through a symlink in another bin folder; realpath then lands in
-  // bun's global install tree instead of `.bun/bin`.
-  const match = /^(.*)\/\.bun\/(?:bin\/[^/]+|install\/global\/node_modules\/.+)$/i.exec(slashPath);
-  return match?.[1] ? `${match[1]}/.bun` : null;
+function isBunGlobalCommandPath(commandPath: string): boolean {
+  return /\/\.bun\/bin\/[^/]+$/.test(normalizeCommandPath(commandPath));
 }
 
 function isYarnGlobalCommandPath(commandPath: string): boolean {
@@ -461,7 +418,7 @@ export function parseHomebrewLatestVersion(
   return version === "latest" ? null : version;
 }
 
-const runProbe = Effect.fn("runProviderMaintenanceProbe")(function* (
+const runProbe = Effect.fn("runProbe")(function* (
   command: string,
   args: ReadonlyArray<string>,
   env: NodeJS.ProcessEnv,
@@ -880,6 +837,8 @@ export const resolveMiseProviderMaintenance = Effect.fn("resolveMiseProviderMain
       latestVersionCacheKey: ["mise", misePath, miseTool, environmentCacheKey(context.env)].join(
         "\0",
       ),
+      // The tool a shim runs, named as a launcher of its `latest` link names it.
+      commandPath: maskVersionFolders(binary),
     };
   },
 );
@@ -920,11 +879,8 @@ const followVitePlusSystemFirstShim = Effect.fn("followVitePlusSystemFirstShim")
 const followOmarchyAccountDispatcher = Effect.fn("followOmarchyAccountDispatcher")(function* (
   context: ProviderMaintenanceResolutionContext,
 ) {
-  if (
-    !normalizeCommandPath(context.resolvedCommandPath).includes(
-      "/.local/share/omarchy/agent-accounts/bin/",
-    )
-  ) {
+  // Omarchy 4.6.1 moved the dispatchers from ~/.local/share to ~/.local/state; its own scripts match this segment.
+  if (!normalizeCommandPath(context.resolvedCommandPath).includes("/omarchy/agent-accounts/bin/")) {
     return context;
   }
   return yield* resolveNextOnPath(context);
@@ -960,137 +916,6 @@ const resolveNextOnPath = Effect.fn("resolveNextOnPath")(function* (
   return { ...context, resolvedCommandPath, realCommandPath };
 });
 
-export const CONFIGURED_PROVIDER_UPDATE_COMMAND_ENV = "TESS_PROVIDER_UPDATE_COMMAND";
-const LEGACY_CONFIGURED_PROVIDER_UPDATE_COMMAND_ENV = "T3CODE_PROVIDER_UPDATE_COMMAND";
-const CONFIGURED_COMMAND_SHELL_SYNTAX = /[|&;<>()`$]/;
-const CONFIGURED_COMMAND_EXAMPLE = "my-updater --flag";
-
-export type ConfiguredProviderUpdateCommand =
-  | {
-      readonly ok: true;
-      readonly command: string;
-      readonly executable: string;
-      readonly args: ReadonlyArray<string>;
-    }
-  | { readonly ok: false; readonly reason: string };
-
-/**
- * Parses an owner-configured provider updater without invoking a shell. Quotes group an argument
- * with spaces; shell operators and expansions are refused everywhere so the command cannot rely
- * on shell behavior that the runner does not provide, including Windows `.cmd` dispatch.
- */
-export function parseConfiguredProviderUpdateCommand(
-  input: string,
-): ConfiguredProviderUpdateCommand {
-  const trimmed = input.trim();
-  if (!trimmed) {
-    return {
-      ok: false,
-      reason: `${CONFIGURED_PROVIDER_UPDATE_COMMAND_ENV} is empty. Set the updater executable and arguments, for example: ${CONFIGURED_COMMAND_EXAMPLE}.`,
-    };
-  }
-  if (/[\x00-\x1f\x7f]/.test(trimmed)) {
-    return {
-      ok: false,
-      reason: `${CONFIGURED_PROVIDER_UPDATE_COMMAND_ENV} must be a single line without control characters.`,
-    };
-  }
-  if (CONFIGURED_COMMAND_SHELL_SYNTAX.test(trimmed)) {
-    return {
-      ok: false,
-      reason: `${CONFIGURED_PROVIDER_UPDATE_COMMAND_ENV} cannot use shell syntax; give the executable and arguments directly (for example: ${CONFIGURED_COMMAND_EXAMPLE}).`,
-    };
-  }
-  const tokens: string[] = [];
-  let current = "";
-  let tokenStarted = false;
-  let quote: "'" | '"' | null = null;
-  for (const character of trimmed) {
-    if (quote !== null) {
-      if (character === quote) {
-        quote = null;
-      } else {
-        current += character;
-      }
-      continue;
-    }
-    if (character === "'" || character === '"') {
-      quote = character;
-      tokenStarted = true;
-      continue;
-    }
-    if (/\s/.test(character)) {
-      if (tokenStarted) {
-        tokens.push(current);
-        current = "";
-        tokenStarted = false;
-      }
-      continue;
-    }
-    current += character;
-    tokenStarted = true;
-  }
-  if (quote !== null) {
-    return {
-      ok: false,
-      reason: `${CONFIGURED_PROVIDER_UPDATE_COMMAND_ENV} has an unclosed quote.`,
-    };
-  }
-  if (tokenStarted) tokens.push(current);
-  const [executable, ...args] = tokens;
-  if (!executable) {
-    return {
-      ok: false,
-      reason: `${CONFIGURED_PROVIDER_UPDATE_COMMAND_ENV} needs an updater executable.`,
-    };
-  }
-  if (executable.startsWith("~")) {
-    return {
-      ok: false,
-      reason: `${CONFIGURED_PROVIDER_UPDATE_COMMAND_ENV} does not expand ~; use an absolute path or a command on PATH.`,
-    };
-  }
-  return { ok: true, command: trimmed, executable, args };
-}
-
-function configuredProviderUpdateCommand(env: NodeJS.ProcessEnv): string | undefined {
-  // A blank TESS_PROVIDER_UPDATE_COMMAND turns the override off, including for the legacy name.
-  const value =
-    env[CONFIGURED_PROVIDER_UPDATE_COMMAND_ENV] !== undefined
-      ? env[CONFIGURED_PROVIDER_UPDATE_COMMAND_ENV]
-      : env[LEGACY_CONFIGURED_PROVIDER_UPDATE_COMMAND_ENV];
-  return value !== undefined && value.trim().length > 0 ? value : undefined;
-}
-
-function resolveConfiguredProviderUpdateCapabilities(
-  definition: PackageManagedProviderMaintenanceDefinition,
-  context: ProviderMaintenanceResolutionContext,
-): ProviderMaintenanceCapabilities | null {
-  const configured = configuredProviderUpdateCommand(context.env);
-  if (configured === undefined) return null;
-  const parsed = parseConfiguredProviderUpdateCommand(configured);
-  if (!parsed.ok) {
-    return {
-      ...makeManualOnlyProviderMaintenanceCapabilities({
-        provider: definition.provider,
-        packageName: definition.npmPackageName,
-        installPath: context.realCommandPath,
-      }),
-      configuredUpdateError: parsed.reason,
-    };
-  }
-  return makeProviderMaintenanceCapabilities({
-    provider: definition.provider,
-    packageName: definition.npmPackageName,
-    updateExecutable: parsed.executable,
-    updateArgs: parsed.args,
-    updateLockKey: `configured:${definition.provider}`,
-    updateCommand: parsed.command,
-    platform: context.platform,
-    env: context.env,
-  });
-}
-
 export const resolvePackageManagedProviderMaintenance = Effect.fn(
   "resolvePackageManagedProviderMaintenance",
 )(function* (
@@ -1106,8 +931,6 @@ export const resolvePackageManagedProviderMaintenance = Effect.fn(
   const context = yield* followVitePlusSystemFirstShim(
     yield* followOmarchyAccountDispatcher(configuredContext),
   );
-  const configured = resolveConfiguredProviderUpdateCapabilities(definition, context);
-  if (configured) return configured;
   const manual = makeManualOnlyProviderMaintenanceCapabilities({
     provider: definition.provider,
     packageName: definition.npmPackageName,
@@ -1224,12 +1047,11 @@ export const resolvePackageManagedProviderMaintenance = Effect.fn(
       ].join("\0"),
     };
   }
-  const bunInstallRoot = commandPaths
-    .map((commandPath) => bunInstallRootForCommandPath(commandPath, context.env))
-    .find((root): root is string => root !== null);
-  if (bunInstallRoot) {
+  const bunCommand = commandPaths.find(isBunGlobalCommandPath);
+  if (bunCommand) {
+    const path = yield* Path.Path;
     // Without BUN_INSTALL, a service with XDG_CACHE_HOME can update a different global install.
-    const env = { ...context.env, BUN_INSTALL: bunInstallRoot };
+    const env = { ...context.env, BUN_INSTALL: path.dirname(path.dirname(bunCommand)) };
     const services = yield* Effect.context<ProviderMaintenanceResolverServices>();
     return makeProviderMaintenanceCapabilities({
       provider: definition.provider,
@@ -1428,32 +1250,6 @@ export const readWrapperScript = Effect.fn("readWrapperScript")(function* (comma
   if (size > WRAPPER_SCRIPT_MAX_BYTES) return "";
   return yield* fileSystem.readFileString(commandPath).pipe(Effect.orElseSucceed(() => ""));
 });
-
-/**
- * The absolute target of a wrapper whose only behavior at its end is `exec <target> "$@"`.
- * Environment setup above that line does not change which install owns the target, while extra
- * commands after it, variable targets, and multiple execs make the wrapper too ambiguous to follow.
- */
-function posixExecWrapperTarget(script: string): string | null {
-  if (!script.startsWith("#!")) return null;
-  const lines = script.replace(/\r\n/g, "\n").split("\n");
-  let lastMeaningful = -1;
-  for (let index = lines.length - 1; index >= 0; index -= 1) {
-    const line = lines[index]?.trim() ?? "";
-    if (line.length === 0 || line.startsWith("#")) continue;
-    lastMeaningful = index;
-    break;
-  }
-  if (lastMeaningful < 0) return null;
-  const execLines = lines.filter((line) => /^\s*exec\s/.test(line));
-  if (execLines.length !== 1 || lines[lastMeaningful] !== execLines[0]) return null;
-  const match =
-    /^\s*exec\s+(?:"([^"\n]+)"|'([^'\n]+)'|(\/[^\s;&|<>()$`]+))\s+(?:"\$@"|"\$\{@\}")\s*$/.exec(
-      execLines[0] ?? "",
-    );
-  const target = match?.[1] ?? match?.[2] ?? match?.[3];
-  return target?.startsWith("/") ? target : null;
-}
 
 const isMiseWrapperScript = Effect.fn("isMiseWrapperScript")(function* (
   context: ProviderMaintenanceResolutionContext,
@@ -1664,6 +1460,31 @@ const withConfiguredNpmVersionLookup = Effect.fn("withConfiguredNpmVersionLookup
   };
 });
 
+const maskVersionFolders = (commandPath: string) =>
+  commandPath
+    .split("/")
+    .map((segment) => (/\d+\.\d+/.test(segment) ? "*" : segment))
+    .join("/");
+
+/**
+ * Names an installation alike across T3 servers and the versions it updates through: the real
+ * file past links and PATH wrappers, with version folders masked, since an update re-points a
+ * link to a new one (`claude/versions/X`, Homebrew's `Cellar/<formula>/X`, Codex `releases/X`).
+ * An npm global updates in place, and its prefix can sit in a Node version's folder.
+ */
+const installationName = Effect.fn("installationName")(function* (
+  packageName: string | null,
+  configuredContext: ProviderMaintenanceResolutionContext,
+) {
+  const context = yield* followVitePlusSystemFirstShim(
+    yield* followOmarchyAccountDispatcher(configuredContext),
+  );
+  const commandPath = normalizeCommandPath(context.realCommandPath);
+  return packageName && npmGlobalPrefixFromCommandPath(context.realCommandPath, packageName)
+    ? commandPath
+    : maskVersionFolders(commandPath);
+});
+
 export const resolveProviderMaintenanceCapabilitiesEffect = Effect.fn(
   "resolveProviderMaintenanceCapabilitiesEffect",
 )(
@@ -1688,42 +1509,25 @@ export const resolveProviderMaintenanceCapabilitiesEffect = Effect.fn(
     }
 
     const fileSystem = yield* FileSystem.FileSystem;
-    const platform = yield* HostProcess.Platform;
-    const firstRealCommandPath = yield* fileSystem
+    const realCommandPath = yield* fileSystem
       .realPath(resolvedCommandPath)
       .pipe(Effect.orElseSucceed(() => null));
-    if (!firstRealCommandPath) {
+    if (!realCommandPath) {
       return yield* resolver.resolve(null);
     }
-    let effectiveResolvedCommandPath = resolvedCommandPath;
-    let realCommandPath = firstRealCommandPath;
-    // Package-manager shims are often plain scripts rather than symlinks. Follow only a
-    // deterministic final `exec`, never arbitrary shell logic, so ownership proof still names the
-    // binary that the wrapper actually runs.
-    for (let depth = 0; depth < (platform === "win32" ? 0 : 4); depth += 1) {
-      const script = yield* readWrapperScript(realCommandPath);
-      const target = posixExecWrapperTarget(script);
-      if (
-        target === null ||
-        target === effectiveResolvedCommandPath ||
-        target === realCommandPath
-      ) {
-        break;
-      }
-      const targetRealPath = yield* fileSystem
-        .realPath(target)
-        .pipe(Effect.orElseSucceed(() => null));
-      if (targetRealPath === null) break;
-      effectiveResolvedCommandPath = target;
-      realCommandPath = targetRealPath;
-    }
-    return yield* resolver.resolve({
+    const context = {
       binaryPath,
-      resolvedCommandPath: effectiveResolvedCommandPath,
+      resolvedCommandPath,
       realCommandPath,
       env,
-      platform,
-    });
+      platform: yield* HostProcess.Platform,
+    };
+    const capabilities = yield* resolver.resolve(context);
+    return {
+      ...capabilities,
+      commandPath:
+        capabilities.commandPath ?? (yield* installationName(capabilities.packageName, context)),
+    };
   },
   (effect, _resolver, options) =>
     Effect.flatMap(effect, (capabilities) =>
@@ -1746,29 +1550,8 @@ export const makeCachedProviderMaintenanceResolution = Effect.fn(
 
 function manualUpdateMessage(latestVersion: string, installPath: string | undefined): string {
   return installPath
-    ? `Version ${latestVersion} is out. Tess runs ${installPath}; update it with the app or tool that installed it.`
+    ? `Version ${latestVersion} is out. T3 Code runs ${installPath}; update it with the app or tool that installed it.`
     : `Version ${latestVersion} is out. Update it with the app or tool that installed it.`;
-}
-
-/** T3 Code can replace this install itself, either through an installer command or its own. */
-function canUpdateProviderInstall(capabilities: ProviderMaintenanceCapabilities): boolean {
-  return (
-    capabilities.update !== null ||
-    capabilities.selfUpdate !== undefined ||
-    capabilities.managedUpdate !== undefined
-  );
-}
-
-/** Names the install an update replaces, so two instances of it never update at once. */
-export function providerUpdateLockKey(
-  capabilities: ProviderMaintenanceCapabilities,
-): string | null {
-  return (
-    capabilities.update?.lockKey ??
-    capabilities.selfUpdate?.lockKey ??
-    capabilities.managedUpdate?.lockKey ??
-    null
-  );
 }
 
 function deriveVersionAdvisory(input: {
@@ -1776,11 +1559,11 @@ function deriveVersionAdvisory(input: {
   readonly latestVersion: string | null;
   readonly capabilities: ProviderMaintenanceCapabilities;
 }): Pick<ServerProviderVersionAdvisory, "status" | "message"> {
-  if (!input.currentVersion || !input.latestVersion) {
-    return {
-      status: "unknown",
-      message: input.capabilities.configuredUpdateError ?? null,
-    };
+  if (!input.currentVersion) {
+    return { status: "unknown", message: null };
+  }
+  if (!input.latestVersion) {
+    return { status: "unknown", message: null };
   }
   if (
     (input.capabilities.compareVersions ?? compareSemverVersions)(
@@ -1791,16 +1574,12 @@ function deriveVersionAdvisory(input: {
     return {
       status: "behind_latest",
       message:
-        input.capabilities.configuredUpdateError ??
-        (canUpdateProviderInstall(input.capabilities)
-          ? PROVIDER_UPDATE_ACTION_TOAST_MESSAGE
-          : manualUpdateMessage(input.latestVersion, input.capabilities.installPath)),
+        input.capabilities.update === null && !input.capabilities.managedUpdate
+          ? manualUpdateMessage(input.latestVersion, input.capabilities.installPath)
+          : PROVIDER_UPDATE_ACTION_TOAST_MESSAGE,
     };
   }
-  return {
-    status: "current",
-    message: input.capabilities.configuredUpdateError ?? null,
-  };
+  return { status: "current", message: null };
 }
 
 export function createProviderVersionAdvisory(input: {
@@ -1827,7 +1606,7 @@ export function createProviderVersionAdvisory(input: {
       resolveLatestProviderUpdateAction(capabilities, latestVersion)?.command ??
       capabilities.manualCommand ??
       null,
-    canUpdate: canUpdateProviderInstall(capabilities),
+    canUpdate: capabilities.update !== null || capabilities.managedUpdate !== undefined,
     canInstallVersion: makeTargetedProviderUpdateAction(capabilities, "0.0.0") !== null,
     checkedAt: input.checkedAt ?? null,
     message: advisory.message,
@@ -1858,7 +1637,6 @@ function installerLatestVersionKey(capabilities: ProviderMaintenanceCapabilities
   if (capabilities.latestVersionCacheKey) return capabilities.latestVersionCacheKey;
   const update = capabilities.update;
   if (update) return [update.lockKey, update.executable, ...update.args].join("\0");
-  if (capabilities.selfUpdate) return ["self", capabilities.selfUpdate.lockKey].join("\0");
   return capabilities.installPath
     ? ["manual", capabilities.installPath].join("\0")
     : capabilities.packageName && `npm-registry\0${capabilities.packageName}`;

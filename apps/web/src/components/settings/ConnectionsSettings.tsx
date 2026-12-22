@@ -1,25 +1,18 @@
 import { errorDisplayMessage, thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import { m as resolveMessage } from "~/i18n/messages";
+
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
 import { SessionPermissions } from "./SessionPermissions";
-import { useLocation, useNavigate, useSearch } from "@tanstack/react-router";
-import {
-  ChevronRightIcon,
-  EllipsisIcon,
-  HouseIcon,
-  KeyRoundIcon,
-  PencilIcon,
-  PinIcon,
-  PinOffIcon,
-} from "lucide-react";
+import { useSearch } from "@tanstack/react-router";
+import { ChevronRightIcon, EllipsisIcon, PencilIcon, PinIcon, PinOffIcon } from "lucide-react";
 import { useAtom, useAtomValue } from "@effect/atom-react";
 import { Fragment, type ReactNode, useState } from "react";
 import { T, useGT, useMessages, Var, plural, part } from "gt-react";
 import {
   AuthAccessReadScope,
   AuthAccessWriteScope,
-  AuthOrchestrationOperateScope,
   AuthEnvironmentMaintainScope,
+  AuthRelayReadScope,
+  AuthRelayWriteScope,
   allowsPreviewTunnel,
   isManagedSettingPath,
   type AuthClientSession,
@@ -43,6 +36,7 @@ import { isPinnedSectionBoundary } from "../../hooks/useEnvironmentPin";
 import { isLocalEnvironmentDisabled } from "../../localEnvironment";
 import {
   applyWslEnableSelection,
+  connectDeviceName,
   isWslSettingsRowVisible,
   missingTailscaleEndpointDescription,
   resolveLocalVersionStatusLabel,
@@ -54,29 +48,16 @@ import { SettingsPageContainer, SettingsRow, SettingsSection } from "./settingsL
 import { ManagedByOrganization } from "../ManagedPolicy";
 import { LocalEnvironmentSetting } from "./LocalEnvironmentSetting";
 import { useSearchableSetting } from "./settingsSearch";
-import { IdentityVerificationSettings } from "./IdentityVerificationSettings";
+import { ConnectDeviceApprovalSettings } from "./ConnectDeviceApprovalSettings";
 import { EnvironmentIconMenu } from "./EnvironmentIconPicker";
 import { RenameEnvironmentDialog } from "./RenameEnvironmentDialog";
 import { FoldedSettingsSection } from "./FoldedSettingsSection";
 import { EnvironmentsMap } from "./EnvironmentsMap";
-import { ConnectLinkedMachineAction, EnvironmentsHomeMap } from "./EnvironmentsHomeMap";
-import {
-  type HomeEditor,
-  HomeEnvironmentsDialog,
-  useHomeEnvironmentSetting,
-} from "./EnvironmentsHomeMapSettings";
-import { toggleHomeEnvironment } from "./environmentsHomeMap.logic";
-import {
-  LinkedEnvironmentsSettings,
-  LinkEnvironmentAction,
-  ReconnectEnvironmentAction,
-} from "./LinkedEnvironmentsSettings";
-import { SandboxesSettings } from "./SandboxesSettings";
+import { LinkedEnvironmentsSettings } from "./LinkedEnvironmentsSettings";
+import { textDirection } from "~/textDirection";
 import { type AddEnvironmentPrefill, addEnvironmentPrefillAtom } from "~/state/linkedThreadView";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import { useMediaQuery } from "~/hooks/useMediaQuery";
-import { SignInSourceSettings } from "./SignInSourceSettings";
-import { NexusMachineSettings } from "./NexusMachineSettings";
 import { usePeerLinkHosts } from "~/state/peerLinks";
 import { LoadBalancingSettings } from "./LoadBalancingSettings";
 import { PullRequestRoutingSettings } from "./PullRequestRoutingSettings";
@@ -118,6 +99,8 @@ import {
   resolveServerSelfUpdateCapability,
   supportsDesktopAppUpdate,
 } from "~/versionSkew";
+import { hasCloudPublicConfig } from "~/cloud/publicConfig";
+import { RemoveT3ConnectEnvironmentDialog } from "../clerk/RemoveT3ConnectEnvironmentDialog";
 import { authEnvironment } from "~/state/auth";
 import { environmentCatalog } from "~/connection/catalog";
 import {
@@ -168,10 +151,20 @@ import {
   PairingClientsList,
 } from "./AuthorizedClientsSettings";
 import { ITEM_ROW_CLASSNAME } from "./itemRows";
-import { LocalEnvironmentMcpUrlRow, SavedBackendListRow } from "./SavedEnvironmentRows";
-import { RepairConnectionButton } from "./ConnectionDiagnosisDetails";
+import {
+  CloudLinkRow,
+  CloudRemoteEnvironmentRows,
+  LocalEnvironmentMcpUrlRow,
+  SavedBackendListRow,
+} from "./SavedEnvironmentRows";
 import { AddEnvironmentDialog } from "./AddEnvironmentDialog";
+import {
+  type ConnectDeviceRevokeRequest,
+  RevokeConnectDeviceDialog,
+} from "./RevokeConnectDeviceDialog";
 
+// Sessions T3 Connect minted for a device signed in to the linked account.
+const CLOUD_CONNECT_SESSION_SUBJECT = "cloud-connect";
 const DEFAULT_TAILSCALE_SERVE_PORT = 443;
 const EMPTY_ADVERTISED_ENDPOINTS: ReadonlyArray<AdvertisedEndpoint> = [];
 
@@ -230,34 +223,39 @@ function AccessSettings() {
                 const environment = candidates.find(
                   (candidate) => candidate.environmentId === value,
                 );
-                return environment ? settingsScopeEnvironmentLabel(environment, candidates) : null;
+                if (!environment) return null;
+                const label = settingsScopeEnvironmentLabel(environment, candidates);
+                return <span dir={textDirection(label)}>{label}</span>;
               }}
             </SelectValue>
           </SelectTrigger>
           <SelectPopup alignItemWithTrigger={false}>
-            {candidates.map((environment) => (
-              <SelectItem
-                hideIndicator
-                key={environment.environmentId}
-                value={environment.environmentId}
-              >
-                <span className="flex min-w-0 items-center gap-2">
-                  <EnvironmentMachineIcon
-                    aria-hidden
-                    kind={resolveEnvironmentMachineKind(environment.serverConfig)}
-                    className="size-3.5 shrink-0"
-                  />
-                  <span className="min-w-0 truncate">
-                    {settingsScopeEnvironmentLabel(environment, candidates)}
-                  </span>
-                  {environment.connection.phase !== "connected" ? (
-                    <span className="shrink-0 text-xs text-muted-foreground">
-                      <T>Offline</T>
+            {candidates.map((environment) => {
+              const label = settingsScopeEnvironmentLabel(environment, candidates);
+              return (
+                <SelectItem
+                  hideIndicator
+                  key={environment.environmentId}
+                  value={environment.environmentId}
+                >
+                  <span className="flex min-w-0 items-center gap-2">
+                    <EnvironmentMachineIcon
+                      aria-hidden
+                      kind={resolveEnvironmentMachineKind(environment.serverConfig)}
+                      className="size-3.5 shrink-0"
+                    />
+                    <span className="min-w-0 truncate" dir={textDirection(label)}>
+                      {label}
                     </span>
-                  ) : null}
-                </span>
-              </SelectItem>
-            ))}
+                    {environment.connection.phase !== "connected" ? (
+                      <span className="shrink-0 text-xs text-muted-foreground">
+                        <T>Offline</T>
+                      </span>
+                    ) : null}
+                  </span>
+                </SelectItem>
+              );
+            })}
           </SelectPopup>
         </Select>
       </div>
@@ -406,54 +404,8 @@ function ConnectionsSettingsContent({
   };
   // The map is the page's main view where there is room; the list is its equivalent everywhere.
   const roomForMap = useMediaQuery("md");
-  const locationHash = useLocation({ select: (location) => location.hash.replace(/^#/, "") });
-  const linkedEnvironmentsSearch = searchableSetting("linked-environments");
-  const linkedEnvironmentsTargeted = locationHash === linkedEnvironmentsSearch.id;
-  const [linkedEnvironmentsOpened, setLinkedEnvironmentsOpened] = useState(
-    linkedEnvironmentsTargeted,
-  );
-  const [seenLinkedEnvironmentsTargeted, setSeenLinkedEnvironmentsTargeted] = useState(
-    linkedEnvironmentsTargeted,
-  );
-  if (seenLinkedEnvironmentsTargeted !== linkedEnvironmentsTargeted) {
-    setSeenLinkedEnvironmentsTargeted(linkedEnvironmentsTargeted);
-    if (linkedEnvironmentsTargeted) setLinkedEnvironmentsOpened(true);
-  }
-  // Home machines, once chosen, make the home map the page's main view at any width; with none
-  // chosen the page is as it was, and the full map keeps every route and diagnostic.
-  const homeSetting = useHomeEnvironmentSetting();
-  const navigate = useNavigate();
-  const [homeEditor, setHomeEditor] = useState<HomeEditor | null>(null);
-  const showSharing = locationHash === "provider-sign-ins";
-  const readingHomes = homeSetting.available && primaryEnvironment?.serverConfig == null;
-  const activeEditor = homeEditor;
-  const closeEditor = () => setHomeEditor(null);
-  const closeSharing = () =>
-    void navigate({ to: "/settings/connections", hash: "", search: true, replace: true });
-  const hasHomes = homeSetting.ids.length > 0;
-  const homeLinkSources = hasHomes ? new Set(homeSetting.ids) : null;
-  const environmentsViews = [
-    ...(hasHomes ? (["home"] as const) : []),
-    ...(roomForMap ? (["map"] as const) : []),
-    "list" as const,
-  ];
-  const [pickedEnvironmentsView, setPickedEnvironmentsView] = useState<
-    "home" | "map" | "list" | null
-  >(null);
-  const singleServer =
-    !hasHomes &&
-    listedEnvironments.length === 0 &&
-    peerLinkHosts.length === 0 &&
-    primaryEnvironment?.connection.phase === "connected";
-  const environmentsView =
-    pickedEnvironmentsView !== null && environmentsViews.includes(pickedEnvironmentsView)
-      ? pickedEnvironmentsView
-      : singleServer
-        ? "list"
-        : (environmentsViews[0] ?? "list");
-  const showLinkedEnvironmentsSettings =
-    environmentsView === "list" ||
-    ((linkedEnvironmentsTargeted || linkedEnvironmentsOpened) && peerLinkHosts.length > 0);
+  const [pickedEnvironmentsView, setPickedEnvironmentsView] = useState<"map" | "list" | null>(null);
+  const environmentsView = roomForMap ? (pickedEnvironmentsView ?? "map") : "list";
   const [removingSavedEnvironmentId, setRemovingSavedEnvironmentId] =
     useState<EnvironmentId | null>(null);
   const [isUpdatingDesktopServerExposure, setIsUpdatingDesktopServerExposure] = useState(false);
@@ -496,11 +448,9 @@ function ConnectionsSettingsContent({
   );
   const canReadAccess = useEnvironmentScope(accessEnvironmentId, AuthAccessReadScope);
   const canWriteAccess = useEnvironmentScope(accessEnvironmentId, AuthAccessWriteScope);
-  const canOperateIdentity = useEnvironmentScope(
-    accessEnvironmentId,
-    AuthOrchestrationOperateScope,
-  );
+  const canReadRelay = useEnvironmentScope(accessEnvironmentId, AuthRelayReadScope);
   const canMaintain = useEnvironmentScope(accessEnvironmentId, AuthEnvironmentMaintainScope);
+  const canManageRelay = useEnvironmentScope(accessEnvironmentId, AuthRelayWriteScope);
   const canManageLocalBackend = isPrimaryAccess && !isLocalEnvironmentDisabled() && canMaintain;
   const showsAccess = view === "access";
   const authAccessChanges = useEnvironmentQuery(
@@ -594,7 +544,7 @@ function ConnectionsSettingsContent({
     } catch (error) {
       const message =
         error instanceof Error
-          ? (thrownErrorMessage(error, resolveMessage) ?? error.message)
+          ? (thrownErrorMessage(error, m) ?? error.message)
           : gt`Failed to update network exposure.`;
       setPendingDesktopServerExposureMode(null);
       setDesktopServerExposureMutationError(message);
@@ -637,7 +587,7 @@ function ConnectionsSettingsContent({
       const error = Cause.squash(settled.cause);
       const message =
         error instanceof Error
-          ? (thrownErrorMessage(error, resolveMessage) ?? error.message)
+          ? (thrownErrorMessage(error, m) ?? error.message)
           : gt`Failed to configure Tailscale HTTPS.`;
       setDesktopServerExposureMutationError(message);
       toastManager.add(
@@ -679,7 +629,7 @@ function ConnectionsSettingsContent({
       const error = Cause.squash(settled.cause);
       const message =
         error instanceof Error
-          ? (thrownErrorMessage(error, resolveMessage) ?? error.message)
+          ? (thrownErrorMessage(error, m) ?? error.message)
           : gt`Failed to disable Tailscale HTTPS.`;
       setDesktopServerExposureMutationError(message);
       toastManager.add(
@@ -693,7 +643,7 @@ function ConnectionsSettingsContent({
     setIsUpdatingTailscaleServe(false);
   };
 
-  const handleStartTailscaleServeDisable = (_endpoint: AdvertisedEndpoint) => {
+  const handleStartTailscaleServeDisable = () => {
     setDisableTailscaleServeDialogOpen(true);
   };
 
@@ -710,7 +660,7 @@ function ConnectionsSettingsContent({
       const error = squashAtomCommandFailure(result);
       const message =
         error instanceof Error
-          ? (thrownErrorMessage(error, resolveMessage) ?? error.message)
+          ? (thrownErrorMessage(error, m) ?? error.message)
           : gt`Failed to revoke pairing link.`;
       setDesktopAccessManagementMutationError(message);
       toastManager.add(
@@ -739,7 +689,7 @@ function ConnectionsSettingsContent({
       const error = squashAtomCommandFailure(result);
       const message =
         error instanceof Error
-          ? (thrownErrorMessage(error, resolveMessage) ?? error.message)
+          ? (thrownErrorMessage(error, m) ?? error.message)
           : gt`Failed to revoke client access.`;
       setDesktopAccessManagementMutationError(message);
       toastManager.add(
@@ -780,7 +730,7 @@ function ConnectionsSettingsContent({
       const error = squashAtomCommandFailure(result);
       const message =
         error instanceof Error
-          ? (thrownErrorMessage(error, resolveMessage) ?? error.message)
+          ? (thrownErrorMessage(error, m) ?? error.message)
           : gt`Failed to revoke other clients.`;
       setDesktopAccessManagementMutationError(message);
       toastManager.add(
@@ -801,7 +751,7 @@ function ConnectionsSettingsContent({
       const error = squashAtomCommandFailure(result);
       const message =
         error instanceof Error
-          ? (errorDisplayMessage(error, resolveMessage) ?? error.message)
+          ? (errorDisplayMessage(error, m) ?? error.message)
           : enabled
             ? gt`Failed to switch the backend on.`
             : gt`Failed to switch the backend off.`;
@@ -826,7 +776,7 @@ function ConnectionsSettingsContent({
       const error = squashAtomCommandFailure(result);
       const message =
         error instanceof Error
-          ? (thrownErrorMessage(error, resolveMessage) ?? error.message)
+          ? (thrownErrorMessage(error, m) ?? error.message)
           : gt`Failed to remove backend.`;
       setSavedBackendError(message);
       toastManager.add(
@@ -839,7 +789,15 @@ function ConnectionsSettingsContent({
     }
   };
 
+  // Removing a T3 Connect route preserves account registration; use a separate dialog pointing to
+  // deregistration.
+  const [pendingT3ConnectRemoval, setPendingT3ConnectRemoval] =
+    useState<EnvironmentPresentation | null>(null);
   const handleRemoveSavedBackend = async (environment: EnvironmentPresentation) => {
+    if (environment.relayManaged && hasCloudPublicConfig()) {
+      setPendingT3ConnectRemoval(environment);
+      return;
+    }
     const confirmed = await requestConfirmDialog(
       gt`Remove ${{ environment: environment.label }} from this device?
 This forgets its pairing, credentials, and cached threads here. Switch it off instead to keep it saved.`,
@@ -848,13 +806,57 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
     if (confirmed === true) await removeSavedBackend(environment);
   };
 
-  const visibleDesktopPairingLinks = desktopPairingLinks;
+  // T3 Connect devices waiting for approval have their own list.
+  const visibleDesktopPairingLinks = desktopPairingLinks.filter(
+    (pairingLink) => pairingLink.connectDeviceRequest === undefined,
+  );
+  const connectDeviceRequests = desktopPairingLinks.filter(
+    (pairingLink) => pairingLink.connectDeviceRequest !== undefined,
+  );
+  // Older servers omit the list; they cannot hold devices for approval.
+  const connectDevices =
+    authAccessChanges.data?.type === "snapshot"
+      ? (authAccessChanges.data.payload.connectDevices ?? null)
+      : null;
   const updateAccessSettings = useUpdateEnvironmentSettings(accessEnvironmentId);
+  const [pendingConnectRevoke, setPendingConnectRevoke] =
+    useState<ConnectDeviceRevokeRequest | null>(null);
+  // With approval off a revoked T3 Connect device signs straight back in, so offer to turn it
+  // on. Older servers have no such setting, and revoking there goes ahead as before.
+  const connectApprovalOff =
+    accessEnvironment?.serverConfig?.settings.requireConnectDeviceApproval === false;
+  const requestConnectRevoke = (title: string, revoke: () => Promise<void>) => {
+    if (connectApprovalOff && canWriteAccess) setPendingConnectRevoke({ title, revoke });
+    else void revoke();
+  };
+  const requireConnectApproval = () =>
+    new Promise<boolean>((resolve) =>
+      updateAccessSettings(
+        { requireConnectDeviceApproval: true },
+        { onSaved: () => resolve(true), onFailed: () => resolve(false) },
+      ),
+    );
   const requestRevokeClientSession = (sessionId: ServerClientSessionRecord["sessionId"]) => {
-    void handleRevokeDesktopClientSession(sessionId);
+    const session = desktopClientSessions.find((candidate) => candidate.sessionId === sessionId);
+    if (session?.subject === CLOUD_CONNECT_SESSION_SUBJECT) {
+      requestConnectRevoke(gt`Revoke ${{ name: connectDeviceName(session, m) }}?`, () =>
+        handleRevokeDesktopClientSession(sessionId),
+      );
+    } else {
+      void handleRevokeDesktopClientSession(sessionId);
+    }
   };
   const requestRevokeOtherClients = () => {
-    void handleRevokeOtherDesktopClients();
+    const revokesConnectDevices =
+      (connectDevices?.length ?? 0) > 0 ||
+      desktopClientSessions.some(
+        (session) => !session.current && session.subject === CLOUD_CONNECT_SESSION_SUBJECT,
+      );
+    if (revokesConnectDevices) {
+      requestConnectRevoke(gt`Revoke all other clients?`, handleRevokeOtherDesktopClients);
+    } else {
+      void handleRevokeOtherDesktopClients();
+    }
   };
   const tailscaleHttpsEndpoint = desktopAdvertisedEndpoints.find(isTailscaleHttpsEndpoint) ?? null;
   const visibleDesktopNetworkAdvertisedEndpoints = isLocalBackendNetworkAccessible
@@ -924,7 +926,7 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
       const error = Cause.squash(settled.cause);
       const message =
         error instanceof Error
-          ? (thrownErrorMessage(error, resolveMessage) ?? error.message)
+          ? (thrownErrorMessage(error, m) ?? error.message)
           : gt`Failed to update WSL backend.`;
       setDesktopWslMutationError(message);
       toastManager.add(
@@ -1138,7 +1140,7 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
         {desktopWslState.enabled ? (
           <SettingsRow
             title={gt`WSL only`}
-            description={gt`Run only the WSL backend. Tess restarts when this changes.`}
+            description={gt`Run only the WSL backend. T3 Code restarts when this changes.`}
             className="bg-muted/20 pl-7 sm:pl-8"
             control={
               <Switch
@@ -1154,33 +1156,31 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
     );
   };
 
+  const tailscaleEnabled = desktopServerExposureState?.tailscaleServeEnabled === true;
   const renderTailscaleRow = () => (
     <SettingsRow
       title={searchableSetting("tailscale-https").title}
       description={
-        tailscaleHttpsEndpoint
-          ? tailscaleHttpsEndpoint.status === "available"
-            ? tailscaleHttpsEndpoint.httpBaseUrl
-            : gt`Use Tailscale Serve to expose this backend through a MagicDNS HTTPS URL.`
-          : missingTailscaleEndpointDescription(desktopServerExposureState, m)
+        tailscaleHttpsEndpoint?.status === "available"
+          ? tailscaleHttpsEndpoint.httpBaseUrl
+          : tailscaleEnabled
+            ? gt`Not connected`
+            : tailscaleHttpsEndpoint
+              ? gt`Use Tailscale Serve to expose this backend through a MagicDNS HTTPS URL.`
+              : missingTailscaleEndpointDescription(desktopServerExposureState, m)
       }
       control={
-        tailscaleHttpsEndpoint ? (
-          <Switch
-            checked={tailscaleHttpsEndpoint.status === "available"}
-            disabled={isUpdatingTailscaleServe}
-            onCheckedChange={(checked) => {
-              if (checked) {
-                handleStartTailscaleServeSetup(tailscaleHttpsEndpoint);
-                return;
-              }
-              handleStartTailscaleServeDisable(tailscaleHttpsEndpoint);
-            }}
-            aria-label={gt`Enable Tailscale HTTPS`}
-          />
-        ) : null
+        <Switch
+          checked={tailscaleEnabled}
+          disabled={isUpdatingTailscaleServe || (!tailscaleEnabled && !tailscaleHttpsEndpoint)}
+          onCheckedChange={(checked) => {
+            if (!checked) handleStartTailscaleServeDisable();
+            else if (tailscaleHttpsEndpoint) handleStartTailscaleServeSetup(tailscaleHttpsEndpoint);
+          }}
+          aria-label={gt`Enable Tailscale HTTPS`}
+        />
       }
-      managed={tailscaleHttpsEndpoint?.status === "available" ? undefined : remoteClientsDenial}
+      managed={tailscaleEnabled ? undefined : remoteClientsDenial}
     />
   );
   const newestPairingLink = visibleDesktopPairingLinks.find(
@@ -1236,7 +1236,7 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
             }
           />
         ) : desktopServerExposureState ? (
-          gt`Limited to this machine.`
+          gt`Only this machine can connect, plus your own devices when T3 Connect is on.`
         ) : (
           gt`Loading…`
         )
@@ -1318,7 +1318,6 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
       {renameDialog}
       {accessEnvironmentId !== null ? (
         <>
-          {showsAccess ? <NexusMachineSettings environmentId={accessEnvironmentId} /> : null}
           <SettingsSection
             {...searchableSetting("connections-environment")}
             title={
@@ -1438,6 +1437,21 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
             ) : canManageLocalBackend ? (
               renderDisabledNetworkAccessRow()
             ) : null}
+            {canReadRelay || canManageRelay ? (
+              <CloudLinkRow
+                environmentId={accessEnvironmentId}
+                canReadRelay={canReadRelay}
+                canManageRelay={canManageRelay}
+                connectDeviceApproval={
+                  accessServerConfig?.settings.requireConnectDeviceApproval === undefined
+                    ? null
+                    : {
+                        required: accessServerConfig.settings.requireConnectDeviceApproval,
+                        canManage: canWriteAccess,
+                      }
+                }
+              />
+            ) : null}
             {isPrimaryAccess && accessEnvironment ? (
               <LocalEnvironmentMcpUrlRow entry={accessEnvironment.entry} />
             ) : null}
@@ -1475,13 +1489,6 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
             ) : null}
           </SettingsSection>
 
-          <IdentityVerificationSettings
-            environmentId={accessEnvironmentId}
-            canManage={canWriteAccess}
-            canVerify={canOperateIdentity}
-            updateSettings={updateAccessSettings}
-          />
-
           {canReadAccess || canWriteAccess ? (
             <FoldedSettingsSection
               id="authorized-clients"
@@ -1492,8 +1499,10 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
                   : undefined
               }
               summary={summarizeAuthorizedClients(
-                desktopClientSessions,
-                visibleDesktopPairingLinks,
+                authAccessChanges.data?.type === "snapshot"
+                  ? { sessions: desktopClientSessions, links: visibleDesktopPairingLinks }
+                  : null,
+                isLoadingDesktopAccessManagement,
                 m,
               )}
               control={
@@ -1533,6 +1542,22 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
               </ScrollArea>
             </FoldedSettingsSection>
           ) : null}
+          {canReadAccess &&
+          connectDevices !== null &&
+          (connectDeviceRequests.length > 0 || connectDevices.length > 0) ? (
+            <ConnectDeviceApprovalSettings
+              environmentId={accessEnvironmentId}
+              requests={connectDeviceRequests}
+              devices={connectDevices}
+              canWrite={canWriteAccess}
+              requestRevoke={requestConnectRevoke}
+            />
+          ) : null}
+          <RevokeConnectDeviceDialog
+            request={pendingConnectRevoke}
+            onClose={() => setPendingConnectRevoke(null)}
+            requireApproval={requireConnectApproval}
+          />
           <AlertDialog
             open={pendingDesktopServerExposureMode !== null && canManageLocalBackend}
             onOpenChange={(open) => {
@@ -1549,8 +1574,8 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
                 </AlertDialogTitle>
                 <AlertDialogDescription>
                   {pendingDesktopServerExposureMode === "network-accessible"
-                    ? gt`Let your other devices connect to Tess over the network. Pair devices to give them access. Tess will restart.`
-                    : gt`Devices connected over your local network will disconnect. Existing Tailscale HTTPS routes keep working. Tess will restart.`}
+                    ? gt`Let your other devices connect to T3 Code over the network. Pair devices to give them access. T3 Code will restart.`
+                    : gt`Devices connected over your local network will disconnect. Existing tunnels, such as T3 Connect or Tailscale HTTPS, keep working. T3 Code will restart.`}
                 </AlertDialogDescription>
               </AlertDialogHeader>
               <AlertDialogFooter>
@@ -1608,15 +1633,15 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
                 <AlertDialogDescription>
                   {pendingWslChange?.kind === "disable"
                     ? pendingWslChange.wasWslOnly
-                      ? gt`Tess will restart on the Windows backend. Threads and projects opened against WSL stay safe inside the distro and become available again when you re-enable WSL.`
-                      : gt`The WSL backend will stop. Threads and projects opened against WSL stay safe inside the distro, but they'll be unavailable in Tess until you re-enable WSL.`
+                      ? gt`T3 Code will restart on the Windows backend. Threads and projects opened against WSL stay safe inside the distro and become available again when you re-enable WSL.`
+                      : gt`The WSL backend will stop. Threads and projects opened against WSL stay safe inside the distro, but they'll be unavailable in T3 Code until you re-enable WSL.`
                     : pendingWslChange?.kind === "distro"
-                      ? gt`Tess will restart the WSL backend on the new distro. Sessions still running on the current distro will be interrupted.`
+                      ? gt`T3 Code will restart the WSL backend on the new distro. Sessions still running on the current distro will be interrupted.`
                       : pendingWslChange?.kind === "enable"
                         ? gt`Run the WSL backend alongside the Windows one, or stop the Windows backend and use only WSL? You can change this later from Settings.`
                         : pendingWslChange?.nextValue
-                          ? gt`Tess will restart and start only the WSL backend. Your Windows-side projects won't be accessible until you turn this off again.`
-                          : gt`Tess will restart and bring the Windows backend back up alongside WSL.`}
+                          ? gt`T3 Code will restart and start only the WSL backend. Your Windows-side projects won't be accessible until you turn this off again.`
+                          : gt`T3 Code will restart and bring the Windows backend back up alongside WSL.`}
                 </AlertDialogDescription>
               </AlertDialogHeader>
               <AlertDialogFooter>
@@ -1704,7 +1729,7 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
                   <T>Disable Tailscale HTTPS?</T>
                 </AlertDialogTitle>
                 <AlertDialogDescription>
-                  <T>Tess will restart the local backend without Tailscale Serve.</T>
+                  <T>T3 Code will restart the local backend without Tailscale Serve.</T>
                 </AlertDialogDescription>
               </AlertDialogHeader>
               <AlertDialogFooter>
@@ -1745,7 +1770,7 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
                 </DialogTitle>
                 <DialogDescription>
                   <T>
-                    Tess will restart the local backend with Tailscale Serve enabled and ask
+                    T3 Code will restart the local backend with Tailscale Serve enabled and ask
                     Tailscale to proxy HTTPS traffic to this backend.
                   </T>
                 </DialogDescription>
@@ -1827,399 +1852,143 @@ This forgets its pairing, credentials, and cached threads here. Switch it off in
 
   if (showsAccess) return <SettingsPageContainer>{primarySettings}</SettingsPageContainer>;
 
-  // Both maps show the list's own row, with its controls, for a saved environment in focus.
-  const renderMapSavedEnvironment = (environment: EnvironmentPresentation) =>
-    listedEnvironments.some((listed) => listed.environmentId === environment.environmentId) ? (
-      <SavedBackendListRow
-        key={environment.environmentId}
-        environment={environment}
-        initialRoutesOpen
-        removingEnvironmentId={removingSavedEnvironmentId}
-        onSetEnabled={handleSetSavedBackendEnabled}
-        onSetPinned={handleSetEnvironmentPinned}
-        onRemove={handleRemoveSavedBackend}
-        onAddRoute={openAddRoute}
-        onPair={openAddEnvironment}
-      />
-    ) : null;
-
-  const addEnvironmentDialog = (
-    <AddEnvironmentDialog
-      key={addPrefill?.environmentId ?? "any"}
-      open={addBackendDialogOpen || addPrefill !== null}
-      prefill={addPrefill}
-      routeTarget={routeTarget}
-      error={savedBackendError}
-      savedEnvironments={savedEnvironments}
-      onOpenChange={handleAddBackendDialogOpenChange}
-      onErrorChange={setSavedBackendError}
-    />
-  );
   return (
     <SettingsPageContainer>
-      {showSharing ? (
-        <SignInSourceSettings
-          homeIds={homeSetting.ids}
-          onOpen={setHomeEditor}
-          onBack={closeSharing}
-          onAdd={addEnvironmentDialog}
-          renderRepair={(machine, option) => {
-            const saved = environments.find((item) => item.environmentId === machine.id);
-            if (!saved && option)
-              return (
-                <ConnectLinkedMachineAction
-                  environmentId={machine.id}
-                  label={machine.label}
-                  viaEnvironmentId={option.from.id}
-                  disabled={false}
-                  onManual={openAddEnvironment}
+      {desktopBridge ? (
+        <SettingsSection id="this-app" title={gt`This app`}>
+          <LocalEnvironmentSetting />
+        </SettingsSection>
+      ) : null}
+      <SettingsSection
+        {...searchableSetting("remote-environments")}
+        title={gt`Environments`}
+        titleAction={
+          roomForMap ? (
+            <ToggleGroup
+              aria-label={gt`Show environments as`}
+              value={[environmentsView]}
+              onValueChange={(next) => {
+                const value = next[0];
+                if (value === "map" || value === "list") setPickedEnvironmentsView(value);
+              }}
+            >
+              <Toggle value="map">
+                {gt({ context: "view switch: show machines as a diagram" })`Map`}
+              </Toggle>
+              <Toggle value="list">
+                {gt({ context: "view switch: show items as a list" })`List`}
+              </Toggle>
+            </ToggleGroup>
+          ) : null
+        }
+        headerAction={
+          <div className="flex items-center gap-1">
+            {savedServerUpdateTargets.length > 0 ? (
+              <ServerUpdatesAction targets={savedServerUpdateTargets} variant="ghost-muted" />
+            ) : null}
+            {/* Actions on several machines at once, such as linking several, go here. */}
+            <AddEnvironmentDialog
+              key={addPrefill?.environmentId ?? "any"}
+              open={addBackendDialogOpen || addPrefill !== null}
+              prefill={addPrefill}
+              routeTarget={routeTarget}
+              error={savedBackendError}
+              savedEnvironments={savedEnvironments}
+              onOpenChange={handleAddBackendDialogOpenChange}
+              onErrorChange={setSavedBackendError}
+            />
+          </div>
+        }
+      >
+        {environmentsView === "map" ? (
+          <EnvironmentsMap
+            footerId={searchableSetting("linked-environments").id}
+            onAddEnvironment={openAddEnvironment}
+            renderSavedEnvironment={(environment) =>
+              listedEnvironments.some(
+                (listed) => listed.environmentId === environment.environmentId,
+              ) ? (
+                <SavedBackendListRow
+                  key={environment.environmentId}
+                  environment={environment}
+                  initialRoutesOpen
+                  removingEnvironmentId={removingSavedEnvironmentId}
+                  onSetEnabled={handleSetSavedBackendEnabled}
+                  onSetPinned={handleSetEnvironmentPinned}
+                  onRemove={handleRemoveSavedBackend}
+                  onAddRoute={openAddRoute}
                 />
-              );
-            const connectionId =
-              machine.connected && option?.issue === "offline" ? option.from.id : machine.id;
-            const connection = environments.find((item) => item.environmentId === connectionId);
-            if (connection && !connection.entry.enabled)
-              return (
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() => void handleSetSavedBackendEnabled(connectionId, true)}
-                >{gt`Enable`}</Button>
-              );
-            if (!machine.connected || option?.issue === "offline") {
-              return connection ? (
-                <RepairConnectionButton
-                  environment={connection}
-                  size="sm"
-                  onPair={openAddEnvironment}
-                />
-              ) : null;
-            }
-            if (option?.link && (option.link.relinkRequired || option.link.status === "expired"))
-              return (
-                <ReconnectEnvironmentAction
-                  environmentId={option.from.id}
-                  link={option.link}
-                  disabled={false}
-                />
-              );
-            if ((option?.issue === "link" && !option.link) || option?.issue === "access")
-              return (
-                <LinkEnvironmentAction environmentId={option.from.id} signInTarget={machine.id} />
-              );
-            return (
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={closeSharing}
-              >{gt`Check connection`}</Button>
-            );
-          }}
-        />
-      ) : (
-        <>
-          {desktopBridge ? (
-            <SettingsSection id="this-app" title={gt`This app`}>
-              <LocalEnvironmentSetting />
-            </SettingsSection>
-          ) : null}
-          <SettingsSection
-            {...searchableSetting("remote-environments")}
-            title={gt`Environments`}
-            titleAction={
-              environmentsViews.length > 1 ? (
-                <ToggleGroup
-                  aria-label={gt`Show environments as`}
-                  value={[environmentsView]}
-                  onValueChange={(next) => {
-                    const value = next[0];
-                    if (value === "home" || value === "map" || value === "list") {
-                      setPickedEnvironmentsView(value);
-                    }
-                  }}
-                >
-                  {hasHomes ? (
-                    <Toggle value="home">
-                      {gt({
-                        context:
-                          "view switch: the machines you use in a row with their remote servers below",
-                      })`Your machines`}
-                    </Toggle>
-                  ) : null}
-                  {roomForMap ? (
-                    <Toggle value="map">
-                      {hasHomes
-                        ? gt({
-                            context: "view switch: every machine, route and link as a diagram",
-                          })`All routes`
-                        : gt({ context: "view switch: show machines as a diagram" })`Map`}
-                    </Toggle>
-                  ) : null}
-                  <Toggle value="list">
-                    {gt({ context: "view switch: show items as a list" })`List`}
-                  </Toggle>
-                </ToggleGroup>
               ) : null
             }
-            headerAction={
-              <div className="flex items-center gap-1">
-                {savedServerUpdateTargets.length > 0 ? (
-                  <ServerUpdatesAction targets={savedServerUpdateTargets} variant="ghost-muted" />
-                ) : null}
-                {addEnvironmentDialog}
-              </div>
-            }
-          >
-            <SharingActions
-              homes={homeSetting.ids}
-              environments={environments}
-              onOpen={(editor) =>
-                editor.section === "sign-ins"
-                  ? void navigate({
-                      to: "/settings/connections",
-                      hash: "provider-sign-ins",
-                      search: true,
-                    })
-                  : setHomeEditor(editor)
-              }
-            />
-            {environmentsView === "home" ? (
-              <EnvironmentsHomeMap
-                homeEnvironmentIds={homeSetting.ids}
-                footerId={showLinkedEnvironmentsSettings ? undefined : linkedEnvironmentsSearch.id}
-                onAddEnvironment={openAddEnvironment}
-                renderSavedEnvironment={renderMapSavedEnvironment}
-                onSetHome={
-                  homeSetting.available
-                    ? (environmentId, home) =>
-                        setHomeEditor({
-                          section: "homes",
-                          initialHomes: toggleHomeEnvironment(homeSetting.ids, environmentId, home),
-                        })
-                    : null
-                }
+            renderConnectMachine={(environmentId) => (
+              <CloudRemoteEnvironmentRows
+                only={environmentId}
+                primaryEnvironmentId={primaryEnvironmentId}
+                savedEnvironments={savedEnvironments}
               />
-            ) : environmentsView === "map" ? (
-              <EnvironmentsMap
-                footerId={showLinkedEnvironmentsSettings ? undefined : linkedEnvironmentsSearch.id}
-                onAddEnvironment={openAddEnvironment}
-                linkSources={homeLinkSources}
-                renderSavedEnvironment={renderMapSavedEnvironment}
-              />
-            ) : (
-              <>
-                {singleServer ? (
-                  <SettingsRow
-                    title={primaryEnvironment.label}
-                    description={gt`Connected`}
-                    control={
-                      roomForMap ? (
-                        <Button
-                          variant="ghost-muted"
-                          size="xs"
-                          onClick={() => setPickedEnvironmentsView("map")}
-                        >
-                          {gt`View route`}
-                        </Button>
-                      ) : null
-                    }
-                  />
-                ) : null}
-                {listedEnvironments.map((environment, index) => {
-                  const showPinnedHeading = hasPinnedListedEnvironments && index === 0;
-                  const showOtherHeading =
-                    hasPinnedListedEnvironments &&
-                    isPinnedSectionBoundary(
-                      listedEnvironments,
-                      index,
-                      (candidate) => candidate.pinned,
-                    );
-                  return (
-                    <Fragment key={environment.environmentId}>
-                      {showPinnedHeading ? (
-                        <div className="bg-muted/20 px-3 py-1.5 text-xs font-medium text-muted-foreground sm:px-4">
-                          <T context="section heading for pinned environments">Pinned</T>
-                        </div>
-                      ) : null}
-                      {showOtherHeading ? (
-                        <div className="bg-muted/20 px-3 py-1.5 text-xs font-medium text-muted-foreground sm:px-4">
-                          <T context="section heading for unpinned environments">
-                            Other environments
-                          </T>
-                        </div>
-                      ) : null}
-                      <SavedBackendListRow
-                        environment={environment}
-                        removingEnvironmentId={removingSavedEnvironmentId}
-                        onSetEnabled={handleSetSavedBackendEnabled}
-                        onSetPinned={handleSetEnvironmentPinned}
-                        onRemove={handleRemoveSavedBackend}
-                        onAddRoute={openAddRoute}
-                        onPair={openAddEnvironment}
-                      />
-                    </Fragment>
-                  );
-                })}
-              </>
             )}
-          </SettingsSection>
-          <SandboxesSettings />
-          {showLinkedEnvironmentsSettings
-            ? peerLinkHosts.map((environment, index) => (
-                <LinkedEnvironmentsSettings
-                  key={environment.environmentId}
-                  environmentId={environment.environmentId}
-                  environmentLabel={peerLinkHosts.length > 1 ? environment.label : null}
-                  isSearchTarget={index === 0}
-                />
-              ))
-            : null}
-          <LoadBalancingSettings environments={loadBalancingEnvironments} />
-          <PullRequestRoutingSettings environments={loadBalancingEnvironments} />
-        </>
-      )}
-      {activeEditor && readingHomes ? (
-        <Dialog
-          open
-          onOpenChange={(next) => {
-            if (!next) closeEditor();
-          }}
-        >
-          <DialogPopup>
-            <DialogHeader>
-              <DialogTitle>{gt`Machine sharing`}</DialogTitle>
-              <DialogDescription>{gt`Waiting for this app’s server to load your machine list.`}</DialogDescription>
-            </DialogHeader>
-            <DialogFooter>
-              <DialogClose
-                render={<Button variant="outline" type="button" />}
-              >{gt`Cancel`}</DialogClose>
-            </DialogFooter>
-          </DialogPopup>
-        </Dialog>
-      ) : activeEditor ? (
-        <HomeEnvironmentsDialog
-          editor={activeEditor}
-          onClose={closeEditor}
-          setting={homeSetting}
-          renderLink={(hostId, busy) =>
-            homeSetting.ids.includes(hostId) ? (
-              <LinkEnvironmentAction environmentId={hostId} disabled={busy} />
-            ) : (
-              <span className="text-xs text-muted-foreground">{gt`Save your machines first`}</span>
-            )
-          }
-          renderRecovery={(route, busy) => {
-            if (!homeSetting.ids.includes(route.hostId)) return null;
-            if (route.link.relinkRequired || route.link.status === "expired") {
+          />
+        ) : (
+          <>
+            {listedEnvironments.map((environment, index) => {
+              const showPinnedHeading = hasPinnedListedEnvironments && index === 0;
+              const showOtherHeading =
+                hasPinnedListedEnvironments &&
+                isPinnedSectionBoundary(listedEnvironments, index, (candidate) => candidate.pinned);
               return (
-                <ReconnectEnvironmentAction
-                  environmentId={route.hostId}
-                  link={route.link}
-                  disabled={busy}
-                />
+                <Fragment key={environment.environmentId}>
+                  {showPinnedHeading ? (
+                    <div className="bg-muted/20 px-3 py-1.5 text-xs font-medium text-muted-foreground sm:px-4">
+                      <T context="section heading for pinned environments">Pinned</T>
+                    </div>
+                  ) : null}
+                  {showOtherHeading ? (
+                    <div className="bg-muted/20 px-3 py-1.5 text-xs font-medium text-muted-foreground sm:px-4">
+                      <T context="section heading for unpinned environments">Other environments</T>
+                    </div>
+                  ) : null}
+                  <SavedBackendListRow
+                    environment={environment}
+                    removingEnvironmentId={removingSavedEnvironmentId}
+                    onSetEnabled={handleSetSavedBackendEnabled}
+                    onSetPinned={handleSetEnvironmentPinned}
+                    onRemove={handleRemoveSavedBackend}
+                    onAddRoute={openAddRoute}
+                  />
+                </Fragment>
               );
-            }
-            const recipient = environments.find(
-              (machine) => machine.environmentId === route.targetId,
-            );
-            if (!recipient) {
-              return (
-                <ConnectLinkedMachineAction
-                  environmentId={route.targetId}
-                  label={route.targetLabel}
-                  viaEnvironmentId={route.hostId}
-                  disabled={busy}
-                  onManual={openAddEnvironment}
-                />
-              );
-            }
-            if (!recipient.entry.enabled) {
-              return (
-                <Button
-                  size="xs"
-                  variant="outline"
-                  disabled={busy}
-                  onClick={() => void handleSetSavedBackendEnabled(route.targetId, true)}
-                >
-                  {gt`Enable`}
-                </Button>
-              );
-            }
-            const { phase } = recipient.connection;
-            if (phase === "connected" || phase === "unsupported") return null;
-            return (
-              <RepairConnectionButton
-                environment={recipient}
-                onPair={openAddEnvironment}
-                disabled={busy}
-              />
-            );
+            })}
+            <CloudRemoteEnvironmentRows
+              primaryEnvironmentId={primaryEnvironmentId}
+              savedEnvironments={savedEnvironments}
+            />
+          </>
+        )}
+      </SettingsSection>
+      {hasCloudPublicConfig() ? (
+        <RemoveT3ConnectEnvironmentDialog
+          environmentLabel={pendingT3ConnectRemoval?.label ?? null}
+          environmentId={pendingT3ConnectRemoval?.environmentId ?? null}
+          onCancel={() => setPendingT3ConnectRemoval(null)}
+          onConfirm={() => {
+            if (!pendingT3ConnectRemoval) return;
+            setPendingT3ConnectRemoval(null);
+            void removeSavedBackend(pendingT3ConnectRemoval);
           }}
         />
       ) : null}
+      {environmentsView === "list"
+        ? peerLinkHosts.map((environment, index) => (
+            <LinkedEnvironmentsSettings
+              key={environment.environmentId}
+              environmentId={environment.environmentId}
+              environmentLabel={peerLinkHosts.length > 1 ? environment.label : null}
+              isSearchTarget={index === 0}
+            />
+          ))
+        : null}
+      <LoadBalancingSettings environments={loadBalancingEnvironments} />
+      <PullRequestRoutingSettings environments={loadBalancingEnvironments} />
     </SettingsPageContainer>
-  );
-}
-
-function SharingActions({
-  homes,
-  environments,
-  onOpen,
-}: {
-  readonly homes: ReadonlyArray<EnvironmentId>;
-  readonly environments: ReturnType<typeof useEnvironments>["environments"];
-  readonly onOpen: (editor: HomeEditor) => void;
-}) {
-  const gt = useGT();
-  const selected = environments.flatMap((machine) => {
-    const source = machine.serverConfig?.settings.providerSignInSource;
-    if (source?.mode !== "home") return [];
-    const home = homes.includes(source.environmentId)
-      ? environments.find((item) => item.environmentId === source.environmentId)
-      : undefined;
-    return [
-      home
-        ? gt`${{ target: machine.label }} from ${{ home: home.label }}`
-        : gt`Review sign-in source for ${{ machine: machine.label }}`,
-    ];
-  });
-  const homeNames = homes.map(
-    (id) => environments.find((env) => env.environmentId === id)?.label ?? id,
-  );
-  const action =
-    "group flex min-w-0 cursor-pointer items-center gap-3 px-3 py-3 text-start hover:bg-accent/50 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring sm:px-4";
-  return (
-    <div className="grid grid-cols-1 divide-y divide-border/60 border-b border-border/60 lg:grid-cols-2 lg:divide-x lg:divide-y-0">
-      <button type="button" className={action} onClick={() => onOpen({ section: "homes" })}>
-        <HouseIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
-        <span className="min-w-0 flex-1">
-          <span className="block text-sm font-medium">{gt`Your machines`}</span>
-          <span className="block text-xs leading-5 break-words text-muted-foreground">
-            {homeNames.length ? homeNames.join(", ") : gt`Choose the machines you work from`}
-          </span>
-        </span>
-        <ChevronRightIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
-      </button>
-      <button
-        type="button"
-        id="provider-sign-ins"
-        className={action}
-        onClick={() => onOpen({ section: "sign-ins" })}
-      >
-        <KeyRoundIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
-        <span className="min-w-0 flex-1">
-          <span className="block text-sm font-medium">{gt`Provider sign-ins`}</span>
-          <span className="flex flex-wrap items-baseline gap-x-2 text-xs leading-5 text-muted-foreground">
-            {selected.length === 0
-              ? gt`Choose a sign-in source for each machine`
-              : selected.length === 1
-                ? selected[0]
-                : gt`${{ count: selected.length }} machines with a selected source`}
-          </span>
-        </span>
-        <ChevronRightIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
-      </button>
-    </div>
   );
 }

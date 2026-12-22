@@ -48,8 +48,6 @@ export class ProviderInstallation extends Context.Service<
     readonly start: (
       input: ProviderSetupInput,
     ) => Effect.Effect<ProviderInstallState, ProviderSetupError>;
-    /** True when this machine's own install route can install the instance. */
-    readonly canInstall: (instanceId: ProviderInstanceId) => Effect.Effect<boolean>;
     readonly cancel: (
       input: ProviderInstallCancelInput,
     ) => Effect.Effect<ProviderInstallState, ProviderSetupError>;
@@ -59,8 +57,6 @@ export class ProviderInstallation extends Context.Service<
     readonly remove: (
       input: ProviderSetupInput,
     ) => Effect.Effect<ProviderInstallState, ProviderSetupError>;
-    /** Whether Tess installed this instance's CLI and can remove it. */
-    readonly canRemove: (input: ProviderSetupInput) => Effect.Effect<boolean>;
   }
 >()("t3/provider/providerInstallation") {}
 
@@ -225,7 +221,7 @@ const make = Effect.fn("makeProviderInstallation")(function* () {
         instanceId,
         operation,
         detail:
-          "This instance uses a custom executable. Clear its binary path to manage installation in Tess.",
+          "This instance uses a custom executable. Clear its binary path to manage installation in T3 Code.",
       });
     // The vendor scripts install into these folders, so their verify step must look there too.
     const env = yield* withVendorCliInstallPath(
@@ -331,12 +327,6 @@ const make = Effect.fn("makeProviderInstallation")(function* () {
     return yield* route.start.pipe(Effect.mapError(failure(input.instanceId)));
   });
 
-  const canInstall = (instanceId: ProviderInstanceId) =>
-    requireRoute(instanceId, "install", true).pipe(
-      Effect.as(true),
-      Effect.catchTags({ ProviderSetupError: () => Effect.succeed(false) }),
-    );
-
   const cancel = Effect.fn("ProviderInstallation.cancel")(function* (
     input: ProviderInstallCancelInput,
   ) {
@@ -370,7 +360,7 @@ const make = Effect.fn("makeProviderInstallation")(function* () {
         instanceId: input.instanceId,
         operation: "remove-install",
         detail:
-          "Tess did not install this CLI, so it cannot remove it. Use the vendor's uninstall steps.",
+          "T3 Code did not install this CLI, so it cannot remove it. Use the vendor's uninstall steps.",
       });
     }
     const entries = yield* readEntries(input.instanceId, "remove-install");
@@ -397,13 +387,7 @@ const make = Effect.fn("makeProviderInstallation")(function* () {
     return state;
   });
 
-  const canRemove = (input: ProviderSetupInput) =>
-    requireRoute(input.instanceId, "remove-install", true).pipe(
-      Effect.map(({ route }) => route.remove !== undefined),
-      Effect.orElseSucceed(() => false),
-    );
-
-  return { start, canInstall, cancel, subscribe, remove, canRemove };
+  return { start, cancel, subscribe, remove };
 });
 
 export const layer = Layer.effect(ProviderInstallation, make());

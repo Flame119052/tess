@@ -16,7 +16,6 @@ import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
 import * as References from "effect/References";
 import * as Schedule from "effect/Schedule";
-import * as Semaphore from "effect/Semaphore";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as SynchronizedRef from "effect/SynchronizedRef";
@@ -323,13 +322,19 @@ function workingTreeFilesDigest(
     .slice(0, 32);
 }
 
+// Local snapshots are immutable and shared by every subscriber, so the compact form is
+// built once per snapshot. Weak keys keep this cache from retaining old snapshots.
+const compactLocalStatuses = new WeakMap<VcsStatusLocalResult, VcsStatusLocalResult>();
+
 function projectLocalStatusForSubscriber(
   local: VcsStatusLocalResult,
   omitWorkingTreeFiles: boolean,
 ): VcsStatusLocalResult {
   if (!omitWorkingTreeFiles) return local;
+  const cached = compactLocalStatuses.get(local);
+  if (cached) return cached;
   const { files } = local.workingTree;
-  return {
+  const projected: VcsStatusLocalResult = {
     ...local,
     workingTree: {
       ...local.workingTree,
@@ -339,6 +344,8 @@ function projectLocalStatusForSubscriber(
       ...(files.length === 0 ? {} : { filesDigest: workingTreeFilesDigest(files) }),
     },
   };
+  compactLocalStatuses.set(local, projected);
+  return projected;
 }
 
 function projectStatusEventForSubscriber(
@@ -486,15 +493,16 @@ export const make = Effect.gen(function* () {
     }
     return cache;
   };
-  const trimCachedStatuses = Ref.update(cacheRef, (cache) => evictExcessStatuses(cache));
+  const trimCachedStatuses = Ref.update(cacheRef, (cache) => evictExcessStatuses(new Map(cache)));
   const retainCachedStatus = (
-    cache: Map<string, CachedVcsStatus>,
+    cache: ReadonlyMap<string, CachedVcsStatus>,
     cwd: string,
     status: CachedVcsStatus,
   ) => {
-    cache.delete(cwd);
-    cache.set(cwd, status);
-    return evictExcessStatuses(cache, cwd);
+    const next = new Map(cache);
+    next.delete(cwd);
+    next.set(cwd, status);
+    return evictExcessStatuses(next, cwd);
   };
 
   const getCachedStatus = Effect.fn("VcsStatusBroadcaster.getCachedStatus")(function* (
@@ -1117,11 +1125,12 @@ export const make = Effect.gen(function* () {
           return next;
         }).pipe(
           Effect.map(() => {
-            activePollers.set(cwd, {
+            const nextPollers = new Map(activePollers);
+            nextPollers.set(cwd, {
               ...existing,
               subscriberCount: existing.subscriberCount + 1,
             });
-            return [undefined, activePollers] as const;
+            return [undefined, nextPollers] as const;
           }),
         );
       }
@@ -1131,12 +1140,13 @@ export const make = Effect.gen(function* () {
           makeRemoteRefreshLoop(cwd, demandCwds, refreshImmediately).pipe(
             Effect.forkIn(broadcasterScope),
             Effect.map((fiber) => {
-              activePollers.set(cwd, {
+              const nextPollers = new Map(activePollers);
+              nextPollers.set(cwd, {
                 fiber,
                 subscriberCount: 1,
                 demandCwds,
               });
-              return [undefined, activePollers] as const;
+              return [undefined, nextPollers] as const;
             }),
           ),
         ),
@@ -1167,7 +1177,7 @@ export const make = Effect.gen(function* () {
         }).pipe(
           Effect.as([
             null,
-            activePollers.set(cwd, {
+            new Map(activePollers).set(cwd, {
               ...existing,
               subscriberCount: existing.subscriberCount - 1,
             }),
@@ -1175,8 +1185,10 @@ export const make = Effect.gen(function* () {
         );
       }
 
-      activePollers.delete(cwd);
-      return Effect.succeed([existing.fiber, activePollers] as const);
+      return Effect.succeed([
+        existing.fiber,
+        new Map([...activePollers].filter(([activeCwd]) => activeCwd !== cwd)),
+      ] as const);
     });
 
     if (pollerToInterrupt) {
@@ -1199,12 +1211,13 @@ export const make = Effect.gen(function* () {
       yield* Deferred.into(refreshStatus(rawCwd), next);
       next = yield* Ref.modify(queuedRefreshesRef, (queued) => {
         const followUp = queued.get(rawCwd) ?? null;
+        const nextQueued = new Map(queued);
         if (followUp === null) {
-          queued.delete(rawCwd);
+          nextQueued.delete(rawCwd);
         } else {
-          queued.set(rawCwd, null);
+          nextQueued.set(rawCwd, null);
         }
-        return [followUp, queued] as const;
+        return [followUp, nextQueued] as const;
       });
     }
   });
@@ -1220,9 +1233,9 @@ export const make = Effect.gen(function* () {
         const followUp = yield* Ref.modify(
           queuedRefreshesRef,
           (queued): readonly [SharedRefresh | undefined, Map<string, SharedRefresh | null>] => {
-            if (!queued.has(rawCwd)) return [undefined, queued.set(rawCwd, null)];
+            if (!queued.has(rawCwd)) return [undefined, new Map(queued).set(rawCwd, null)];
             const followUp = queued.get(rawCwd) ?? requested;
-            return [followUp, queued.set(rawCwd, followUp)];
+            return [followUp, new Map(queued).set(rawCwd, followUp)];
           },
         );
         if (followUp !== undefined) return followUp;
@@ -1356,90 +1369,6 @@ export const make = Effect.gen(function* () {
     );
   });
 
-  interface SharedReftableWatcher {
-    readonly pubsub: PubSub.PubSub<FileSystem.WatchEvent>;
-    readonly ready: Deferred.Deferred<void>;
-    subscriberCount: number;
-    readonly fiber: Fiber.Fiber<void, never>;
-  }
-  const sharedReftableWatchers = new Map<string, SharedReftableWatcher>();
-  const sharedReftableWatchersLock = yield* Semaphore.make(1);
-  const acquireSharedReftableWatcher = (dir: string) =>
-    Effect.acquireRelease(
-      sharedReftableWatchersLock.withPermits(1)(
-        Effect.gen(function* () {
-          const existing = sharedReftableWatchers.get(dir);
-          if (existing !== undefined && existing.fiber.pollUnsafe() === undefined) {
-            existing.subscriberCount += 1;
-            return existing;
-          }
-          const pubsub = yield* PubSub.sliding<FileSystem.WatchEvent>(1);
-          const ready = yield* Deferred.make<void>();
-          const fiber = yield* fs
-            .watch(dir, { onReady: () => Deferred.doneUnsafe(ready, Exit.void) })
-            .pipe(
-              Stream.takeUntilEffect((event) =>
-                event._tag === "Remove"
-                  ? fs.exists(dir).pipe(Effect.map((exists) => !exists))
-                  : Effect.succeed(false),
-              ),
-              Stream.filter(
-                (event) => path.basename(event.path) === "tables.list" && event._tag !== "Remove",
-              ),
-              Stream.catchIf(
-                (error) => error.reason._tag === "NotFound",
-                () => Stream.empty,
-              ),
-              Stream.catchCause((cause) =>
-                Cause.hasInterruptsOnly(cause)
-                  ? Stream.failCause(cause)
-                  : Stream.drain(
-                      Stream.fromEffect(
-                        Effect.logWarning("VCS reftable watch failed", {
-                          directoryLength: dir.length,
-                          ...remoteRefreshFailureDiagnostics(cause),
-                        }),
-                      ),
-                    ),
-              ),
-              Stream.runForEach((event) => PubSub.publish(pubsub, event)),
-              Effect.orDie,
-              Effect.ensuring(
-                Effect.sync(() => {
-                  Deferred.doneUnsafe(ready, Exit.void);
-                }),
-              ),
-              Effect.forkIn(broadcasterScope),
-            );
-          const watcher: SharedReftableWatcher = {
-            pubsub,
-            ready,
-            subscriberCount: 1,
-            fiber,
-          };
-          sharedReftableWatchers.set(dir, watcher);
-          return watcher;
-        }),
-      ),
-      (watcher) =>
-        Effect.gen(function* () {
-          const interrupt = yield* sharedReftableWatchersLock.withPermits(1)(
-            Effect.sync(() => {
-              watcher.subscriberCount -= 1;
-              if (watcher.subscriberCount > 0) return false;
-              if (sharedReftableWatchers.get(dir) === watcher) {
-                sharedReftableWatchers.delete(dir);
-              }
-              return true;
-            }),
-          );
-          if (interrupt) {
-            yield* Fiber.interrupt(watcher.fiber).pipe(Effect.ignore);
-            yield* PubSub.shutdown(watcher.pubsub);
-          }
-        }),
-    );
-
   // Runs for the subscription lifetime, so tracing would leave a span open indefinitely.
   // `ready` releases subscribers; `watching` means HEAD itself is watched, so branches can be trusted.
   const watchHead = Effect.fnUntraced(function* (
@@ -1474,19 +1403,30 @@ export const make = Effect.gen(function* () {
       Deferred.doneUnsafe(ready, Exit.void);
     };
     const watchReftable = (dir: string) =>
-      Stream.unwrap(
-        Effect.gen(function* () {
-          const watcher = yield* acquireSharedReftableWatcher(dir);
-          const subscription = yield* PubSub.subscribe(watcher.pubsub);
-          return Stream.fromSubscription(subscription).pipe(
-            Stream.onStart(
-              Effect.gen(function* () {
-                yield* Deferred.await(watcher.ready);
-                markReady(dir);
-              }),
-            ),
-          );
-        }),
+      fs.watch(dir, { onReady: () => markReady(dir) }).pipe(
+        Stream.takeUntilEffect((e) =>
+          e._tag === "Remove"
+            ? fs.exists(dir).pipe(Effect.map((ok) => !ok))
+            : Effect.succeed(false),
+        ),
+        Stream.filter((e) => path.basename(e.path) === "tables.list" && e._tag !== "Remove"),
+        Stream.catchIf(
+          (e) => e.reason._tag === "NotFound",
+          () => Stream.empty,
+        ),
+        Stream.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause)
+            ? Stream.failCause(cause)
+            : Stream.drain(
+                Stream.fromEffect(
+                  Effect.logWarning("VCS reftable watch failed", {
+                    cwdLength: cwd.length,
+                    ...remoteRefreshFailureDiagnostics(cause),
+                  }),
+                ),
+              ),
+        ),
+        Stream.ensuring(Effect.sync(() => markReady(dir))),
       );
     // Git replaces HEAD by renaming HEAD.lock, which a watch on the file itself would lose.
     yield* fs
@@ -1527,7 +1467,14 @@ export const make = Effect.gen(function* () {
           }),
         ),
         // A rebase moves HEAD many times; refresh once for whatever arrived during a refresh.
-        Stream.buffer({ capacity: 1, strategy: "sliding" }),
+        // The watch runs in its own fiber so it closes when its directory goes, not after a refresh.
+        (arrivals) =>
+          Stream.unwrap(
+            Effect.map(
+              Stream.toQueue(arrivals, { capacity: 1, strategy: "sliding" }),
+              Stream.fromQueue,
+            ),
+          ),
         Stream.mapEffect(() => retryCheckedOutRef(cwd, publishCheckedOutRef(cwd))),
         // Detailed status waits behind its own reads; the branch keeps up on the stage above.
         Stream.buffer({ capacity: 1, strategy: "sliding" }),
@@ -1541,11 +1488,11 @@ export const make = Effect.gen(function* () {
     const ready = yield* SynchronizedRef.modifyEffect(headWatchersRef, (activeWatchers) => {
       const existing = activeWatchers.get(cwd);
       if (existing && existing.fiber.pollUnsafe() === undefined) {
-        activeWatchers.set(cwd, {
+        const nextWatchers = new Map(activeWatchers).set(cwd, {
           ...existing,
           subscriberCount: existing.subscriberCount + 1,
         });
-        return Effect.succeed([existing.ready, activeWatchers] as const);
+        return Effect.succeed([existing.ready, nextWatchers] as const);
       }
       // A watch that ended, say before the repository existed, restarts for everyone holding it.
       return Effect.gen(function* () {
@@ -1562,13 +1509,13 @@ export const make = Effect.gen(function* () {
           Effect.ensuring(Deferred.succeed(ready, undefined)),
           Effect.forkIn(broadcasterScope),
         );
-        activeWatchers.set(cwd, {
+        const nextWatchers = new Map(activeWatchers).set(cwd, {
           fiber,
           ready,
           watching,
           subscriberCount: (existing?.subscriberCount ?? 0) + 1,
         });
-        return [ready, activeWatchers] as const;
+        return [ready, nextWatchers] as const;
       });
     });
     yield* Deferred.await(ready);
@@ -1580,15 +1527,16 @@ export const make = Effect.gen(function* () {
     const watcherToInterrupt = yield* SynchronizedRef.modify(headWatchersRef, (activeWatchers) => {
       const existing = activeWatchers.get(cwd);
       if (!existing) return [null, activeWatchers] as const;
+      const nextWatchers = new Map(activeWatchers);
       if (existing.subscriberCount > 1) {
-        activeWatchers.set(cwd, { ...existing, subscriberCount: existing.subscriberCount - 1 });
-        return [null, activeWatchers] as const;
+        nextWatchers.set(cwd, { ...existing, subscriberCount: existing.subscriberCount - 1 });
+        return [null, nextWatchers] as const;
       }
-      activeWatchers.delete(cwd);
+      nextWatchers.delete(cwd);
       // In this step, so a watch that registers next for cwd cannot lose its generation.
       if (branchConfirmedUnder.get(cwd) === existing.fiber) branchConfirmedUnder.delete(cwd);
       headGenerations.delete(cwd);
-      return [existing.fiber, activeWatchers] as const;
+      return [existing.fiber, nextWatchers] as const;
     });
     if (watcherToInterrupt) {
       yield* Fiber.interrupt(watcherToInterrupt).pipe(Effect.ignore);

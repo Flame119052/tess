@@ -7,11 +7,9 @@ import {
   ConnectionCredential,
   ConnectionProfile,
 } from "../connection/catalog.ts";
-import {
-  type ConnectionTarget,
-  PersistedConnectionTarget,
-  RelayConnectionTarget,
-} from "../connection/model.ts";
+import { type ConnectionTarget, PersistedConnectionTarget } from "../connection/model.ts";
+import { connectionRouteId } from "../connection/routes.ts";
+import * as TokenStore from "../authorization/tokenStore.ts";
 import { StoredPullRequestRoutingPermission } from "../connection/pullRequestRoutingPermissions.ts";
 
 export const StoredConnectionCredential = Schema.Struct({
@@ -20,25 +18,30 @@ export const StoredConnectionCredential = Schema.Struct({
 });
 export type StoredConnectionCredential = typeof StoredConnectionCredential.Type;
 
-/** A saved target this build can still use: everything persisted except the legacy relay route. */
-export type LiveConnectionTarget = Exclude<PersistedConnectionTarget, RelayConnectionTarget>;
+export const StoredLastConnectedRoute = Schema.Struct({
+  environmentId: EnvironmentId,
+  routeId: Schema.String,
+});
+export type StoredLastConnectedRoute = typeof StoredLastConnectedRoute.Type;
 
 export const ConnectionCatalogDocument = Schema.Struct({
   schemaVersion: Schema.Literal(1),
   targets: Schema.Array(PersistedConnectionTarget),
   profiles: Schema.Array(ConnectionProfile),
   credentials: Schema.Array(StoredConnectionCredential),
+  remoteDpopTokens: Schema.Array(TokenStore.RemoteDpopAccessToken),
   // Pull request routing grants. The field name predates the rename and stays, so older and
   // newer clients sharing this document keep reading and revoking the same grants.
   githubRoutingPermissions: Schema.optionalKey(Schema.Array(StoredPullRequestRoutingPermission)),
-  /** Tokens T3 Connect issued; kept only so a catalog written then still decodes. */
-  remoteDpopTokens: Schema.optionalKey(Schema.Array(Schema.Unknown)),
   disabledEnvironmentIds: Schema.Array(EnvironmentId).pipe(
     Schema.withDecodingDefaultKey(Effect.succeed([])),
   ),
+  // Environments removed on this device. T3 Connect does not add these back by itself.
+  removedEnvironmentIds: Schema.optionalKey(Schema.Array(EnvironmentId)),
   pinnedEnvironmentIds: Schema.Array(EnvironmentId).pipe(
     Schema.withDecodingDefaultKey(Effect.succeed([])),
   ),
+  lastConnectedRoutes: Schema.optionalKey(Schema.Array(StoredLastConnectedRoute)),
 });
 export type ConnectionCatalogDocument = typeof ConnectionCatalogDocument.Type;
 
@@ -47,6 +50,7 @@ export const EMPTY_CONNECTION_CATALOG_DOCUMENT: ConnectionCatalogDocument = Obje
   targets: [],
   profiles: [],
   credentials: [],
+  remoteDpopTokens: [],
   disabledEnvironmentIds: [],
   pinnedEnvironmentIds: [],
 });
@@ -68,7 +72,7 @@ export function removeCatalogValue<A>(
   return values.filter((value) => key(value) !== removedKey);
 }
 
-function connectionIdOf(target: PersistedConnectionTarget | ConnectionTarget): string | null {
+function connectionIdOf(target: ConnectionTarget): string | null {
   switch (target._tag) {
     case "PrimaryConnectionTarget":
     case "RelayConnectionTarget":
@@ -79,7 +83,7 @@ function connectionIdOf(target: PersistedConnectionTarget | ConnectionTarget): s
   }
 }
 
-function routeKey(target: PersistedConnectionTarget | ConnectionTarget): string {
+function routeKey(target: ConnectionTarget): string {
   return connectionIdOf(target) ?? target._tag;
 }
 
@@ -88,20 +92,23 @@ function removeRouteMetadata(
   removed: ReadonlyArray<ConnectionTarget>,
 ): ConnectionCatalogDocument {
   const connectionIds = new Set(removed.flatMap((target) => connectionIdOf(target) ?? []));
+  const relayRemoved = removed.some((target) => target._tag === "RelayConnectionTarget");
+  const environmentIds = new Set(removed.map((target) => target.environmentId));
   return {
     ...document,
     profiles: document.profiles.filter((value) => !connectionIds.has(value.connectionId)),
     credentials: document.credentials.filter((value) => !connectionIds.has(value.connectionId)),
+    remoteDpopTokens: relayRemoved
+      ? document.remoteDpopTokens.filter((value) => !environmentIds.has(value.environmentId))
+      : document.remoteDpopTokens,
   };
 }
 
-function catalogRoutes(
+export function catalogRoutes(
   document: ConnectionCatalogDocument,
   environmentId: EnvironmentId,
-): ReadonlyArray<LiveConnectionTarget> {
-  return document.targets
-    .filter((target) => target.environmentId === environmentId)
-    .filter((target) => target._tag !== "RelayConnectionTarget");
+): ReadonlyArray<PersistedConnectionTarget> {
+  return document.targets.filter((target) => target.environmentId === environmentId);
 }
 
 /**
@@ -125,9 +132,17 @@ export function setRoutesInCatalog(
       ? others.length
       : document.targets.slice(0, firstIndex).filter((t) => t.environmentId !== environmentId)
           .length;
+  const keptRouteIds = new Set(routes.map(connectionRouteId));
+  const lastConnectedRoutes =
+    document.lastConnectedRoutes === undefined
+      ? undefined
+      : document.lastConnectedRoutes.filter(
+          (entry) => entry.environmentId !== environmentId || keptRouteIds.has(entry.routeId),
+        );
   return {
     ...removeRouteMetadata(document, dropped),
     targets: [...others.slice(0, insertAt), ...routes, ...others.slice(insertAt)],
+    ...(lastConnectedRoutes === undefined ? {} : { lastConnectedRoutes }),
   };
 }
 
@@ -137,9 +152,18 @@ export function registerConnectionInCatalog(
   routes: ReadonlyArray<PersistedConnectionTarget> = [registration.target],
 ): ConnectionCatalogDocument {
   const environmentId = registration.target.environmentId;
-  const next = setRoutesInCatalog(document, environmentId, routes);
+  const routed = setRoutesInCatalog(document, environmentId, routes);
+  const next =
+    routed.removedEnvironmentIds?.includes(environmentId) === true
+      ? {
+          ...routed,
+          removedEnvironmentIds: routed.removedEnvironmentIds.filter((id) => id !== environmentId),
+        }
+      : routed;
 
   switch (registration._tag) {
+    case "RelayConnectionRegistration":
+      return next;
     case "BearerConnectionRegistration":
     case "SshConnectionRegistration":
       return {
@@ -157,6 +181,7 @@ export function registerConnectionInCatalog(
   }
 }
 
+/** Records the removal, so T3 Connect discovery does not add the environment back. */
 export function removeConnectionFromCatalog(
   document: ConnectionCatalogDocument,
   environmentId: EnvironmentId,
@@ -165,6 +190,15 @@ export function removeConnectionFromCatalog(
   const next = setRoutesInCatalog(document, environmentId, []);
   return {
     ...next,
+    removedEnvironmentIds: [
+      ...(next.removedEnvironmentIds ?? []).filter((id) => id !== environmentId),
+      environmentId,
+    ],
+    remoteDpopTokens: removeCatalogValue(
+      next.remoteDpopTokens,
+      (value) => value.environmentId,
+      environmentId,
+    ),
     disabledEnvironmentIds: removeCatalogValue(
       next.disabledEnvironmentIds,
       (value) => value,
@@ -200,6 +234,13 @@ export function setConnectionEnabledInCatalog(
   };
 }
 
+export function forgetRemovedConnectionsInCatalog(
+  document: ConnectionCatalogDocument,
+): ConnectionCatalogDocument {
+  if ((document.removedEnvironmentIds ?? []).length === 0) return document;
+  return { ...document, removedEnvironmentIds: [] };
+}
+
 export function setConnectionPinnedInCatalog(
   document: ConnectionCatalogDocument,
   environmentId: EnvironmentId,
@@ -217,5 +258,65 @@ export function setConnectionPinnedInCatalog(
   return {
     ...document,
     pinnedEnvironmentIds: pinned ? [...without, environmentId] : without,
+  };
+}
+
+export function lastConnectedRoutesFromCatalog(
+  document: ConnectionCatalogDocument,
+): ReadonlyMap<EnvironmentId, string> {
+  return new Map(
+    (document.lastConnectedRoutes ?? []).map((entry) => [entry.environmentId, entry.routeId]),
+  );
+}
+
+export function setLastConnectedRouteInCatalog(
+  document: ConnectionCatalogDocument,
+  environmentId: EnvironmentId,
+  routeId: string | null,
+): ConnectionCatalogDocument {
+  const existing = document.lastConnectedRoutes ?? [];
+  const current = existing.find((entry) => entry.environmentId === environmentId)?.routeId ?? null;
+  if (current === routeId) return document;
+  if (routeId === null) {
+    return {
+      ...document,
+      lastConnectedRoutes: removeCatalogValue(
+        existing,
+        (value) => value.environmentId,
+        environmentId,
+      ),
+    };
+  }
+  const hasRoute = document.targets.some(
+    (target) => target.environmentId === environmentId && connectionRouteId(target) === routeId,
+  );
+  if (!hasRoute) return document;
+  return {
+    ...document,
+    lastConnectedRoutes: replaceCatalogValue(existing, (value) => value.environmentId, {
+      environmentId,
+      routeId,
+    }),
+  };
+}
+
+export function putRemoteDpopTokenInCatalog(
+  document: ConnectionCatalogDocument,
+  token: TokenStore.RemoteDpopAccessToken,
+): ConnectionCatalogDocument {
+  const registered = document.targets.some(
+    (target) =>
+      target._tag === "RelayConnectionTarget" && target.environmentId === token.environmentId,
+  );
+  if (!registered) {
+    return document;
+  }
+  return {
+    ...document,
+    remoteDpopTokens: replaceCatalogValue(
+      document.remoteDpopTokens,
+      (value) => value.environmentId,
+      token,
+    ),
   };
 }

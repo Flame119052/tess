@@ -21,7 +21,6 @@ import type * as ProviderAdapter from "./ProviderAdapter.ts";
 import type { ProviderAuthController } from "./auth.ts";
 import type { ProviderDriverError } from "./errors.ts";
 import type { ManagedServerProvider } from "./snapshot.ts";
-import type { ProviderTessCapability } from "./tess.ts";
 import type { ProviderTextGeneration } from "./textGeneration.ts";
 import type { ProviderUsageReader } from "./usage.ts";
 
@@ -50,13 +49,11 @@ export interface ProviderInstance {
   readonly accentColor?: string | undefined;
   readonly enabled: boolean;
   readonly snapshot: ManagedServerProvider;
-  /** When ordinary refresh returns cached models before discovery finishes, check a new session for Send. */
-  readonly snapshotForRouting?: (
-    cwd: string | undefined,
-  ) => Effect.Effect<ServerProvider | undefined>;
   readonly snapshotForCwd?: (
     cwd: string,
   ) => Effect.Effect<ProviderWorkspaceSnapshot, ProviderDriverError>;
+  /** `snapshotForCwd` can return `workspaceModels`. Without it, model lookups skip the scan. */
+  readonly listsWorkspaceModels?: boolean;
   /**
    * Modes this instance offers that cannot run in `cwd`. Must stay cheap: clients ask whenever a
    * mode picker opens, so read configuration and never start the provider.
@@ -78,13 +75,13 @@ export interface ProviderInstance {
   readonly consumeResetCredit?: (
     creditId: string | undefined,
   ) => Effect.Effect<ProviderConsumeResetCreditOutcome, ProviderDriverError>;
-  readonly orchestrationAdapter: ProviderAdapter.ProviderAdapterV2["Service"];
+  readonly orchestrationAdapter: ProviderAdapter.ProviderAdapter["Service"];
   readonly textGeneration: ProviderTextGeneration;
-  /** Voice-turn capability for Tess; absent means the provider cannot run one. */
-  readonly tess?: ProviderTessCapability;
   /** Its text generation can investigate a checkout read-only, which review guides need. */
   readonly investigatesCheckout?: boolean;
   readonly auth?: ProviderAuthController;
+  /** When the login's allowance is narrower than the session credential binding. */
+  readonly usageLimitKey?: string;
   readonly acpSessionManagement?: {
     readonly listSessions: (input: {
       readonly cwd: string;

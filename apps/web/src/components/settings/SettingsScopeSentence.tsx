@@ -1,4 +1,3 @@
-import { studio } from "../desk/experiment";
 import { useAtomValue } from "@effect/atom-react";
 import { resolveEnvironmentMachineKind } from "@t3tools/contracts";
 import { fileDisplayName, foldSearchText } from "@t3tools/shared/path";
@@ -84,19 +83,10 @@ interface SettingsScopeMenuProps {
 }
 
 export function SettingsScopeSentence() {
-  const pathname = useRenderedSettingsPathname();
-  if (
-    (studio && (pathname === "/settings/tess" || pathname === "/settings/tess-machines")) ||
-    SETTINGS_DEVICE_ONLY_PATHS.has(pathname)
-  )
-    return null;
-  return <SettingsScopeControls />;
-}
-
-export function SettingsScopeControls() {
   const scope = useOptionalSettingsScope();
+  const pathname = useRenderedSettingsPathname();
   const { environments } = useEnvironments();
-  if (scope === null) return null;
+  if (scope === null || SETTINGS_DEVICE_ONLY_PATHS.has(pathname)) return null;
   const props: SettingsScopeMenuProps = {
     value: scope.search,
     singleEnvironment: scope.singleEnvironment,
@@ -115,9 +105,7 @@ export function SettingsScopeControls() {
       {onEnvironment && hasCheckouts ? (
         <T context="settings scope sentence; each variable is a menu">
           <span className="flex min-w-0 flex-wrap items-center gap-1.5">
-            <span className={studio ? "shrink-0 max-lg:sr-only" : "shrink-0"}>
-              Applying settings for
-            </span>
+            <span className="shrink-0">Applying settings for</span>
             <Var>{project}</Var>
           </span>
           <span className="flex min-w-0 flex-wrap items-center gap-1.5">
@@ -132,9 +120,7 @@ export function SettingsScopeControls() {
       ) : onEnvironment ? (
         <T context="settings scope sentence; each variable is a menu">
           <span className="flex min-w-0 flex-wrap items-center gap-1.5">
-            <span className={studio ? "shrink-0 max-lg:sr-only" : "shrink-0"}>
-              Applying settings for
-            </span>
+            <span className="shrink-0">Applying settings for</span>
             <Var>{project}</Var>
           </span>
           <span className="flex min-w-0 flex-wrap items-center gap-1.5">
@@ -145,9 +131,7 @@ export function SettingsScopeControls() {
       ) : hasCheckouts ? (
         <T context="settings scope sentence; each variable is a menu">
           <span className="flex min-w-0 flex-wrap items-center gap-1.5">
-            <span className={studio ? "shrink-0 max-lg:sr-only" : "shrink-0"}>
-              Applying settings for
-            </span>
+            <span className="shrink-0">Applying settings for</span>
             <Var>{project}</Var>
           </span>
           <span className="flex min-w-0 flex-wrap items-center gap-1.5">
@@ -162,9 +146,7 @@ export function SettingsScopeControls() {
       ) : (
         <T context="settings scope sentence; each variable is a menu">
           <span className="flex min-w-0 flex-wrap items-center gap-1.5">
-            <span className={studio ? "shrink-0 max-lg:sr-only" : "shrink-0"}>
-              Applying settings for
-            </span>
+            <span className="shrink-0">Applying settings for</span>
             <Var>{project}</Var>
           </span>
           <span className="flex min-w-0 flex-wrap items-center gap-1.5">
@@ -220,7 +202,9 @@ function ScopeOptionLabel({
         }
         description={
           option.secondary ? (
-            <span className="truncate text-xs text-muted-foreground">{option.secondary}</span>
+            <span dir="ltr" className="truncate text-xs text-muted-foreground">
+              {option.secondary}
+            </span>
           ) : null
         }
       />

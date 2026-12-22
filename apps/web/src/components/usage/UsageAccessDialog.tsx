@@ -197,7 +197,7 @@ function UsageAccessTitle() {
 }
 
 function UsageAccessIntro() {
-  return <T>Tess reads these from each agent, system-wide. Pick which agents to allow.</T>;
+  return <T>T3 Code reads these from each agent, system-wide. Pick which agents to allow.</T>;
 }
 
 function UsageAccessActions({ choices }: { readonly choices: UsageAccessChoices }) {
@@ -253,23 +253,7 @@ export function UsageAccessQuestion({
   );
 }
 
-export function UsageAccessNotice({ prompts }: { readonly prompts: readonly UsageAccessPrompt[] }) {
-  const [open, setOpen] = useState(false);
-  const gt = useGT();
-  return (
-    <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-      <span>{gt`Some providers aren’t included in these totals.`}</span>
-      <Button
-        variant="outline"
-        size="xs"
-        onClick={() => setOpen(true)}
-      >{gt`Review usage access`}</Button>
-      {open ? <UsageAccessDialog prompts={prompts} onOpenChange={setOpen} /> : null}
-    </div>
-  );
-}
-
-/** Closing without an answer keeps the choice available. */
+/** Asks for one agent from outside the Usage page. Closing without an answer asks again next time. */
 export function UsageAccessDialog({
   prompts,
   onOpenChange,

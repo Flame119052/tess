@@ -677,14 +677,16 @@ class LocalFileSpan implements Tracer.Span {
     };
     this.delegate.end(endTime, redactExitCredentials(traceExit));
 
-    if (this.sampled && !(this.sampleRoutineSpans && this.isSampledSpan(endTime, traceExit))) {
+    if (this.sampled && !(this.sampleRoutineSpans && this.isDroppableRoutine(endTime, traceExit))) {
       this.push(spanToTraceRecord(this));
     }
   }
 
   // Keyed per span: background fibers share the boot trace, and recurring ticks reuse one parent span.
-  private isSampledSpan(endTime: bigint, exit: Exit.Exit<unknown, unknown>): boolean {
+  private isDroppableRoutine(endTime: bigint, exit: Exit.Exit<unknown, unknown>): boolean {
     return (
+      (this.attributes.get("db.system.name") === "sqlite" ||
+        this.attributes.get(ROUTINE_ATTRIBUTE) === true) &&
       ExitRuntime.isSuccess(exit) &&
       this.events.length === 0 &&
       endTime - this.status.startTime < SLOW_ROUTINE_SPAN_NANOS &&

@@ -11,7 +11,6 @@ import {
   AuthClientMetadataDeviceType,
   AuthEnvironmentScopes,
   AuthSessionId,
-  EnvironmentId,
   ServerAuthSessionMethod,
 } from "@t3tools/contracts";
 
@@ -54,8 +53,6 @@ export const CreateAuthSessionInput = Schema.Struct({
   issuedAt: Schema.DateTimeUtcFromString,
   expiresAt: Schema.DateTimeUtcFromString,
   proofKeyThumbprint: Schema.optionalKey(Schema.String),
-  /** The environment a peer-link session was minted for, when it is one. */
-  peerEnvironmentId: Schema.optionalKey(EnvironmentId),
 });
 export type CreateAuthSessionInput = typeof CreateAuthSessionInput.Type;
 
@@ -105,13 +102,6 @@ export const RevokeAuthSessionsByProofKeyInput = Schema.Struct({
 });
 export type RevokeAuthSessionsByProofKeyInput = typeof RevokeAuthSessionsByProofKeyInput.Type;
 
-export const RevokeAuthSessionsByPeerEnvironmentInput = Schema.Struct({
-  peerEnvironmentId: EnvironmentId,
-  revokedAt: Schema.DateTimeUtcFromString,
-});
-export type RevokeAuthSessionsByPeerEnvironmentInput =
-  typeof RevokeAuthSessionsByPeerEnvironmentInput.Type;
-
 export const SetAuthSessionLastConnectedAtInput = Schema.Struct({
   sessionId: AuthSessionId,
   lastConnectedAt: Schema.DateTimeUtcFromString,
@@ -154,9 +144,6 @@ export class AuthSessionRepository extends Context.Service<
     ) => Effect.Effect<Option.Option<string>, AuthSessionRepositoryError>;
     readonly revokeByProofKey: (
       input: RevokeAuthSessionsByProofKeyInput,
-    ) => Effect.Effect<ReadonlyArray<AuthSessionId>, AuthSessionRepositoryError>;
-    readonly revokeByPeerEnvironment: (
-      input: RevokeAuthSessionsByPeerEnvironmentInput,
     ) => Effect.Effect<ReadonlyArray<AuthSessionId>, AuthSessionRepositoryError>;
   }
 >()("t3/persistence/AuthSessions/AuthSessionRepository") {}
@@ -256,8 +243,7 @@ export const make = Effect.gen(function* () {
           issued_at,
           expires_at,
           revoked_at,
-          proof_key_thumbprint,
-          peer_environment_id
+          proof_key_thumbprint
         )
         VALUES (
           ${input.sessionId},
@@ -273,8 +259,7 @@ export const make = Effect.gen(function* () {
           ${input.issuedAt},
           ${input.expiresAt},
           NULL,
-          ${input.proofKeyThumbprint ?? null},
-          ${input.peerEnvironmentId ?? null}
+          ${input.proofKeyThumbprint ?? null}
         )
         ${ignoreExisting ? sql`ON CONFLICT(session_id) DO NOTHING` : sql``}
       `,
@@ -412,19 +397,6 @@ export const make = Effect.gen(function* () {
         UPDATE auth_sessions
         SET revoked_at = ${revokedAt}
         WHERE proof_key_thumbprint = ${proofKeyThumbprint}
-          AND revoked_at IS NULL
-        RETURNING session_id AS "sessionId"
-      `,
-  });
-
-  const revokeByPeerEnvironmentRows = SqlSchema.findAll({
-    Request: RevokeAuthSessionsByPeerEnvironmentInput,
-    Result: Schema.Struct({ sessionId: AuthSessionId }),
-    execute: ({ peerEnvironmentId, revokedAt }) =>
-      sql`
-        UPDATE auth_sessions
-        SET revoked_at = ${revokedAt}
-        WHERE peer_environment_id = ${peerEnvironmentId}
           AND revoked_at IS NULL
         RETURNING session_id AS "sessionId"
       `,
@@ -614,19 +586,6 @@ export const make = Effect.gen(function* () {
       Effect.map((rows) => rows.map((row) => row.sessionId)),
     );
 
-  const revokeByPeerEnvironment: AuthSessionRepository["Service"]["revokeByPeerEnvironment"] = (
-    input,
-  ) =>
-    revokeByPeerEnvironmentRows(input).pipe(
-      Effect.mapError(
-        toPersistenceSqlOrDecodeError(
-          "AuthSessionRepository.revokeByPeerEnvironment:query",
-          "AuthSessionRepository.revokeByPeerEnvironment:decodeRows",
-        ),
-      ),
-      Effect.map((rows) => rows.map((row) => row.sessionId)),
-    );
-
   return {
     create,
     createReplacingActive,
@@ -639,7 +598,6 @@ export const make = Effect.gen(function* () {
     setLastConnectedAt,
     getProofKeyThumbprint,
     revokeByProofKey,
-    revokeByPeerEnvironment,
   } satisfies AuthSessionRepository["Service"];
 });
 

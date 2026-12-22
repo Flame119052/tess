@@ -3,11 +3,6 @@ import {
   HttpQuotaResponse,
   UsageLimitSourceError,
   type UsageLimitSourceConsumeResetCreditInput,
-  type UsageLimitSourceRemoveAccountInput,
-  type UsageLimitSourceSignInCheckInput,
-  type UsageLimitSourceSignInCheckResult,
-  type UsageLimitSourceSignInStartInput,
-  type UsageLimitSourceSignInStartResult,
   type ProviderConsumeResetCreditResult,
   type ProviderDriverKind,
   type ServerSettings,
@@ -17,15 +12,14 @@ import {
   type UsageLimitSourceSnapshot,
 } from "@t3tools/contracts";
 import { resolveServerBackgroundActivitySettings } from "@t3tools/shared/backgroundActivitySettings";
-import { hubRoutes } from "@t3tools/shared/usageLimits";
+import { hubRoutes, windowLimitsModel } from "@t3tools/shared/usageLimits";
 import * as Context from "effect/Context";
-import * as Digest from "effect/crypto/Digest";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
-import * as Hex from "effect/encoding/Hex";
 import * as Layer from "effect/Layer";
 import * as PubSub from "effect/PubSub";
+import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
@@ -38,8 +32,6 @@ import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretReso
 import * as SecretResolverLayer from "../secrets/SecretResolver.ts";
 import { resolveSettingsSecrets } from "../secrets/settingsSecretValue.ts";
 import * as Settings from "../serverSettings.ts";
-import { forkParked } from "../serverActivation.ts";
-import { windowLimitsModel } from "../provider/claudeUsageLimits.ts";
 import { makeCliproxyApi } from "./cliproxyApi.ts";
 
 const decodeHttpQuotaJson = Schema.decodeUnknownEffect(Schema.fromJsonString(HttpQuotaResponse));
@@ -78,15 +70,6 @@ export class UsageLimitSources extends Context.Service<
     readonly consumeResetCredit: (
       input: UsageLimitSourceConsumeResetCreditInput,
     ) => Effect.Effect<ProviderConsumeResetCreditResult, UsageLimitSourceError>;
-    readonly startHubSignIn: (
-      input: UsageLimitSourceSignInStartInput,
-    ) => Effect.Effect<UsageLimitSourceSignInStartResult, UsageLimitSourceError>;
-    readonly checkHubSignIn: (
-      input: UsageLimitSourceSignInCheckInput,
-    ) => Effect.Effect<UsageLimitSourceSignInCheckResult, UsageLimitSourceError>;
-    readonly removeHubAccount: (
-      input: UsageLimitSourceRemoveAccountInput,
-    ) => Effect.Effect<void, UsageLimitSourceError>;
   }
 >()("t3/usage/UsageLimitSources") {}
 
@@ -105,39 +88,36 @@ function sourceLabel(id: string, config: UsageLimitSourceConfig): string {
  * (see ServerProviderUsageLimits); a reading with none to keep stays listed as unreadable.
  */
 function keepLastGoodReadings(
-  previous: UsageLimitSourceSnapshot | undefined,
-  next: UsageLimitSourceSnapshot,
-): UsageLimitSourceSnapshot {
-  if (!previous || previous.accounts.length === 0) return next;
-  let previousByKey: Map<string, UsageLimitSourceSnapshot["accounts"][number]> | undefined;
-  return {
-    ...next,
-    accounts: next.accounts.map((account) => {
-      if (account.usageLimits.unavailable?.reason !== "probeFailed") return account;
-      // Without a listed login, a reused auth file name cannot be told apart from the old one.
-      if (account.email === undefined && account.workspaceId === undefined) return account;
-      if (previousByKey === undefined) {
-        previousByKey = new Map();
-        for (let i = 0; i < previous.accounts.length; i += 1) {
-          const candidate = previous.accounts[i]!;
-          const key = `${candidate.id}\0${candidate.driver}\0${candidate.email ?? ""}\0${candidate.workspaceId ?? ""}`;
-          if (!previousByKey.has(key)) previousByKey.set(key, candidate);
-        }
-      }
-      const key = `${account.id}\0${account.driver}\0${account.email ?? ""}\0${account.workspaceId ?? ""}`;
-      const last = previousByKey.get(key);
-      if (
-        !last ||
-        last.email !== account.email ||
-        last.workspaceId !== account.workspaceId ||
-        last.usageLimits.unavailable
-      ) {
-        return account;
-      }
-      // Only the reading is lent; an unread model list stays unknown.
-      return { ...account, usageLimits: last.usageLimits };
-    }),
-  };
+  previous: ReadonlyArray<UsageLimitSourceSnapshot>,
+  next: ReadonlyArray<UsageLimitSourceSnapshot>,
+): ReadonlyArray<UsageLimitSourceSnapshot> {
+  return next.map((source) => {
+    // Auth file names can be reused, so only the same hub and login may lend a reading.
+    const before = previous.find(
+      (candidate) => candidate.id === source.id && candidate.endpoint === source.endpoint,
+    );
+    if (!before) return source;
+    return {
+      ...source,
+      accounts: source.accounts.map((account) => {
+        if (account.usageLimits.unavailable?.reason !== "probeFailed") return account;
+        // Without a listed login, a reused auth file name cannot be told apart from the old one.
+        if (account.email === undefined && account.workspaceId === undefined) return account;
+        const last = before.accounts.find(
+          (candidate) =>
+            candidate.id === account.id &&
+            candidate.driver === account.driver &&
+            // Fingerprinted Antigravity readings omit the listed identity, so they are never lent.
+            candidate.usageLimits.credentialFingerprint === undefined &&
+            candidate.email === account.email &&
+            candidate.workspaceId === account.workspaceId,
+        );
+        if (!last || last.usageLimits.unavailable) return account;
+        // Only the reading is lent; an unread model list stays unknown.
+        return { ...last, models: account.models };
+      }),
+    };
+  });
 }
 
 function samePlainValue(left: unknown, right: unknown): boolean {
@@ -187,11 +167,12 @@ function missingManagementKey(config: UsageLimitSourceConfig): string {
     : "Could not read the management key from its secret provider.";
 }
 
+// Each hub read makes management calls for every account, so minute-long health checks read it less often.
+const HUB_AUTOMATIC_READ_INTERVAL_MS = 5 * 60_000;
+
 /** @public */
 export const make = Effect.gen(function* () {
   const api = yield* makeCliproxyApi;
-  const digest = yield* Digest.Digest;
-  const hubKeys = new Map<UsageLimitSourceId, string>();
   const http = yield* HttpClient.HttpClient;
   const settingsService = yield* Settings.ServerSettingsService;
   const secrets = yield* SecretResolver.SecretResolver;
@@ -266,35 +247,19 @@ export const make = Effect.gen(function* () {
     if (managementKey.length === 0) {
       return { ...base, accounts: [], error: missingManagementKey(config) };
     }
-    const keyFingerprint = yield* digest
-      .digest(Digest.sha256, new TextEncoder().encode(managementKey))
-      .pipe(Effect.map(Hex.encode), Effect.option);
-    const previous =
-      keyFingerprint._tag === "Some" && hubKeys.get(id) === keyFingerprint.value
-        ? (yield* Ref.get(stateRef)).find(
-            (source) =>
-              source.id === id &&
-              source.kind === "cliproxy" &&
-              source.endpoint !== undefined &&
-              source.endpoint === base.endpoint,
-          )
-        : undefined;
     const accounts = yield* api
       .readAccounts({ url: config.url, managementKey })
       .pipe(Effect.result);
     if (accounts._tag === "Failure") {
       yield* Effect.logDebug("usage limit source read failed", { id, cause: accounts.failure });
-      return { ...base, accounts: previous?.accounts ?? [], error: accounts.failure.detail };
+      return { ...base, accounts: [], error: accounts.failure.detail };
     }
-    if (keyFingerprint._tag === "Some") hubKeys.set(id, keyFingerprint.value);
-    else hubKeys.delete(id);
-    return keepLastGoodReadings(previous, {
+    const { unreadProviders } = accounts.success;
+    return {
       ...base,
       accounts: accounts.success.accounts,
-      ...(accounts.success.unreadProviders.length > 0
-        ? { unreadProviders: accounts.success.unreadProviders }
-        : {}),
-    });
+      ...(unreadProviders.length > 0 ? { unreadProviders } : {}),
+    };
   });
 
   const publish = Effect.fn("UsageLimitSources.publish")(function* (
@@ -308,34 +273,46 @@ export const make = Effect.gen(function* () {
 
   // Serialize refreshes so slow old-settings reads cannot resurrect removed sources after newer refreshes.
   const refreshLock = yield* Semaphore.make(1);
-  const refresh = Effect.gen(function* () {
-    const settings = yield* settingsService.getSettings.pipe(
-      Effect.orElseSucceed((): ServerSettings | null => null),
-    );
-    const entries = Object.entries(settings?.usageLimitSources ?? {}).filter(
-      ([, config]) => config.enabled,
-    );
-    const snapshots = yield* Effect.forEach(
-      entries,
-      ([id, config]) => readSource(id as UsageLimitSourceId, config),
-      { concurrency: "unbounded" },
-    );
-    for (const id of hubKeys.keys()) {
-      if (!snapshots.some((source) => source.id === id && source.kind === "cliproxy")) {
-        hubKeys.delete(id);
-      }
-    }
-    yield* publish(snapshots);
-  }).pipe(refreshLock.withPermits(1), Effect.ignoreCause({ log: true }));
+  const refreshSources = Effect.fn("UsageLimitSources.refresh")(
+    function* (automatic: boolean) {
+      const settings = yield* settingsService.getSettings.pipe(
+        Effect.orElseSucceed((): ServerSettings | null => null),
+      );
+      const entries = Object.entries(settings?.usageLimitSources ?? {}).filter(
+        ([, config]) => config.enabled,
+      );
+      const previous = yield* Ref.get(stateRef);
+      const now = DateTime.toEpochMillis(yield* DateTime.now);
+      const snapshots = yield* Effect.forEach(
+        entries,
+        ([id, config]) => {
+          const last =
+            automatic && config.kind === "cliproxy"
+              ? previous.find((source) => source.id === id)
+              : undefined;
+          return last && now - Date.parse(last.checkedAt) < HUB_AUTOMATIC_READ_INTERVAL_MS
+            ? Effect.succeed(last)
+            : readSource(id as UsageLimitSourceId, config);
+        },
+        { concurrency: "unbounded" },
+      );
+      yield* publish(keepLastGoodReadings(yield* Ref.get(stateRef), snapshots));
+    },
+    refreshLock.withPermits(1),
+    Effect.ignoreCause({ log: true }),
+  );
+  const refresh = refreshSources(false);
+  const automaticRefresh = refreshSources(true);
 
-  const enabledHub = Effect.fn("UsageLimitSources.enabledHub")(function* (
-    sourceId: UsageLimitSourceId,
+  // Shares the refresh lock so a stale in-flight read cannot overwrite a redemption.
+  const consumeResetCredit = Effect.fn("UsageLimitSources.consumeResetCredit")(function* (
+    input: UsageLimitSourceConsumeResetCreditInput,
   ) {
     const settings = yield* settingsService.getSettings.pipe(
       // oxlint-disable-next-line t3code/require-error-cause -- RPC wire error with no cause field; clients show only this detail
       Effect.mapError(() => new UsageLimitSourceError({ detail: "Could not read hub settings." })),
     );
-    const config = settings.usageLimitSources[sourceId];
+    const config = settings.usageLimitSources[input.sourceId];
     if (!config?.enabled || config.kind !== "cliproxy") {
       return yield* new UsageLimitSourceError({
         detail: "The usage limit source is missing or disabled.",
@@ -345,59 +322,38 @@ export const make = Effect.gen(function* () {
     if (managementKey.length === 0) {
       return yield* new UsageLimitSourceError({ detail: missingManagementKey(config) });
     }
-    return { config, hub: { url: config.url, managementKey } };
-  });
-
-  // A change to the hub's accounts must not be undone by a refused re-read.
-  const republish = Effect.fn("UsageLimitSources.republish")(function* (
-    sourceId: UsageLimitSourceId,
-    config: UsageLimitSourceConfig,
-  ) {
-    const snapshot = yield* readSource(sourceId, config);
+    const result = yield* api.consume(
+      { url: config.url, managementKey },
+      input.accountId,
+      input.creditId,
+    );
+    // A redemption changes the reading, so a refused re-read must not bring back the one before it.
+    const snapshot = yield* readSource(input.sourceId, config);
     const previous = yield* Ref.get(stateRef);
-    yield* publish(previous.map((source) => (source.id === sourceId ? snapshot : source)));
-  });
-
-  // Shares the refresh lock so a stale in-flight read cannot overwrite a redemption.
-  const consumeResetCredit = Effect.fn("UsageLimitSources.consumeResetCredit")(function* (
-    input: UsageLimitSourceConsumeResetCreditInput,
-  ) {
-    const { config, hub } = yield* enabledHub(input.sourceId);
-    const result = yield* api.consume(hub, input.accountId, input.creditId);
-    yield* republish(input.sourceId, config);
+    yield* publish(previous.map((source) => (source.id === input.sourceId ? snapshot : source)));
     return result;
-  }, refreshLock.withPermits(1));
-
-  const startHubSignIn = Effect.fn("UsageLimitSources.startHubSignIn")(function* (
-    input: UsageLimitSourceSignInStartInput,
-  ) {
-    const { hub } = yield* enabledHub(input.sourceId);
-    return yield* api.startSignIn(hub);
-  });
-
-  const checkHubSignIn = Effect.fn("UsageLimitSources.checkHubSignIn")(function* (
-    input: UsageLimitSourceSignInCheckInput,
-  ) {
-    const { config, hub } = yield* enabledHub(input.sourceId);
-    const result = yield* api.checkSignIn(hub, input.state, input.redirectUrl);
-    if (result.status === "complete") {
-      yield* republish(input.sourceId, config).pipe(refreshLock.withPermits(1));
-    }
-    return result;
-  });
-
-  const removeHubAccount = Effect.fn("UsageLimitSources.removeHubAccount")(function* (
-    input: UsageLimitSourceRemoveAccountInput,
-  ) {
-    const { config, hub } = yield* enabledHub(input.sourceId);
-    yield* api.removeAccount(hub, input.accountId, input.email);
-    yield* republish(input.sourceId, config);
   }, refreshLock.withPermits(1));
 
   const emptyWatchedSettings = {
     usageLimitSources: {} as ServerSettings["usageLimitSources"],
   };
-  const settingsChanges = yield* settingsService.subscribeChanges;
+  const intervalOf = (settings: ServerSettings) =>
+    Duration.toMillis(
+      resolveServerBackgroundActivitySettings(settings).providerHealthRefreshInterval,
+    );
+  const intervalChanges = yield* Queue.sliding<void>(1);
+  const lastInterval = yield* Ref.make<number | undefined>(undefined);
+  const settingsChanges = (yield* settingsService.subscribeChanges).pipe(
+    Stream.tap((settings) =>
+      Ref.getAndSet(lastInterval, intervalOf(settings)).pipe(
+        Effect.flatMap((previous) =>
+          previous === intervalOf(settings)
+            ? Effect.void
+            : Queue.offer(intervalChanges, undefined).pipe(Effect.asVoid),
+        ),
+      ),
+    ),
+  );
   yield* Stream.concat(
     Stream.fromEffect(
       settingsService.getSettings.pipe(
@@ -421,26 +377,30 @@ export const make = Effect.gen(function* () {
   );
   yield* Effect.forever(
     interval.pipe(
-      Effect.flatMap((wait) => Effect.sleep(Duration.isPositive(wait) ? wait : "60 seconds")),
-      Effect.andThen(interval),
+      Effect.tap((wait) => Ref.set(lastInterval, Duration.toMillis(wait))),
+      Effect.flatMap((wait) =>
+        // oxlint-disable-next-line effecttsgo/race-first-with-sleep-to-timeout -- races the interval against a settings-change signal, not a timeout
+        Effect.raceFirst(
+          Effect.sleep(Duration.isPositive(wait) ? wait : "60 seconds").pipe(Effect.as(true)),
+          Queue.take(intervalChanges).pipe(Effect.as(false)),
+        ),
+      ),
+      Effect.flatMap((elapsed) => (elapsed ? interval : Effect.succeed(Duration.zero))),
       Effect.flatMap((current) =>
         Duration.isPositive(current)
           ? backgroundPolicy.shouldRunScopeWork({ type: "provider-status" })
           : Effect.succeed(false),
       ),
-      Effect.flatMap((shouldRun) => (shouldRun ? refresh : Effect.void)),
+      Effect.flatMap((shouldRun) => (shouldRun ? automaticRefresh : Effect.void)),
       Effect.ignoreCause({ log: true }),
     ),
-  ).pipe(forkParked);
+  ).pipe(Effect.forkScoped);
 
-  yield* forkParked(refresh);
+  yield* refresh.pipe(Effect.forkScoped);
 
   return {
     current: Ref.get(stateRef),
     consumeResetCredit,
-    startHubSignIn,
-    checkHubSignIn,
-    removeHubAccount,
     refresh,
     get streamChanges() {
       return Stream.unwrap(

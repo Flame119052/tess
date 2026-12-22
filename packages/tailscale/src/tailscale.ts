@@ -149,20 +149,9 @@ const TailscaleStatusSelf = Schema.Struct({
   CapMap: Schema.optional(Schema.Unknown),
 });
 
-const TailscalePeerJson = Schema.Struct({
-  ID: Schema.optional(Schema.Unknown),
-  HostName: Schema.optional(Schema.Unknown),
-  DNSName: Schema.optional(Schema.Unknown),
-  OS: Schema.optional(Schema.Unknown),
-  TailscaleIPs: Schema.optional(Schema.Unknown),
-  Online: Schema.optional(Schema.Unknown),
-  Tags: Schema.optional(Schema.Unknown),
-});
-
 const TailscaleStatusJson = Schema.Struct({
   BackendState: Schema.optional(Schema.Unknown),
   Self: Schema.optional(TailscaleStatusSelf),
-  Peer: Schema.optional(Schema.Unknown),
 });
 
 export type TailscaleStatusJson = typeof TailscaleStatusJson.Type;
@@ -253,84 +242,6 @@ export const parseTailscaleStatus = (
     }),
   );
 
-export type TailscaleNodePlatform =
-  | "macos"
-  | "windows"
-  | "linux"
-  | "server"
-  | "box"
-  | "phone_or_tablet"
-  | "unknown";
-
-export interface TailscalePeerNode {
-  readonly nodeId: string;
-  readonly hostName: string;
-  readonly tailscaleName: string;
-  readonly os: string;
-  readonly platform: TailscaleNodePlatform;
-  readonly addresses: readonly string[];
-  readonly online: boolean;
-  readonly isSelf: boolean;
-  readonly tags: readonly string[];
-}
-
-export function tailscaleNodePlatform(
-  os: string,
-  tags: readonly string[] = [],
-): TailscaleNodePlatform {
-  const value = os.toLowerCase();
-  if (value.includes("ios") || value.includes("android")) return "phone_or_tablet";
-  if (value.includes("macos") || value.includes("darwin")) return "macos";
-  if (value.includes("windows")) return "windows";
-  if (value.includes("linux"))
-    return tags.some((tag) => tag.includes("server")) ? "server" : "linux";
-  if (value.length === 0) return "unknown";
-  return "box";
-}
-
-const decodeTailscalePeer = Schema.decodeUnknownSync(TailscalePeerJson);
-
-const peerNodesFromStatus = (parsed: TailscaleStatusJson): readonly TailscalePeerNode[] => {
-  const rawPeers = parsed.Peer;
-  if (typeof rawPeers !== "object" || rawPeers === null || Array.isArray(rawPeers)) return [];
-  const nodes: TailscalePeerNode[] = [];
-  for (const value of Object.values(rawPeers)) {
-    const peer = decodeTailscalePeer(value);
-    const strings = (input: unknown) =>
-      Array.isArray(input) ? input.filter((x): x is string => typeof x === "string") : [];
-    const hostName =
-      typeof peer.HostName === "string" && peer.HostName.trim().length > 0
-        ? peer.HostName.trim()
-        : "unknown";
-    const dnsName =
-      typeof peer.DNSName === "string" ? peer.DNSName.trim().replace(/\.$/u, "") : hostName;
-    const tags = strings(peer.Tags);
-    const os = typeof peer.OS === "string" ? peer.OS : "";
-    nodes.push({
-      nodeId: typeof peer.ID === "string" && peer.ID.length > 0 ? peer.ID : dnsName,
-      hostName,
-      tailscaleName: dnsName,
-      os,
-      platform: tailscaleNodePlatform(os, tags),
-      addresses: strings(peer.TailscaleIPs),
-      online: peer.Online === true,
-      isSelf: false,
-      tags,
-    });
-  }
-  return nodes;
-};
-
-export const parseTailscalePeers = (
-  rawStatusJson: string,
-): Effect.Effect<readonly TailscalePeerNode[], TailscaleStatusParseError> =>
-  decodeTailscaleStatusJson(rawStatusJson).pipe(
-    Effect.mapError((cause) => new TailscaleStatusParseError({ cause })),
-    Effect.map((parsed) =>
-      peerNodesFromStatus(parsed).filter((node) => node.platform !== "phone_or_tablet"),
-    ),
-  );
-
 const readTailscaleOutput = Effect.fn("tailscale.readTailscaleOutput")(function* (
   subcommand: "status" | "serve" | "debug",
   args: readonly string[],
@@ -399,11 +310,6 @@ export const readTailscaleStatus = readTailscaleOutput("status", ["status", "--j
   Effect.flatMap(parseTailscaleStatus),
 );
 
-/** Read-only tailnet peer discovery. This only runs `tailscale status --json`; it never mutates Tailscale state. */
-export const readTailscalePeers = readTailscaleOutput("status", ["status", "--json"]).pipe(
-  Effect.flatMap(parseTailscalePeers),
-);
-
 const TailscaleExitNodeJson = Schema.Struct({
   ExitNodeStatus: Schema.optional(Schema.Struct({ Online: Schema.optional(Schema.Unknown) })),
   Peer: Schema.optional(
@@ -431,7 +337,7 @@ export interface TailscaleExitNode {
  * `ExitNodeStatus` is present only while an exit node is in use, but it has no
  * name. The name comes from the peer marked `ExitNode: true`.
  */
-export const parseTailscaleExitNode = (
+const parseTailscaleExitNode = (
   rawStatusJson: string,
 ): Effect.Effect<TailscaleExitNode | null, TailscaleStatusParseError> =>
   decodeTailscaleExitNodeJson(rawStatusJson).pipe(
@@ -450,6 +356,10 @@ export const parseTailscaleExitNode = (
       };
     }),
   );
+
+export const readTailscaleExitNode = readTailscaleOutput("status", ["status", "--json"]).pipe(
+  Effect.flatMap(parseTailscaleExitNode),
+);
 
 const TailscalePrefsJson = Schema.Struct({
   RunSSH: Schema.optional(Schema.Unknown),
@@ -878,11 +788,19 @@ export const manageTailscaleServe = Effect.fn("tailscale.manageTailscaleServe")(
   };
   const target = { host: route.localHost, port: route.localPort };
 
+  const platform = yield* HostProcess.Platform;
+  // A repair can publish after a failed startup. An interrupted publish may also have taken effect.
+  let mayOwnRoute = false;
+  const readHolder = readTailscaleServeRootHolder(route.servePort, target).pipe(
+    Effect.tap((holder) =>
+      Effect.sync(() => {
+        if (holder !== "other") mayOwnRoute = true;
+      }),
+    ),
+  );
   const configured = yield* Effect.acquireRelease(
     Effect.gen(function* () {
-      const holder = yield* readTailscaleServeRootHolder(route.servePort, target).pipe(
-        Effect.orElseSucceed(() => "unreadable" as const),
-      );
+      const holder = yield* readHolder.pipe(Effect.orElseSucceed(() => "unreadable" as const));
       if (holder === "other" || holder === "unreadable") {
         yield* Effect.logWarning(
           holder === "other"
@@ -905,6 +823,11 @@ export const manageTailscaleServe = Effect.fn("tailscale.manageTailscaleServe")(
           }),
         ),
         Effect.catch((cause) => {
+          // A route an earlier run left on this port already reaches this server. Setting it
+          // again can fail, e.g. without a Tailscale operator, while the route still serves.
+          if (holder === "ours") {
+            return Effect.succeed({ route, published: true });
+          }
           // Only an install that cannot proxy to this host fails the same way every time.
           const permanent =
             cause._tag === "TailscaleCommandExitError" &&
@@ -919,7 +842,7 @@ export const manageTailscaleServe = Effect.fn("tailscale.manageTailscaleServe")(
       );
     }),
     (active) =>
-      active
+      active && mayOwnRoute
         ? Effect.all([readTailscaleServeRoutesTo(target), readTailscaleStatus], {
             concurrency: 2,
           }).pipe(
@@ -952,6 +875,10 @@ export const manageTailscaleServe = Effect.fn("tailscale.manageTailscaleServe")(
                     },
                   ),
             ),
+            // Bound the entire macOS cleanup, including "off". Windows needs longer to start the CLI.
+            platform === "darwin"
+              ? (cleanup) => cleanup.pipe(Effect.interruptible, Effect.timeout("750 millis"))
+              : (cleanup) => cleanup,
             Effect.catch((cause) =>
               Effect.logWarning("Failed to disable Tailscale Serve", {
                 cause,
@@ -967,7 +894,7 @@ export const manageTailscaleServe = Effect.fn("tailscale.manageTailscaleServe")(
   // Startup can fail to publish and the route can go stale later, so whoever finds the port
   // empty or held by a dead port takes it.
   yield* Effect.sleep(TAILSCALE_SERVE_REPAIR_INTERVAL).pipe(
-    Effect.andThen(readTailscaleServeRootHolder(configured.route.servePort, target)),
+    Effect.andThen(readHolder),
     Effect.flatMap((holder) =>
       holder === "none" || holder === "dead"
         ? ensureTailscaleServe({

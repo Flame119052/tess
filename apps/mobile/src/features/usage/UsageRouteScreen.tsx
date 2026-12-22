@@ -3,6 +3,7 @@ import { ChatGptUsageSummary } from "./ChatGptUsageSummary";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
 import { EnvironmentId, USAGE_CONTRACT_VERSION, type UsageProviderKind } from "@t3tools/contracts";
 import { type RouteProp, useIsFocused, useRoute } from "@react-navigation/native";
+import { toggleUsageProvider } from "@t3tools/client-runtime/state/usage";
 import {
   updatingProvidersLabel,
   usageEnvironmentProgress,
@@ -10,7 +11,8 @@ import {
 } from "@t3tools/client-runtime/state/usage-progress";
 import {
   isCompatibleUsageContractVersion,
-  usageChartUnit,
+  isModelCostUnknown,
+  splitOutputTokens,
   type DailyTotals,
   type MergedUsage,
 } from "@t3tools/shared/usageMerge";
@@ -23,7 +25,11 @@ import {
   formatUsd,
   makeWindow,
 } from "@t3tools/shared/usageFormat";
-import { formatUsageContractMismatch, usageSourceMessages } from "@t3tools/shared/usageFormatCopy";
+import {
+  formatUsageContractMismatch,
+  formatCacheSavings,
+  usageSourceMessages,
+} from "@t3tools/shared/usageFormatCopy";
 import {
   msg,
   T,
@@ -54,13 +60,18 @@ import { NativeWorkspaceTabActivityContext } from "../../native/v5-workspace-con
 import { useUsage, type EnvironmentUsageStatus } from "../../state/usage";
 import { SettingsSection } from "../settings/components/SettingsSection";
 import { usageAxisDayLabel, usageAxisHourLabel } from "./usageAxisLabels";
-import { UsageAccessCard, UsageAccessDisclosure, type UsageAccessPrompt } from "./UsageAccessCard";
+import { UsageAccessCard, type UsageAccessPrompt } from "./UsageAccessCard";
 import { UsageDailyChart } from "./UsageDailyChart";
 import { toggleUsageEnvironment } from "./usageEnvironmentSelection";
 import { useRefreshLimits } from "./UsageLimitsSection";
 import { UsageLimitsSection } from "./UsageLimitsPooled";
 import type { UsageChartMetric } from "./usageChartData";
-import { PROVIDER_LABEL, useProviderColors, useUsageMixColors } from "./usageProviders";
+import {
+  PROVIDER_LABEL,
+  PROVIDER_ORDER,
+  useProviderColors,
+  useUsageMixColors,
+} from "./usageProviders";
 
 type UsageView = UsageChartMetric | "limits";
 const VIEW_OPTIONS = [
@@ -152,10 +163,14 @@ function UsageScreen(props: {
   const isPast24Hours = windowDays === 1;
   const [selectedEnvironmentIds, setSelectedEnvironmentIds] =
     useState<ReadonlySet<EnvironmentId> | null>(null);
+  const [hiddenProviders, setHiddenProviders] = useState<ReadonlySet<UsageProviderKind>>(
+    () => new Set(),
+  );
   const { merged, environments, selectedEnvironments, isPending, refresh } = useUsage(
     window,
     selectedEnvironmentIds,
-    !headerOnly && view !== "limits",
+    hiddenProviders,
+    !headerOnly,
   );
   const isFocused = useIsFocused();
   const limits = useRefreshLimits(
@@ -195,7 +210,6 @@ function UsageScreen(props: {
   const refreshingRef = useRef(false);
   const showingLimits = view === "limits";
   const metric: UsageChartMetric = view === "tokens" ? "tokens" : "cost";
-  const chartUnit = usageChartUnit(metric, merged.providers);
   const progress = usageProgress(
     selectedEnvironments,
     {
@@ -241,10 +255,20 @@ function UsageScreen(props: {
   };
 
   const showEnvironmentFilter = environments.length > 0 || selectedEnvironmentIds !== null;
-  const environmentMenu = {
-    title: gt`Filter usage environments`,
+  const providerGroup = {
+    id: "providers",
+    title: gt`Providers`,
+    items: [null, ...PROVIDER_ORDER].map((provider) => ({
+      id: `provider:${provider ?? "all"}`,
+      title: provider === null ? gt`All providers` : PROVIDER_LABEL[provider],
+      selected: provider === null ? hiddenProviders.size === 0 : !hiddenProviders.has(provider),
+      onPress: () => setHiddenProviders((hidden) => toggleUsageProvider(hidden, provider)),
+    })),
+  };
+  const filterMenu = {
+    title: showingLimits ? gt`Filter usage environments` : gt`Filters`,
     icon:
-      selectedEnvironmentIds === null
+      selectedEnvironmentIds === null && (showingLimits || hiddenProviders.size === 0)
         ? ("line.3.horizontal.decrease" as const)
         : ("line.3.horizontal.decrease.circle.fill" as const),
     items: [
@@ -265,13 +289,14 @@ function UsageScreen(props: {
             toggleUsageEnvironment(selected, environments, environment.environmentId),
           ),
       })),
+      ...(showingLimits ? [] : [providerGroup]),
     ],
   };
 
   return (
     <SettingsScreen
       title={gt({ context: "screen title" })`Usage`}
-      menus={showEnvironmentFilter ? [environmentMenu] : undefined}
+      menus={showEnvironmentFilter ? [filterMenu] : undefined}
       trailing={props.headerTrailing}
       workspaceRoot={props.workspace}
     >
@@ -328,10 +353,7 @@ function UsageScreen(props: {
               entering={FadeIn.duration(160).reduceMotion(ReduceMotion.System)}
               className="gap-4"
             >
-              {!showingLimits && accessPrompts.length > 0 && merged.models.length > 0 ? (
-                <UsageAccessDisclosure prompts={accessPrompts} />
-              ) : null}
-              {!showingLimits && accessPrompts.length > 0 && merged.models.length === 0 ? (
+              {accessPrompts.length > 0 ? (
                 <UsageAccessCard prompts={accessPrompts} />
               ) : showingLimits ? (
                 <UsageLimitsSection
@@ -350,7 +372,9 @@ function UsageScreen(props: {
                       size="compact"
                     />
                   )}
-                  <ChatGptUsageSummary selectedEnvironmentIds={selectedEnvironmentIds} />
+                  {hiddenProviders.has("codex") ? null : (
+                    <ChatGptUsageSummary selectedEnvironmentIds={selectedEnvironmentIds} />
+                  )}
                   {merged.duplicateSources.length > 0 ? (
                     <Text className="text-sm text-foreground-muted">
                       <T>
@@ -381,6 +405,13 @@ function UsageScreen(props: {
                         </Text>
                       ))}
                     </View>
+                  ) : hiddenProviders.size > 0 &&
+                    merged.providers.length === 0 &&
+                    sourceMessages.length === 0 &&
+                    progress.label === null ? (
+                    <Text className="py-16 text-center text-base text-foreground-muted">
+                      <T>No activity matches these filters.</T>
+                    </Text>
                   ) : (
                     <>
                       {sourceMessages.map((message) => (
@@ -402,16 +433,12 @@ function UsageScreen(props: {
                                 fill
                                 title={
                                   isPast24Hours
-                                    ? chartUnit === "credits"
-                                      ? gt`Hourly credits`
-                                      : chartUnit === "cost"
-                                        ? gt`Hourly cost`
-                                        : gt`Hourly processed tokens`
-                                    : chartUnit === "credits"
-                                      ? gt`Daily credits`
-                                      : chartUnit === "cost"
-                                        ? gt`Daily cost`
-                                        : gt`Daily processed tokens`
+                                    ? metric === "cost"
+                                      ? gt`Hourly cost`
+                                      : gt`Hourly processed tokens`
+                                    : metric === "cost"
+                                      ? gt`Daily cost`
+                                      : gt`Daily processed tokens`
                                 }
                               />
                             </View>
@@ -510,12 +537,7 @@ function ChartCard(props: {
   const [fillHeight, setFillHeight] = useState(0);
   const height = props.fill ? Math.max(fillHeight, props.height) : props.height;
   const chart = hasActivity ? (
-    <UsageDailyChart
-      days={props.days}
-      daily={props.daily}
-      metric={usageChartUnit(metric, merged.providers)}
-      height={height}
-    />
+    <UsageDailyChart days={props.days} daily={props.daily} metric={metric} height={height} />
   ) : (
     <View style={{ height }} className="items-center justify-center">
       <Text className="text-base text-foreground-muted">
@@ -588,18 +610,6 @@ function UsageSummary({
   const gt = useGT();
   const locale = useFormattingLocale();
   const sessions = sessionLabel(merged.sessions, locale, m);
-  const qoder = merged.providers.find((row) => row.provider === "qoder");
-  const onlyQoder =
-    qoder &&
-    qoder.records > 0 &&
-    qoder.records === merged.records &&
-    qoder.unpricedRecords === qoder.records;
-  const credits =
-    qoder?.reportedCredits === undefined
-      ? null
-      : qoder.creditRecords === qoder.records
-        ? gt`${{ amount: qoder.reportedCredits.toLocaleString(locale, { maximumFractionDigits: 4 }) }} credits`
-        : gt`${{ amount: qoder.reportedCredits.toLocaleString(locale, { maximumFractionDigits: 4 }) }} credits · partial`;
   return (
     <View
       accessible
@@ -616,15 +626,12 @@ function UsageSummary({
         numberOfLines={1}
       >
         {metric === "cost"
-          ? onlyQoder
-            ? (credits ?? gt`Unpriced`)
-            : formatUsd(merged.costUsd, locale)
+          ? formatUsd(merged.costUsd, locale)
           : formatTokens(merged.totalTokens, locale)}
       </Text>
       <Text className="text-sm text-foreground-muted">
         {sessions}
-        {metric === "cost" && !onlyQoder ? ` · ${gt`API estimate`}` : null}
-        {!onlyQoder && credits ? gt` · Qoder · ${{ credits }}` : null}
+        {metric === "cost" ? ` · ${gt`API estimate`}` : null}
       </Text>
     </View>
   );
@@ -656,16 +663,10 @@ function UsageRows({
       {ordered.map((entry, index) => {
         const { provider } = entry;
         const model = "model" in entry;
-        const unpriced = entry.records > 0 && entry.unpricedRecords === entry.records;
-        const credits = entry.reportedCredits?.toLocaleString(locale, { maximumFractionDigits: 4 });
-        const amount =
-          credits !== undefined
-            ? entry.creditRecords === entry.records
-              ? gt`${{ credits }} credits`
-              : gt`${{ credits }} credits · partial`
-            : unpriced
-              ? gt({ context: "model with no known price" })`Unpriced`
-              : formatUsd(entry.costUsd, locale);
+        const unpriced = model && isModelCostUnknown(entry);
+        const amount = unpriced
+          ? gt({ context: "model with no known price" })`Unpriced`
+          : formatUsd(entry.costUsd, locale);
         const tokens = formatTokens(entry.totalTokens, locale);
         const share =
           cost && unpriced
@@ -735,6 +736,7 @@ function TotalsSection(props: {
 }) {
   const { merged } = props;
   const gt = useGT();
+  const m = useMessages();
   const locale = useFormattingLocale();
   const activePeriods = (props.isPast24Hours ? merged.hourly : merged.daily).filter(
     (period) => period.totalTokens > 0,
@@ -742,6 +744,7 @@ function TotalsSection(props: {
   const periodAverage = activePeriods === 0 ? 0 : merged.totalTokens / activePeriods;
   const observedInput = merged.uncachedInputTokens + merged.cachedInputTokens;
   const cachedShare = observedInput === 0 ? 0 : merged.cachedInputTokens / observedInput;
+  const { thinking } = splitOutputTokens(merged);
 
   return (
     <SettingsSection title={gt`Totals`}>
@@ -759,9 +762,9 @@ function TotalsSection(props: {
         <MetricCell
           columns={props.columns}
           label={gt`Cache savings`}
-          value={formatUsd(merged.costQuality.cacheSavingsUsd, locale)}
+          value={formatCacheSavings(merged.costQuality, m, locale)}
           detail={
-            merged.costUsd > 0
+            merged.costQuality.cacheSavingsStatus === "complete" && merged.costUsd > 0
               ? gt`${{
                   ratio: new Intl.NumberFormat(locale, {
                     minimumFractionDigits: 1,
@@ -795,7 +798,9 @@ function TotalsSection(props: {
           columns={props.columns}
           label={gt({ context: "output tokens" })`Output`}
           value={formatTokens(merged.outputTokens, locale)}
-          detail={gt`incl. ${{ tokens: formatTokens(merged.reasoningTokens, locale) }} reasoning`}
+          detail={
+            thinking > 0 ? gt`incl. ${{ tokens: formatTokens(thinking, locale) }} reasoning` : null
+          }
         />
         <MetricCell
           columns={props.columns}
@@ -817,6 +822,7 @@ function BreakdownSection(props: {
 }) {
   const tokens = props.metric === "tokens";
   const { categoryCost, speedCost } = props.merged;
+  const { thinking, otherOutput } = splitOutputTokens(props.merged);
   const colors = useUsageMixColors();
   const gt = useGT();
   const locale = useFormattingLocale();
@@ -837,8 +843,13 @@ function BreakdownSection(props: {
       color: colors.cacheWrite,
     },
     {
-      label: gt({ context: "output tokens" })`Output`,
-      value: tokens ? props.merged.outputTokens : categoryCost.output,
+      label: gt`Thinking`,
+      value: tokens ? thinking : 0,
+      color: colors.other,
+    },
+    {
+      label: tokens && thinking > 0 ? gt`Other output` : gt({ context: "output tokens" })`Output`,
+      value: tokens ? otherOutput : categoryCost.output,
       color: colors.output,
     },
     // Reported cost with no rates to split it, or from older servers. Below a
@@ -950,14 +961,16 @@ function ShareBar(props: {
 function MetricCell(props: {
   readonly label: string;
   readonly value: string;
-  readonly detail: string;
+  readonly detail: string | null;
   readonly columns: number;
 }) {
   return (
     <View accessible className="gap-0.5 px-2" style={{ width: `${100 / props.columns}%` }}>
       <Text className="text-sm text-foreground-muted">{props.label}</Text>
       <Text className="text-xl font-t3-medium tabular-nums text-foreground">{props.value}</Text>
-      <Text className="text-xs text-foreground-tertiary">{props.detail}</Text>
+      {props.detail ? (
+        <Text className="text-xs text-foreground-tertiary">{props.detail}</Text>
+      ) : null}
     </View>
   );
 }

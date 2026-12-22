@@ -1,4 +1,3 @@
-import "@t3tools/shared/initializeTessEnvironment";
 import * as MacPermissions from "./permissions/MacPermissions.ts";
 import { handleStdioError } from "./app/stdioErrors.ts";
 
@@ -22,6 +21,7 @@ import * as Electron from "electron";
 
 import * as NetService from "@t3tools/shared/Net";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { WindowsPathRegistry, makeWindowsPathReader } from "@t3tools/shared/shell";
 
 import * as DesktopIpc from "./ipc/DesktopIpc.ts";
 import * as ElectronApp from "./electron/ElectronApp.ts";
@@ -39,12 +39,13 @@ import * as DesktopAppActivation from "./app/DesktopAppActivation.ts";
 import * as DesktopWebLinks from "./app/DesktopWebLinks.ts";
 import * as DesktopAppIdentity from "./app/DesktopAppIdentity.ts";
 import * as DesktopConnectionCatalogStore from "./app/DesktopConnectionCatalogStore.ts";
-import * as DesktopAppLinks from "./app/DesktopAppLinks.ts";
+import * as DesktopClerk from "./app/DesktopClerk.ts";
 import * as DesktopCustomFrontend from "./app/DesktopCustomFrontend.ts";
 import * as DesktopCliCommand from "./app/DesktopCliCommand.ts";
 import * as DesktopApplicationMenu from "./window/DesktopApplicationMenu.ts";
 import * as DesktopAssets from "./app/DesktopAssets.ts";
 import * as DesktopClockFormat from "./app/DesktopClockFormat.ts";
+import * as DesktopNetworkCost from "./app/DesktopNetworkCost.ts";
 import * as DesktopPrimaryPaste from "./app/DesktopPrimaryPaste.ts";
 import * as DesktopBackendConfiguration from "./backend/DesktopBackendConfiguration.ts";
 import * as DesktopBackendPool from "./backend/DesktopBackendPool.ts";
@@ -68,10 +69,10 @@ import * as DesktopSshEnvironment from "./ssh/DesktopSshEnvironment.ts";
 import * as DesktopSshPasswordPrompts from "./ssh/DesktopSshPasswordPrompts.ts";
 import * as DesktopState from "./app/DesktopState.ts";
 import * as DesktopLegacyLocalStorage from "./app/DesktopLegacyLocalStorage.ts";
+import * as DesktopLowPowerMode from "./telemetry/DesktopLowPowerMode.ts";
 import * as DesktopTelemetryPublisher from "./telemetry/DesktopTelemetryPublisher.ts";
 import * as DesktopRendererHistory from "./telemetry/DesktopRendererHistory.ts";
 import * as DesktopUpdatePolicy from "./updates/DesktopUpdatePolicy.ts";
-import * as DesktopShipHandoff from "./updates/DesktopShipHandoff.ts";
 import * as DesktopUpdates from "./updates/DesktopUpdates.ts";
 import * as BrowserImport from "./preview/BrowserImport/BrowserImport.ts";
 import * as LinuxBrowserSecret from "./preview/BrowserImport/LinuxBrowserSecret.ts";
@@ -140,6 +141,7 @@ const layerElectron = Layer.mergeAll(
   ElectronMenu.layer,
   ElectronPowerMonitor.layer,
   ElectronProtocol.layer,
+  ElectronSafeStorage.layer,
   ElectronShell.layer,
   ElectronTheme.layer,
   ElectronUpdater.layer,
@@ -162,7 +164,7 @@ const layerDesktopFoundation = Layer.mergeAll(
   DesktopObservability.layer,
   DesktopRendererHistory.layer,
   AppleSpeech.layer,
-).pipe(Layer.provideMerge(ElectronSafeStorage.layer), Layer.provideMerge(layerDesktopEnvironment));
+).pipe(Layer.provideMerge(layerDesktopEnvironment));
 
 const layerDesktopSsh = layerDesktopSshEnvironment.pipe(
   Layer.provideMerge(DesktopSshPasswordPrompts.layer()),
@@ -196,13 +198,33 @@ const layerDesktopAppActivation = DesktopAppActivation.layer.pipe(
   Layer.provide(layerDesktopWindow),
 );
 
+const layerDesktopShellEnvironment = DesktopShellEnvironment.layer.pipe(
+  Layer.provide(
+    Layer.succeed(
+      WindowsPathRegistry,
+      makeWindowsPathReader(() => import("koffi")),
+    ),
+  ),
+);
+
+const layerDesktopWslEnvironment = DesktopWslEnvironment.layer.pipe(
+  Layer.provide(
+    Layer.succeed(
+      DesktopWslEnvironment.WslServiceRegistry,
+      DesktopWslEnvironment.makeWslServiceRegistryReader(() => import("koffi")),
+    ),
+  ),
+);
+
 const layerDesktopBackend = DesktopBackendPool.layer.pipe(
   Layer.provideMerge(DesktopAppIdentity.layer),
   Layer.provideMerge(DesktopBackendConfiguration.layer),
-  Layer.provideMerge(DesktopWslEnvironment.layer),
+  Layer.provideMerge(layerDesktopWslEnvironment),
   Layer.provideMerge(DesktopWslServerTree.layer),
-  Layer.provideMerge(DesktopTelemetryPublisher.layer),
-  Layer.provideMerge(DesktopShellEnvironment.layer),
+  Layer.provideMerge(
+    DesktopTelemetryPublisher.layer.pipe(Layer.provide(DesktopLowPowerMode.layer)),
+  ),
+  Layer.provideMerge(layerDesktopShellEnvironment),
   Layer.provideMerge(layerDesktopWindow),
 );
 
@@ -220,17 +242,23 @@ const layerDesktopApplication = Layer.mergeAll(
   DesktopWebLinks.layer,
   DesktopApplicationMenu.layer,
   DesktopLinuxUrlHandler.layer,
-  DesktopCliCommand.layer,
+  DesktopCliCommand.layer.pipe(
+    Layer.provide(
+      Layer.succeed(
+        DesktopCliCommand.WindowsUserPathStore,
+        DesktopCliCommand.makeWindowsUserPathStore(() => import("koffi")),
+      ),
+    ),
+  ),
 ).pipe(
   Layer.provideMerge(DesktopCustomFrontend.layer),
   Layer.provideMerge(layerDesktopSnapShot),
   Layer.provideMerge(
     DesktopUpdates.layer.pipe(
       Layer.provide(DesktopUpdatePolicy.layer),
+      Layer.provide(DesktopNetworkCost.layer),
       // The same layer as the foundation's, so the policy is still read once.
       Layer.provide(DesktopManagedPolicy.layer),
-      // This Mac build hands its download and install to tess-ship.
-      Layer.provide(DesktopShipHandoff.layer),
     ),
   ),
   // Updates closes the same tunnels the SSH IPC opens before quitAndInstall.
@@ -239,8 +267,8 @@ const layerDesktopApplication = Layer.mergeAll(
   Layer.provideMerge(layerDesktopLocalEnvironmentAuth),
 );
 
-// The userData path and link listeners resolve before Electron is ready, so they get the synchronous FileSystem.
-const layerDesktopAppLinks = DesktopAppLinks.layer.pipe(
+// Clerk resolves userData before Electron is ready, so it gets the synchronous FileSystem.
+const layerDesktopClerk = DesktopClerk.layer.pipe(
   Layer.provide(DesktopPreReadyFileSystem.layer),
   Layer.provideMerge(ElectronShell.layer),
   Layer.provideMerge(layerDesktopEnvironment),
@@ -255,10 +283,10 @@ const layerDesktopApplicationRuntime = layerDesktopApplication.pipe(
   Layer.provideMerge(layerElectron),
 );
 
-// Pre-ready setup must not yield before the app-link listeners exist.
-const layerDesktopRuntime = layerDesktopAppLinks.pipe(
-  Layer.flatMap((appLinksContext) =>
-    layerDesktopApplicationRuntime.pipe(Layer.provideMerge(Layer.succeedContext(appLinksContext))),
+// Pre-ready setup and Clerk must not yield before Clerk registers its scheme.
+const layerDesktopRuntime = layerDesktopClerk.pipe(
+  Layer.flatMap((clerkContext) =>
+    layerDesktopApplicationRuntime.pipe(Layer.provideMerge(Layer.succeedContext(clerkContext))),
   ),
   Layer.provideMerge(DesktopPreReadyPlatform.layer),
 );

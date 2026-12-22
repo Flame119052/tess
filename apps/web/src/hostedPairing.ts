@@ -1,4 +1,5 @@
-import { DEFAULT_HOSTED_APP_URL } from "@t3tools/shared/hostedAppUrl";
+import { DEFAULT_HOSTED_APP_URL } from "@t3tools/shared/connectAuth";
+
 import { getPairingTokenFromUrl, setPairingTokenOnUrl } from "@t3tools/shared/remote";
 
 export interface HostedPairingRequest {
@@ -43,9 +44,7 @@ export function isHostedStaticApp(url?: URL): boolean {
     return false;
   }
 
-  const hostedUrl = configuredHostedAppUrl();
-  if (hostedUrl === DEFAULT_HOSTED_APP_URL) return false;
-  const hostedOrigin = originFromUrl(hostedUrl);
+  const hostedOrigin = originFromUrl(configuredHostedAppUrl());
   return hostedOrigin !== null && (url ?? new URL(window.location.href)).origin === hostedOrigin;
 }
 
@@ -74,8 +73,7 @@ export function buildHostedPairingUrl(input: {
   readonly token: string;
   readonly label?: string | null;
 }): string {
-  const origin = configuredHostedAppUrl();
-  const url = origin === DEFAULT_HOSTED_APP_URL ? new URL("tess://pair") : new URL("/pair", origin);
+  const url = new URL("/pair", configuredHostedAppUrl());
   url.searchParams.set("host", input.host);
 
   const label = input.label?.trim();

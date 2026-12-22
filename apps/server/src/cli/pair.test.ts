@@ -22,9 +22,8 @@ import { FetchHttpClient } from "effect/http";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import * as TestClock from "effect/testing/TestClock";
 import * as TestConsole from "effect/testing/TestConsole";
-import { Command } from "effect/cli";
 
-import { cli } from "../binCli.ts";
+import { runCliWith } from "../binCli.ts";
 import {
   SERVICE_LAUNCHER_CONTEXT_ENV,
   SERVICE_LAUNCHER_PROTOCOL,
@@ -42,9 +41,6 @@ import { ServePortOccupiedError } from "./pair.ts";
 
 import packageJson from "../../package.json" with { type: "json" };
 import { buildPairingAppLink } from "@t3tools/shared/remote";
-import { resolveTailscaleLocalTarget } from "./pair.ts";
-import { DevServerNotProxiableError } from "./pair.ts";
-import { CliError } from "effect/cli";
 
 const layerCliRuntime = Layer.mergeAll(
   NodeServices.layer,
@@ -61,33 +57,7 @@ const baseState = {
   startedAt: "2026-06-20T00:00:00.000Z",
 } as const satisfies PersistedServerRuntimeState;
 
-describe("pair tailscale local target", () => {
-  it("proxies the dev web port for dev servers", () => {
-    expect(resolveTailscaleLocalTarget({ ...baseState, devUrl: "http://localhost:5733/" })).toEqual(
-      { localPort: 5_733 },
-    );
-    // tailscale serve defaults to loopback, so non-loopback dev servers need an explicit target.
-    expect(
-      resolveTailscaleLocalTarget({ ...baseState, devUrl: "http://192.168.1.10:5733/" }),
-    ).toEqual({ localPort: 5_733, localHost: "192.168.1.10" });
-    expect(
-      resolveTailscaleLocalTarget({ ...baseState, devUrl: "http://[fd7a:115c::1]:5733/" }),
-    ).toEqual({ localPort: 5_733, localHost: "[fd7a:115c::1]" });
-    // tailscale serve's default target is 127.0.0.1, which misses an IPv6-only listener.
-    expect(resolveTailscaleLocalTarget({ ...baseState, devUrl: "http://[::1]:5733/" })).toEqual({
-      localPort: 5_733,
-      localHost: "[::1]",
-    });
-  });
-
-  it("rejects HTTPS dev URLs, which tailscale serve cannot proxy", () => {
-    expect(
-      resolveTailscaleLocalTarget({ ...baseState, devUrl: "https://localhost:5733/" }),
-    ).toBeInstanceOf(DevServerNotProxiableError);
-  });
-});
-
-const runCli = (args: ReadonlyArray<string>) => Command.runWith(cli, { version: "0.0.0" })(args);
+const runCli = (args: ReadonlyArray<string>) => runCliWith(args, { version: "0.0.0" });
 
 const provideCliTestLayers = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   Effect.provide(effect, Layer.mergeAll(layerCliRuntime, TestConsole.layer));
@@ -141,7 +111,7 @@ const withDescriptorServer = <A, E, R>(
     (server) => Effect.sync(() => server.close()),
   );
 
-describe("tess pair", () => {
+describe("t3 pair", () => {
   it.effect("publishes an IPv6-only server through Tailscale Serve when pairing", () =>
     withDescriptorServer(
       (origin) =>
@@ -320,7 +290,11 @@ describe("tess pair", () => {
         assert.include(output, `Pairing with pair-test (${origin})`);
         assert.include(output, `Pairing URL: ${origin}/pair#token=`);
         assert.isTrue(output.includes("█") || output.includes("▀") || output.includes("▄"));
-        assert.include(output, "only reachable from this machine");
+        const { command: upCommand } = yield* resolveHostCliCommand("up", ["--base-dir", baseDir]);
+        assert.include(
+          output,
+          `only reachable from this machine. To reach it from your other devices, run \`${upCommand}\``,
+        );
 
         const token = /#token=([A-Z2-9]+)/.exec(output)?.[1];
         assert.isString(token);
@@ -334,7 +308,7 @@ describe("tess pair", () => {
           readonly scopes: ReadonlyArray<string>;
         }>;
         assert.equal(credentials.length, 1);
-        assert.equal(credentials[0]?.label, "tess pair");
+        assert.equal(credentials[0]?.label, "t3 pair");
         assert.deepEqual(credentials[0]?.scopes, AuthStandardClientScopes);
       }),
     ).pipe(
@@ -402,7 +376,7 @@ describe("tess pair", () => {
   it.effect("ignores runtime state whose recorded pid is no longer alive", () =>
     withDescriptorServer((origin) =>
       Effect.gen(function* () {
-        const baseDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "tess pair pid test-"));
+        const baseDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3 pair pid test-"));
         const statePath = NodePath.join(baseDir, "userdata", "server-runtime.json");
         const state = yield* makePersistedServerRuntimeState({
           config: { host: "127.0.0.1", devUrl: undefined },
@@ -420,8 +394,8 @@ describe("tess pair", () => {
         const rendered = String(
           typeof error === "object" && error !== null && "cause" in error ? error.cause : error,
         );
-        assert.include(rendered, "No running Tess server found.");
-        for (const subcommand of ["serve"]) {
+        assert.include(rendered, "No running T3 Code server found.");
+        for (const subcommand of ["serve", "connect"]) {
           const { command } = yield* resolveHostCliCommand(subcommand, ["--base-dir", baseDir]);
           assert.include(rendered, `\`${command}\``);
         }
@@ -460,7 +434,7 @@ describe("tess pair", () => {
           ),
         );
 
-        assert.include(String(error), "No running Tess server found.");
+        assert.include(String(error), "No running T3 Code server found.");
         assert.notInclude(String(error), sharedHome);
         assert.deepEqual(NodeFS.readdirSync(NodePath.join(sharedHome, "userdata")), [
           "server-runtime.json",
@@ -495,7 +469,10 @@ describe("tess pair", () => {
           ]);
           assert.isTrue(Exit.isFailure(exit));
           if (Exit.isFailure(exit)) {
-            assert.include(String(Cause.squash(exit.cause)), `tess pair --base-dir ${baseDir}`);
+            assert.include(
+              String(Cause.squash(exit.cause)),
+              `t3@0.0.45 pair --base-dir ${baseDir}`,
+            );
           }
         }),
       "127.0.0.1",
@@ -741,34 +718,6 @@ describe("auth scope options", () => {
         assert.lengthOf(listed, 1);
         assert.deepEqual(listed[0]?.scopes, issued.scopes);
       }),
-  );
-
-  it.effect.each(
-    [["pair"], ["auth", "pairing", "create"], ["auth", "session", "issue"]].map((command) => ({
-      command,
-      label: command.join(" "),
-    })),
-  )("rejects invalid scopes before running $label", ({ command }) =>
-    Effect.gen(function* () {
-      const error = yield* runCli([
-        ...command,
-        "--scope",
-        "orchestration:read",
-        "--scope",
-        "admin",
-      ]).pipe(Effect.provide(layerCliRuntime), Effect.flip);
-
-      if (!CliError.isCliError(error) || error._tag !== "ShowHelp") {
-        assert.fail(`Expected ShowHelp, got ${String(error)}`);
-      }
-      assert.deepEqual(error.commandPath, ["tess", ...command]);
-      const scopeError = error.errors[0];
-      if (scopeError?._tag !== "InvalidValue") {
-        assert.fail(`Expected InvalidValue, got ${String(scopeError?._tag)}`);
-      }
-      assert.equal(scopeError.option, "scope");
-      assert.equal(scopeError.value, "admin");
-    }),
   );
 });
 

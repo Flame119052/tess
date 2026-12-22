@@ -1,11 +1,7 @@
 import { ProviderDriverKind, ProviderInstanceId, type ServerProvider } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import {
-  getProviderReinstallCommand,
-  getProviderSummary,
-  getProviderVersionAdvisoryPresentation,
-} from "./providerStatus";
+import { getProviderSummary, getProviderVersionAdvisoryPresentation } from "./providerStatus";
 
 const provider: ServerProvider = {
   instanceId: ProviderInstanceId.make("codex"),
@@ -118,78 +114,4 @@ it("shows compatibility in the version popover even when the installed version i
     emphasis: "normal",
     targetVersion: null,
   });
-});
-
-it("shows a configured updater error even when the provider version is current or unknown", () => {
-  const compatibility = {
-    status: "supported" as const,
-    latestVersionStatus: "supported" as const,
-    message: null,
-    recommendedRange: null,
-    recommendedVersion: null,
-  };
-  for (const status of ["current", "unknown"] as const) {
-    expect(
-      getProviderVersionAdvisoryPresentation(
-        {
-          status,
-          currentVersion: status === "unknown" ? null : "2.0.0",
-          latestVersion: status === "unknown" ? null : "2.0.0",
-          updateCommand: "npm install -g fixture@latest",
-          canUpdate: false,
-          checkedAt: provider.checkedAt,
-          message: "TESS_PROVIDER_UPDATE_COMMAND cannot use shell syntax.",
-        },
-        compatibility,
-      ),
-    ).toEqual({
-      title: "Needs attention",
-      detail: "TESS_PROVIDER_UPDATE_COMMAND cannot use shell syntax.",
-      updateCommand: "npm install -g fixture@latest",
-      emphasis: "strong",
-      targetVersion: null,
-    });
-  }
-});
-
-it("offers a reinstall only for an install that lost its platform package", () => {
-  const broken: ServerProvider = {
-    ...provider,
-    version: null,
-    status: "error",
-    message:
-      "Codex app-server provider probe failed: Error: Missing optional dependency @openai/codex-linux-x64.",
-    versionAdvisory: {
-      status: "unknown",
-      currentVersion: null,
-      latestVersion: null,
-      updateCommand: "npm install -g @openai/codex@latest",
-      canUpdate: true,
-      checkedAt: provider.checkedAt,
-      message: null,
-    },
-  };
-  expect(getProviderReinstallCommand(broken)).toBe("npm install -g @openai/codex@latest");
-  expect(getProviderReinstallCommand({ ...broken, message: "spawn codex EACCES" })).toBeNull();
-  expect(getProviderReinstallCommand({ ...broken, version: "0.167.2" })).toBeNull();
-  expect(
-    getProviderReinstallCommand({
-      ...broken,
-      versionAdvisory: { ...broken.versionAdvisory!, canUpdate: false },
-    }),
-  ).toBeNull();
-  for (const latestVersionStatus of ["broken", "unsupported"] as const) {
-    expect(
-      getProviderReinstallCommand({
-        ...broken,
-        compatibilityAdvisory: {
-          status: "unknown",
-          latestVersionStatus,
-          recommendedRange: null,
-          recommendedVersion: null,
-          message: null,
-        },
-      }),
-    ).toBeNull();
-  }
 });

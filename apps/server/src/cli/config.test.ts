@@ -5,7 +5,7 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
-import { assert, expect, it } from "@effect/vitest";
+import { assert, expect, it, vi } from "@effect/vitest";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -33,10 +33,9 @@ import {
 } from "../cloud/serviceProtocol.ts";
 import { deriveServerPaths } from "../config.ts";
 import * as ProcessRunner from "../processRunner.ts";
-import { acquireServerOwnership, holdServerOwnershipLock } from "../serverOwnership.ts";
-import { resolveServerConfig } from "./config.ts";
-import * as Redacted from "effect/Redacted";
+import { acquireServerOwnership } from "../serverOwnership.ts";
 import { resolveLocalOrigin } from "../startupAccess.ts";
+import { resolveServerConfig } from "./config.ts";
 
 const deriveExplicitServerPaths = (baseDir: string, devUrl: URL | undefined) =>
   deriveServerPaths(baseDir, devUrl, { baseDirIsExplicit: true });
@@ -109,106 +108,6 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
         }),
     );
   });
-
-  const minimalDesktopFlags = (baseDir: string) => ({
-    mode: Option.some("desktop" as const),
-    port: Option.some(4888),
-    host: Option.none<string>(),
-    baseDir: Option.some(baseDir),
-    cwd: Option.none<string>(),
-    devUrl: Option.none<URL>(),
-    noBrowser: Option.none<boolean>(),
-    bootstrapFd: Option.none<number>(),
-    autoBootstrapProjectFromCwd: Option.none<boolean>(),
-    logWebSocketEvents: Option.none<boolean>(),
-    tailscaleServeEnabled: Option.none<boolean>(),
-    tailscaleServePort: Option.none<number>(),
-    lan: Option.none<boolean>(),
-  });
-
-  it.effect("moves the default home before deriving server paths", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const home = yield* fs.makeTempDirectoryScoped({ prefix: "t3-cli-home-move-" });
-      yield* fs.makeDirectory(path.join(home, ".t3", "userdata"), { recursive: true });
-
-      const config = yield* resolveServerConfig(
-        { ...minimalDesktopFlags(""), baseDir: Option.none() },
-        Option.none(),
-      ).pipe(
-        Effect.provide(NetService.layer),
-        Effect.provideService(HostProcess.HomeDirectory, home),
-        Effect.provideService(HostProcess.Platform, "linux"),
-      );
-
-      assert.equal(config.baseDir, path.join(home, ".tess"));
-      assert.equal(NodeFS.readlinkSync(path.join(home, ".t3")), ".tess");
-      assert.isTrue(yield* fs.exists(path.join(home, ".tess", "userdata")));
-    }),
-  );
-
-  it.effect("uses the legacy home while a server owns it and migrates after release", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const home = yield* fs.makeTempDirectoryScoped({ prefix: "t3-cli-home-busy-" });
-      const legacy = path.join(home, ".t3");
-      const current = path.join(home, ".tess");
-      const legacyRuntime = path.join(legacy, "userdata", "server-runtime.json");
-      const resolveConfig = resolveServerConfig(
-        { ...minimalWebFlags(home), baseDir: Option.none(), cwd: Option.some(home) },
-        Option.none(),
-      ).pipe(
-        Effect.provide(
-          Layer.merge(NetService.layer, ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} }))),
-        ),
-        Effect.provideService(HostProcess.HomeDirectory, home),
-      );
-
-      yield* Effect.scoped(
-        Effect.gen(function* () {
-          yield* holdServerOwnershipLock(legacyRuntime);
-          const config = yield* resolveConfig;
-          assert.equal(config.baseDir, legacy);
-          assert.equal(config.serverRuntimeStatePath, legacyRuntime);
-          assert.isTrue(NodeFS.lstatSync(legacy).isDirectory());
-          assert.isFalse(yield* fs.exists(current));
-        }),
-      );
-
-      assert.equal((yield* resolveConfig).baseDir, current);
-      assert.equal(NodeFS.readlinkSync(legacy), ".tess");
-    }),
-  );
-
-  it.effect("does not move a legacy home when TESS_HOME chooses another directory", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const home = yield* fs.makeTempDirectoryScoped({ prefix: "t3-cli-home-override-" });
-      const chosen = path.join(home, "chosen");
-      yield* fs.makeDirectory(path.join(home, ".t3", "userdata"), { recursive: true });
-
-      const config = yield* resolveServerConfig(
-        { ...minimalDesktopFlags(""), baseDir: Option.none() },
-        Option.none(),
-      ).pipe(
-        Effect.provide(
-          Layer.merge(
-            NetService.layer,
-            ConfigProvider.layer(ConfigProvider.fromEnv({ env: { TESS_HOME: chosen } })),
-          ),
-        ),
-        Effect.provideService(HostProcess.HomeDirectory, home),
-        Effect.provideService(HostProcess.Platform, "linux"),
-      );
-
-      assert.equal(config.baseDir, chosen);
-      assert.isTrue(NodeFS.statSync(path.join(home, ".t3")).isDirectory());
-      assert.isFalse(NodeFS.lstatSync(path.join(home, ".t3")).isSymbolicLink());
-    }),
-  );
 
   it.effect("keeps stale records and supervised startup out of the manual launch preflight", () =>
     Effect.gen(function* () {
@@ -298,7 +197,7 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
       const cwd = path.join(baseDir, "project");
       const result = yield* resolveManualWebLaunch(baseDir, cwd);
       assert(Result.isFailure(result));
-      expect(result.failure).toContain("A Tess server is already running");
+      expect(result.failure).toContain("A T3 Code server is already running");
       expect(result.failure).toContain(`pid ${child.pid}`);
       expect(yield* fs.exists(cwd)).toBe(false);
     }),
@@ -330,106 +229,6 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
         const result = yield* resolveManualWebLaunch(baseDir, cwd);
         expect(result).toEqual(Result.succeed(expect.objectContaining({ cwd })));
       }),
-  );
-
-  it.effect("names the pair command for the refused server's home", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const child = yield* liveProcess;
-      assert(child.pid !== undefined);
-      for (const source of ["flag", "T3CODE_HOME", "default"] as const) {
-        const home = yield* fs.makeTempDirectoryScoped({ prefix: "t3-cli-preflight-pair-" });
-        const baseDir = source === "default" ? path.join(home, ".tess") : home;
-        const stateDir = path.join(baseDir, "userdata");
-        yield* fs.makeDirectory(stateDir, { recursive: true });
-        yield* fs.writeFileString(
-          path.join(stateDir, "server-runtime.json"),
-          yield* encodeUnknownJson({
-            version: 1,
-            pid: child.pid,
-            port: 3773,
-            origin: "http://127.0.0.1:3773",
-            startedAt: "2026-10-01T00:00:00.000Z",
-          }),
-        );
-        if (source === "default") {
-          yield* fs.symlink(".tess", path.join(home, ".t3"));
-        }
-        const error = yield* resolveServerConfig(
-          {
-            ...minimalWebFlags(baseDir),
-            baseDir: source === "flag" ? Option.some(baseDir) : Option.none(),
-            cwd: Option.some(path.join(home, "project")),
-          },
-          Option.none(),
-          { rejectRunningServer: true },
-        ).pipe(
-          Effect.provide(
-            Layer.merge(
-              NetService.layer,
-              ConfigProvider.layer(
-                ConfigProvider.fromEnv({
-                  env: source === "T3CODE_HOME" ? { T3CODE_HOME: baseDir } : {},
-                }),
-              ),
-            ),
-          ),
-          Effect.provideService(HostProcess.HomeDirectory, home),
-          Effect.provideService(HostProcess.Platform, "linux"),
-          Effect.flip,
-        );
-        // A temp dir with spaces or backslashes is single-quoted for the shell.
-        const homePattern = baseDir.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-        expect(String(error)).toMatch(
-          new RegExp(`pair --base-dir (${homePattern}|'${homePattern}')`),
-        );
-      }
-    }),
-  );
-
-  it.effect("enables a trimmed reusable auth token only for web dev mode", () =>
-    Effect.gen(function* () {
-      const baseDir = yield* FileSystem.FileSystem.pipe(
-        Effect.flatMap((fs) => fs.makeTempDirectoryScoped({ prefix: "t3-cli-dev-auth-" })),
-      );
-      const flags = {
-        mode: Option.some("web" as const),
-        port: Option.some(8788),
-        host: Option.none<string>(),
-        baseDir: Option.some(baseDir),
-        cwd: Option.none<string>(),
-        devUrl: Option.some(new URL("http://127.0.0.1:5173")),
-        noBrowser: Option.none<boolean>(),
-        bootstrapFd: Option.none<number>(),
-        autoBootstrapProjectFromCwd: Option.none<boolean>(),
-        logWebSocketEvents: Option.none<boolean>(),
-        tailscaleServeEnabled: Option.none<boolean>(),
-        tailscaleServePort: Option.none<number>(),
-        lan: Option.none<boolean>(),
-      };
-      const layerConfig = ConfigProvider.layer(
-        ConfigProvider.fromEnv({
-          env: {
-            T3CODE_DEV_AUTH_TOKEN: "  reusable-dev-auth-token-that-is-long-enough  ",
-          },
-        }),
-      );
-      const web = yield* resolveServerConfig(flags, Option.none()).pipe(
-        Effect.provide(Layer.mergeAll(layerConfig, NetService.layer)),
-      );
-      const desktop = yield* resolveServerConfig(
-        { ...flags, mode: Option.some("desktop" as const) },
-        Option.none(),
-      ).pipe(Effect.provide(Layer.mergeAll(layerConfig, NetService.layer)));
-
-      expect(web.devAuthToken).toBeDefined();
-      if (web.devAuthToken === undefined) {
-        return yield* Effect.die("Expected reusable dev auth token.");
-      }
-      expect(Redacted.value(web.devAuthToken)).toBe("reusable-dev-auth-token-that-is-long-enough");
-      expect(desktop.devAuthToken).toBeUndefined();
-    }),
   );
 
   it.effect("does not expose an invalid reusable auth token", () =>
@@ -556,6 +355,42 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
     }),
   );
 
+  it.effect("keeps trailing whitespace in the startup directory", () =>
+    Effect.gen(function* () {
+      const startupDir = NodePath.join(NodeOS.tmpdir(), "t3-cli-config-trailing-space ");
+      const cwdSpy = vi.spyOn(process, "cwd").mockReturnValue(startupDir);
+      yield* Effect.addFinalizer(() => Effect.sync(() => cwdSpy.mockRestore()));
+
+      const resolved = yield* resolveServerConfig(
+        {
+          mode: Option.some("web"),
+          port: Option.some(3773),
+          host: Option.none(),
+          baseDir: Option.some(NodePath.join(NodeOS.tmpdir(), "t3-cli-config-trailing-base")),
+          cwd: Option.none(),
+          devUrl: Option.none(),
+          noBrowser: Option.some(true),
+          bootstrapFd: Option.none(),
+          autoBootstrapProjectFromCwd: Option.none(),
+          logWebSocketEvents: Option.none(),
+          tailscaleServeEnabled: Option.none(),
+          tailscaleServePort: Option.none(),
+          lan: Option.none(),
+        },
+        Option.none(),
+      ).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} })),
+            NetService.layer,
+          ),
+        ),
+      );
+
+      expect(resolved.cwd).toBe(startupDir);
+    }).pipe(Effect.scoped),
+  );
+
   it.effect("forces noBrowser and disables auto-bootstrap for headless startup presentation", () =>
     Effect.gen(function* () {
       const { join } = yield* Path.Path;
@@ -607,6 +442,7 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
         baseDir,
         ...derivedPaths,
         host: undefined,
+        loopbackByDefault: true,
         staticDir: resolved.staticDir,
         devUrl: undefined,
         noBrowser: true,
@@ -661,6 +497,71 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
       expect(config.host).toBe("127.0.0.1");
       expect(selected).toEqual(["127.0.0.1"]);
       expect(resolveLocalOrigin(config.host, config.port)).toBe("http://127.0.0.1:50123");
+    }),
+  );
+
+  it.effect("binds, selects a port for and announces an unwrapped bracketed IPv6 host", () =>
+    Effect.gen(function* () {
+      const baseDir = yield* FileSystem.FileSystem.pipe(
+        Effect.flatMap((fs) => fs.makeTempDirectoryScoped({ prefix: "t3-cli-ipv6-host-" })),
+      );
+      const cases: ReadonlyArray<readonly [string, string]> = [
+        ["[::1]", "::1"],
+        ["[::]", "::"],
+      ];
+      for (const [input, expected] of cases) {
+        const selected: Array<string | undefined> = [];
+        const config = yield* resolveServerConfig(
+          { ...minimalWebFlags(baseDir), port: Option.none(), host: Option.some(input) },
+          Option.none(),
+          {
+            selectAutomaticPort: (_preferred, host) =>
+              Effect.sync(() => {
+                selected.push(host);
+                return 50_123;
+              }),
+          },
+        ).pipe(
+          Effect.provide(
+            Layer.merge(
+              NetService.layer,
+              ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} })),
+            ),
+          ),
+        );
+        expect(config.host).toBe(expected);
+        expect(selected).toEqual([expected]);
+      }
+      expect(resolveLocalOrigin("::1", 50_123)).toBe("http://[::1]:50123");
+    }),
+  );
+  it.effect("reads env log levels in the spellings --log-level accepts", () =>
+    Effect.gen(function* () {
+      const baseDir = yield* FileSystem.FileSystem.pipe(
+        Effect.flatMap((fs) => fs.makeTempDirectoryScoped({ prefix: "t3-cli-log-level-" })),
+      );
+      const resolveLevels = (env: Record<string, string>) =>
+        resolveServerConfig(minimalWebFlags(baseDir), Option.none()).pipe(
+          Effect.map((config) => [config.logLevel, config.traceMinLevel] as const),
+          Effect.provide(
+            Layer.merge(NetService.layer, ConfigProvider.layer(ConfigProvider.fromEnv({ env }))),
+          ),
+        );
+
+      for (const [value, level] of [
+        ["debug", "Debug"],
+        ["Debug", "Debug"],
+        ["WARN", "Warn"],
+        ["warning", "Warn"],
+        [" trace ", "Trace"],
+      ] as const) {
+        expect(
+          yield* resolveLevels({ T3CODE_LOG_LEVEL: value, T3CODE_TRACE_MIN_LEVEL: value }),
+        ).toEqual([level, level]);
+      }
+
+      const error = yield* resolveLevels({ T3CODE_LOG_LEVEL: "bogus" }).pipe(Effect.flip);
+      expect(String(error)).toContain("Invalid log level. Use one of:");
     }),
   );
 
@@ -785,7 +686,11 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
         readonly env?: Record<string, string>;
       }) =>
         resolveServerConfig(minimalWebFlags(baseDir), Option.none()).pipe(
-          Effect.map(({ host, privateNetworkOnly }) => ({ host, privateNetworkOnly })),
+          Effect.map(({ host, privateNetworkOnly, loopbackByDefault }) => ({
+            host,
+            privateNetworkOnly,
+            loopbackByDefault,
+          })),
           Effect.provide(
             Layer.mergeAll(
               ConfigProvider.layer(ConfigProvider.fromEnv({ env: input.env ?? {} })),
@@ -810,25 +715,30 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
       expect(yield* resolveHost({ connected: true })).toEqual({
         host: "0.0.0.0",
         privateNetworkOnly: true,
+        loopbackByDefault: undefined,
       });
       // `service.env` reaches the server as its environment.
       expect(yield* resolveHost({ connected: true, env: { T3CODE_HOST: "127.0.0.1" } })).toEqual({
         host: "127.0.0.1",
         privateNetworkOnly: undefined,
+        loopbackByDefault: undefined,
       });
       expect(yield* resolveHost({ connected: true, env: { T3CODE_LAN: "false" } })).toEqual({
         host: undefined,
         privateNetworkOnly: undefined,
+        loopbackByDefault: true,
       });
       expect(yield* resolveHost({ connected: false, env: { T3CODE_LAN: "true" } })).toEqual({
         host: "0.0.0.0",
         privateNetworkOnly: true,
+        loopbackByDefault: undefined,
       });
       // Without the launcher's IPC channel the context was inherited, e.g. by
-      // `tess serve` started from an agent inside the service.
+      // `t3 serve` started from an agent inside the service.
       expect(yield* resolveHost({ connected: false })).toEqual({
         host: undefined,
         privateNetworkOnly: undefined,
+        loopbackByDefault: true,
       });
     }),
   );

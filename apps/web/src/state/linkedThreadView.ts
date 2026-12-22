@@ -3,9 +3,8 @@ import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environ
 import type { SideThreadOpenIntent } from "@t3tools/client-runtime/side-thread";
 import {
   connectLinkedEnvironment,
-  resolveChildThreadOpen,
-  resolveLinkedThreadOpen,
   type LinkedThreadOpen,
+  resolveLinkedThreadOpen,
 } from "@t3tools/client-runtime/linked-thread";
 import type { EnvironmentId, ScopedThreadRef, ThreadId } from "@t3tools/contracts";
 import { useNavigate, useRouter } from "@tanstack/react-router";
@@ -13,25 +12,23 @@ import { AsyncResult, Atom } from "effect/reactivity";
 
 import type { TurnItemSource } from "../components/chat/timelineRowContext";
 import {
-  rightPanelHostRef,
   selectActiveRightPanelSurface,
   selectThreadRightPanelState,
   useRightPanelStore,
 } from "../rightPanelStore";
 import { connectPairing, reachesEnvironment } from "../connection/onboarding";
-import { getClientSettings } from "../hooks/useSettings";
-import { openLinkedThreadRead, openSideThread } from "../lib/sideChatPane";
-import { useThreadPopout } from "../threadPopoutStore";
+import { openLinkedThreadRead } from "../lib/sideChatPane";
 import type { LinkedThreadSurface } from "../linkedThreadSurface";
 import { buildThreadRouteParams } from "../threadRoutes";
-import { useEnvironment } from "./environments";
+import { useEnvironmentConnected, useEnvironmentLabel } from "./environments";
 import { peerLinkEnvironment, useLinkedEnvironments } from "./peerLinks";
 import { useEnvironmentQuery } from "./query";
 import { useAtomCommand } from "./use-atom-command";
 
 /**
- * How a click opens a thread on another environment: beside its parent where the click asks,
- * through `panelRef`'s link when the panel cannot show it directly, else in place.
+ * How a click opens a thread `panelRef` says is on a linked environment: in place when this client
+ * is connected there, else read-only through `panelRef`'s environment, in its right panel or on
+ * the main screen as the click asks. A saved environment whose link is gone opens in place.
  */
 export function useLinkedThreadOpener(
   panelRef: ScopedThreadRef,
@@ -45,58 +42,35 @@ export function useLinkedThreadOpener(
   title: string | null,
 ): {
   readonly mode: Exclude<LinkedThreadOpen, "unavailable">;
-  /** Whether the panel beside the parent can show this thread. */
-  readonly panel: boolean;
   readonly open: (intent: SideThreadOpenIntent) => void;
 } | null {
   const navigate = useNavigate();
   const viaEnvironmentId = panelRef.environmentId;
-  const own = useEnvironment(thread?.environmentId ?? null);
-  const connected = own?.connection.phase === "connected";
+  const ownLabel = useEnvironmentLabel(thread?.environmentId ?? null);
+  const connected = useEnvironmentConnected(thread?.environmentId ?? null);
   const links = useLinkedEnvironments(
-    thread === undefined ? null : viaEnvironmentId,
+    thread === undefined || connected ? null : viaEnvironmentId,
     thread?.environmentId,
   );
-  const panelHost = rightPanelHostRef(panelRef);
-  const panelHostPoppedOut = useThreadPopout(panelHost) !== undefined;
   if (thread === undefined) return null;
-  const linked = links.has(thread.environmentId);
   const resolved = resolveLinkedThreadOpen({
     environmentId: thread.environmentId,
     viaEnvironmentId,
-    own: own === null ? undefined : { connected },
-    linked,
+    own: ownLabel === null ? undefined : { connected },
+    linked: links.has(thread.environmentId),
   });
   const mode = resolved === "direct" ? "direct" : "linked";
-  const childOpen = (intent: SideThreadOpenIntent) =>
-    resolveChildThreadOpen({
-      environmentId: thread.environmentId,
-      viaEnvironmentId,
-      own: own === null ? undefined : { connected },
-      linked,
-      threadId: thread.threadId,
-      panelHost,
-      panelHostPoppedOut,
-      preference: getClientSettings().sideThreadOpenTarget,
-      intent,
-    });
-  const navigateDirect = (ref: ScopedThreadRef) =>
-    void navigate({
-      to: "/$environmentId/$threadId",
-      params: buildThreadRouteParams(ref),
-    });
   return {
     mode,
-    panel: childOpen("primary").panelAvailable,
     open: (intent) => {
-      if (childOpen(intent).transport === "linked") {
+      if (mode === "linked") {
         openLinkedThreadRead({
           panelRef,
           target: {
             viaEnvironmentId,
             environmentId: thread.environmentId,
             threadId: thread.threadId,
-            label: own?.label ?? thread.label,
+            label: ownLabel ?? thread.label,
             title,
           },
           intent,
@@ -104,11 +78,9 @@ export function useLinkedThreadOpener(
         });
         return;
       }
-      openSideThread({
-        threadRef: scopeThreadRef(thread.environmentId, thread.threadId),
-        panelRef,
-        intent,
-        navigate: navigateDirect,
+      void navigate({
+        to: "/$environmentId/$threadId",
+        params: buildThreadRouteParams(scopeThreadRef(thread.environmentId, thread.threadId)),
       });
     },
   };

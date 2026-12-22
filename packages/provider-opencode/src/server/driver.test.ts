@@ -7,7 +7,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import {
-  OPENDESIGN_DRIVER_KIND,
+  DEFAULT_SERVER_SETTINGS,
   ProviderInstanceId,
   ProviderSessionId,
   ThreadId,
@@ -25,7 +25,6 @@ import * as References from "effect/References";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as HttpClient from "effect/http/HttpClient";
-import * as HttpClientError from "effect/http/HttpClientError";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as UrlParams from "effect/http/UrlParams";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
@@ -36,7 +35,8 @@ import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderS
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import * as ProviderMaintenance from "@t3tools/provider-core/server/maintenanceResolver";
 import * as OpenCodeRuntime from "./OpenCodeRuntime.ts";
-import { OpenCodeDriver, OpenDesignDriver, openCodeUpdateFor } from "./driver.ts";
+import * as OpenCode2Client from "./v2/OpenCode2ClientService.ts";
+import { OpenCodeDriver, openCodeUpdateFor } from "./driver.ts";
 import {
   OPENCODE_2_RESPONSES,
   OPENCODE_2_WORKSPACE_RESPONSES,
@@ -62,6 +62,8 @@ const openCode2Runtime = {
   connectToOpenCodeServer: () => reachedServer("connect"),
 } as unknown as OpenCodeRuntime.OpenCodeRuntime["Service"];
 
+const noHttp = HttpClient.make(() => Effect.die("A local binary must not be probed over HTTP"));
+
 const layer = Layer.mergeAll(
   IdAllocator.layer,
   McpProviderSessions.layer,
@@ -72,6 +74,15 @@ const layer = Layer.mergeAll(
     ProviderEventLoggers.NoOpProviderEventLoggers,
   ),
   Layer.succeed(OpenCodeRuntime.OpenCodeRuntime, openCode2Runtime),
+  // Warm the lazy client module once so TestClock tests don't advance past timeouts during TS transform.
+  Layer.effectDiscard(
+    OpenCode2Client.makeLazy.pipe(
+      Effect.flatMap((client) =>
+        client.connect({ baseUrl: "http://127.0.0.1:4096", password: "" }),
+      ),
+      Effect.provideService(HttpClient.HttpClient, noHttp),
+    ),
+  ),
 ).pipe(Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
 
 const create = (config: Partial<OpenCodeSettings>, http: HttpClient.HttpClient, enabled = true) =>
@@ -80,11 +91,9 @@ const create = (config: Partial<OpenCodeSettings>, http: HttpClient.HttpClient, 
     displayName: undefined,
     environment: [],
     enabled,
-    usageAccess: Effect.succeed(false),
+    usageAccess: Effect.succeed(true),
     config: { ...OpenCodeDriver.defaultConfig(), ...config },
   }).pipe(Effect.provideService(HttpClient.HttpClient, http));
-
-const noHttp = HttpClient.make(() => Effect.die("A local binary must not be probed over HTTP"));
 
 const openCode2Project = "/work/project-with-config";
 const openCode2Model = (providerID: string, id: string, name: string) => ({
@@ -112,7 +121,7 @@ const makeOpenCode2ProjectInstance = (
     const projectModels = [
       ...machineModels,
       openCode2Model("uni", "medium-gpt", "Medium GPT"),
-      openCode2Model("opencode", "large-gpt", "Large GPT"),
+      openCode2Model("uni", "large-gpt", "Large GPT"),
     ];
     const replay = replayOpenCodeServer(
       { ...OPENCODE_2_RESPONSES, ...OPENCODE_2_WORKSPACE_RESPONSES },
@@ -168,139 +177,13 @@ const makeOpenCode2ProjectInstance = (
   });
 
 it.layer(layer)("OpenCodeDriver runtime selection", (it) => {
-  it.effect("routes an OpenDesign instance through its own OpenCode 2 server and catalog", () =>
-    Effect.gen(function* () {
-      const key = "fixture-opendesign-key";
-      const model = "vendor/fixture";
-      const url = "http://127.0.0.1:4096";
-      const replays = HttpClient.make((request) => {
-        if (request.url === "https://amr-link.open-design.ai/v1/models") {
-          assert.strictEqual(request.headers.authorization, `Bearer ${key}`);
-          return Effect.succeed(
-            HttpClientResponse.fromWeb(request, Response.json({ data: [{ id: model }] })),
-          );
-        }
-        const path = new URL(request.url).pathname;
-        const response =
-          path === "/api/model"
-            ? Response.json({
-                location: { directory: "/work" },
-                data: [
-                  openCode2Model("opencode", "other-model", "Other model"),
-                  openCode2Model("opendesign", model, "Fixture"),
-                ],
-              })
-            : path === "/api/provider"
-              ? Response.json({ location: { directory: "/work" }, data: [] })
-              : new Response(OPENCODE_2_RESPONSES["/api/info"].body, {
-                  headers: { "content-type": "application/json" },
-                });
-        return Effect.succeed(HttpClientResponse.fromWeb(request, response));
-      });
-      let started = false;
-      const runtime = {
-        ...openCode2Runtime,
-        startOpenCodeServerProcess: (input) =>
-          Effect.gen(function* () {
-            started = true;
-            assert.strictEqual(input.environment?.OPENDESIGN_API_KEY, key);
-            assert.notInclude(input.environment?.OPENCODE_CONFIG_CONTENT ?? "", key);
-            assert.include(
-              input.environment?.OPENCODE_CONFIG_CONTENT ?? "",
-              "opendesign/vendor/fixture",
-            );
-            return {
-              url,
-              version: yield* input.verify!(url),
-              isRunning: Effect.succeed(true),
-              exitCode: Effect.never,
-            };
-          }),
-      } satisfies OpenCodeRuntime.OpenCodeRuntime["Service"];
-      const instance = yield* OpenDesignDriver.create({
-        instanceId: ProviderInstanceId.make("opendesign_test"),
-        displayName: undefined,
-        environment: [],
-        config: { ...OpenDesignDriver.defaultConfig(), apiKey: key },
-        enabled: true,
-      }).pipe(
-        Effect.provideService(HttpClient.HttpClient, replays),
-        Effect.provideService(OpenCodeRuntime.OpenCodeRuntime, runtime),
-      );
-      const ready = yield* instance.snapshot.streamChanges.pipe(
-        Stream.filter((snapshot) => snapshot.status === "ready"),
-        Stream.take(1),
-        Stream.runCollect,
-        Effect.forkChild,
-      );
-      yield* TestClock.adjust("5 seconds");
-      const [snapshot] = yield* Fiber.join(ready);
-      assert.isTrue(started);
-      assert.strictEqual(instance.orchestrationAdapter.driver, OPENDESIGN_DRIVER_KIND);
-      assert.strictEqual(snapshot?.driver, OPENDESIGN_DRIVER_KIND);
-      assert.strictEqual(snapshot?.displayName, "OpenDesign");
-      assert.deepEqual(
-        snapshot?.models.map(({ slug }) => slug),
-        ["opendesign/vendor/fixture"],
-      );
-    }),
-  );
-
-  it.effect(
-    "defers OpenDesign catalog HTTP requests until status check and reports catalog failure cleanly",
-    () =>
-      Effect.gen(function* () {
-        let catalogCalls = 0;
-        const failingHttp = HttpClient.make((request) => {
-          if (request.url === "https://amr-link.open-design.ai/v1/models") {
-            catalogCalls += 1;
-            return Effect.succeed(
-              HttpClientResponse.fromWeb(request, new Response("unavailable", { status: 503 })),
-            );
-          }
-          return Effect.fail(
-            new HttpClientError.HttpClientError({
-              reason: new HttpClientError.TransportError({
-                request,
-                cause: new Error(`Unexpected request: ${request.url}`),
-              }),
-            }),
-          );
-        });
-        const instance = yield* OpenDesignDriver.create({
-          instanceId: ProviderInstanceId.make("opendesign_lazy"),
-          displayName: undefined,
-          environment: [],
-          config: { ...OpenDesignDriver.defaultConfig(), apiKey: "fixture-opendesign-key" },
-          enabled: true,
-        }).pipe(
-          Effect.provideService(HttpClient.HttpClient, failingHttp),
-          Effect.provideService(OpenCodeRuntime.OpenCodeRuntime, openCode2Runtime),
-        );
-        // Provider construction must never stall startup with a live catalog request.
-        assert.strictEqual(catalogCalls, 0);
-
-        const failed = yield* instance.snapshot.streamChanges.pipe(
-          Stream.filter((snapshot) => snapshot.status === "error"),
-          Stream.take(1),
-          Stream.runCollect,
-          Effect.forkChild,
-        );
-        yield* TestClock.adjust("5 seconds");
-        const [snapshot] = yield* Fiber.join(failed);
-        assert.isAbove(catalogCalls, 0);
-        assert.strictEqual(snapshot?.status, "error");
-        assert.include(
-          snapshot?.message ?? "",
-          "Could not load the OpenDesign catalog. Check the API key or enter a model ID.",
-        );
-      }),
-  );
-
   it.effect("never starts a 1.x server for an OpenCode 2 instance", () =>
     Effect.gen(function* () {
-      serverStarts.length = 0;
       const instance = yield* create({}, noHttp);
+      // Let the startup status check finish so lazy text-generation loading only records its own start.
+      yield* Effect.yieldNow;
+      yield* instance.snapshot.refresh;
+      serverStarts.length = 0;
       yield* Effect.flip(
         instance.textGeneration.generateThreadTitle({
           cwd: process.cwd(),
@@ -310,6 +193,51 @@ it.layer(layer)("OpenCodeDriver runtime selection", (it) => {
       );
       assert.deepStrictEqual(serverStarts, ["start"]);
     }),
+  );
+
+  it.effect.each([
+    { version: "2.3.0", enabled: false, config: '{"compaction":{"auto":true}}' },
+    { version: "2.3.1", enabled: true, config: '{"compaction":{"background":false}}' },
+    { version: "2.5.1", enabled: false, config: '{"compaction":{env:CONFIG}}' },
+    {
+      version: "2.3.1",
+      enabled: false,
+      config: '{ /* local */ "compaction": {"buffer": 8000,}, "model": "opencode/big-pickle", }',
+      expected: { compaction: { buffer: 8000, background: false }, model: "opencode/big-pickle" },
+    },
+  ])(
+    "starts OpenCode $version with background compaction enabled=$enabled",
+    ({ version, enabled, config, expected }) =>
+      Effect.gen(function* () {
+        const started = yield* Deferred.make<string | undefined>();
+        yield* OpenCodeDriver.create({
+          instanceId: ProviderInstanceId.make("opencode-compaction"),
+          displayName: undefined,
+          environment: [{ name: "OPENCODE_CONFIG_CONTENT", value: config, sensitive: false }],
+          enabled: true,
+          usageAccess: Effect.succeed(false),
+          config: OpenCodeDriver.defaultConfig(),
+        }).pipe(
+          Effect.provide(
+            TestProviderHost.layer({
+              settings: { ...DEFAULT_SERVER_SETTINGS, backgroundCompactionEnabled: enabled },
+            }),
+          ),
+          Effect.provideService(HttpClient.HttpClient, noHttp),
+          Effect.provideService(OpenCodeRuntime.OpenCodeRuntime, {
+            ...openCode2Runtime,
+            runOpenCodeCommand: () =>
+              Effect.succeed({ stdout: `opencode v${version}\n`, stderr: "", code: 0 }),
+            startOpenCodeServerProcess: ({ environment }) =>
+              Deferred.succeed(started, environment?.OPENCODE_CONFIG_CONTENT).pipe(
+                Effect.andThen(reachedServer("start")),
+              ),
+          }),
+        );
+        const content = yield* Deferred.await(started);
+        if (expected) assert.deepStrictEqual(JSON.parse(content ?? "null"), expected);
+        else assert.strictEqual(content, config);
+      }).pipe(Effect.scoped),
   );
 
   it.effect.each(["1.18.32", "opencode v2.2.4", "opencode v2.2.5"])(
@@ -357,6 +285,11 @@ it.layer(layer)("OpenCodeDriver runtime selection", (it) => {
           }>
         ).filter((skill) => skill.id !== "plum"),
       });
+      // A real skill file under a top-level /builtin directory keeps its path.
+      const allSkills = OPENCODE_2_WORKSPACE_RESPONSES["/api/skill"].body.replace(
+        "/work/.opencode/",
+        "/builtin/work/.opencode/",
+      );
       const http = HttpClient.make((request) => {
         const path = new URL(request.url).pathname;
         const json = (body: string) =>
@@ -385,13 +318,13 @@ it.layer(layer)("OpenCodeDriver runtime selection", (it) => {
           case "/api/provider":
           case "/api/model":
             return afterScan('{"location":{"directory":"/work"},"data":[]}');
+          case "/api/model/default":
+            return afterScan('{"location":{"directory":"/work"}}');
           case "/api/command":
             return json(OPENCODE_2_WORKSPACE_RESPONSES["/api/command"].body);
           case "/api/skill":
             return Deferred.isDone(scanEnded).pipe(
-              Effect.flatMap((done) =>
-                json(done ? OPENCODE_2_WORKSPACE_RESPONSES["/api/skill"].body : builtinSkills),
-              ),
+              Effect.flatMap((done) => json(done ? allSkills : builtinSkills)),
             );
           default:
             return Effect.die(`Unexpected request: ${path}`);
@@ -407,6 +340,10 @@ it.layer(layer)("OpenCodeDriver runtime selection", (it) => {
       assert.include(
         skills.map((skill) => skill.name),
         "plum",
+      );
+      assert.deepEqual(
+        skills.map((skill) => skill.path),
+        ["skill://opencode", "/builtin/work/.opencode/skills/plum/SKILL.md", "skill://report"],
       );
     }).pipe(Effect.scoped, Effect.provide(TestClock.layer())),
   );
@@ -550,7 +487,8 @@ it.layer(layer)("OpenCodeDriver runtime selection", (it) => {
       const projectSnapshot = yield* snapshotFor(openCode2Project);
       assert.deepStrictEqual(projectSnapshot.models.map((entry) => entry.slug).toSorted(), [
         "opencode/big-pickle",
-        "opencode/large-gpt",
+        "uni/large-gpt",
+        "uni/medium-gpt",
       ]);
       const otherSnapshot = yield* snapshotFor("/work/other-project");
       assert.deepStrictEqual(
@@ -849,12 +787,7 @@ const openCode1UnreadableProject = "/work/unreadable-project";
 const openCode1Providers = (directory: string) => {
   const all = [
     openCode1Provider("opencode", ["big-pickle"]),
-    ...(directory === openCode1Project
-      ? [
-          openCode1Provider("uni", ["medium-gpt"]),
-          openCode1Provider("opencode-go", ["local-choice"]),
-        ]
-      : []),
+    ...(directory === openCode1Project ? [openCode1Provider("uni", ["medium-gpt"])] : []),
   ];
   return { all, connected: all.map((provider) => provider.id), default: {} };
 };
@@ -867,16 +800,17 @@ const openCode1Runtime = {
       isRunning: Effect.succeed(true),
       exitCode: Effect.never,
     }),
-  createOpenCodeSdkClient: ({ directory }: { readonly directory: string }) => ({
-    provider: {
-      list: () =>
-        directory === openCode1UnreadableProject
-          ? Promise.reject(new Error("provider list failed"))
-          : Promise.resolve({ data: openCode1Providers(directory) }),
-    },
-    app: { agents: () => Promise.resolve({ data: [] }) },
-    command: { list: () => Promise.resolve({ data: [] }) },
-  }),
+  createOpenCodeSdkClient: ({ directory }: { readonly directory: string }) =>
+    Effect.succeed({
+      provider: {
+        list: () =>
+          directory === openCode1UnreadableProject
+            ? Promise.reject(new Error("provider list failed"))
+            : Promise.resolve({ data: openCode1Providers(directory) }),
+      },
+      app: { agents: () => Promise.resolve({ data: [] }) },
+      command: { list: () => Promise.resolve({ data: [] }) },
+    }),
   loadOpenCodeInventory: () =>
     Effect.succeed({ providerList: openCode1Providers("/machine"), agents: [], skills: [] }),
   loadOpenCodeSkills: () => Effect.succeed([]),
@@ -899,8 +833,8 @@ it.layer(Layer.mergeAll(layer, Layer.succeed(OpenCodeRuntime.OpenCodeRuntime, op
           snapshot.models.map((model) => model.slug).toSorted();
 
         assert.deepStrictEqual(slugsOf(yield* instance.snapshotForCwd!(openCode1Project)), [
-          "opencode-go/local-choice",
           "opencode/big-pickle",
+          "uni/medium-gpt",
         ]);
         const otherSnapshot = yield* instance.snapshotForCwd!("/work/other-project");
         assert.deepStrictEqual(slugsOf(otherSnapshot), ["opencode/big-pickle"]);

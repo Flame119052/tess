@@ -1,30 +1,11 @@
 import { resolveProviderProbeTimeoutMs } from "@t3tools/provider-core/server/snapshotProbe";
 import {
-  NEXUS_DRIVER_KIND,
-  OPENDESIGN_DRIVER_KIND,
   ProviderDriverKind,
   settingsSecretLiteral,
   type ServerProviderModel,
 } from "@t3tools/contracts";
-import { NexusSettings, OpenCodeSettings, OpenDesignSettings } from "../settings.ts";
-import {
-  filterNexusSnapshot,
-  guardScopedAdapter,
-  guardScopedTextGeneration,
-  probeNexusRoute,
-  type NexusRouteVerdict,
-} from "./nexus.ts";
-import {
-  NEXUS_CATALOG_SCOPE,
-  OPENCODE_CATALOG_SCOPE,
-  OPEN_DESIGN_CATALOG_SCOPE,
-  filterCatalogModels,
-  filterScopedModels,
-  scopeCatalogDraft,
-} from "./catalogScope.ts";
-import { openDesignEnvironment, readOpenDesignModels } from "./openDesign.ts";
+import { OpenCodeSettings } from "../settings.ts";
 import * as Cause from "effect/Cause";
-import * as Clock from "effect/Clock";
 import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Deferred from "effect/Deferred";
@@ -36,7 +17,6 @@ import * as Option from "effect/Option";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
-import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
@@ -44,25 +24,25 @@ import * as Stream from "effect/Stream";
 import * as HttpClient from "effect/http/HttpClient";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
-import * as OpenCode2TextGeneration from "./v2/textGeneration.ts";
-import { makeOpenCodeTextGeneration } from "./textGeneration.ts";
+import {
+  loadProviderModule,
+  makeLazyProviderAdapter,
+  makeLazyProviderTextGeneration,
+} from "@t3tools/provider-core/server/lazyAdapter";
+import { turnScopedSelectionTransition } from "@t3tools/provider-core/server/selectionTransition";
 import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
-import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { compareSemverVersions } from "@t3tools/shared/semver";
-import * as OpenCodeAdapterV2 from "./adapter.ts";
-import * as OpenCode2AdapterV2 from "./v2/adapter.ts";
+import type * as OpenCodeAdapter from "./adapter.ts";
+import { OpenCode2ProviderCapabilities, OpenCodeProviderCapabilities } from "./capabilities.ts";
 import type * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import type { ProviderTextGeneration } from "@t3tools/provider-core/server/textGeneration";
 import { ProviderDriverError } from "@t3tools/provider-core/server/errors";
-import { openCodeUsageReader, nexusUsageReader, type OpenCodeUsageReaderEnv } from "./usage.ts";
-import {
-  makeUnavailableUsageLimits,
-  withUsageAccess,
-} from "@t3tools/provider-core/server/usageLimits";
+import { openCodeUsageReader, type OpenCodeUsageReaderEnv } from "./usage.ts";
+import { withUsageAccess, workspaceUsage } from "@t3tools/provider-core/server/usageLimits";
 import { readOpenCodeGoUsageLimits } from "./usageLimits.ts";
 import { loadOpenCode2Catalog, loadOpenCode2DirectoryCatalog } from "./openCode2Catalog.ts";
 import {
@@ -91,13 +71,11 @@ import {
   type ProbedOpenCode,
 } from "./versionProbe.ts";
 import * as OpenCodeServerOwner from "./OpenCodeServerOwner.ts";
-import * as OpenCode2Client from "./v2/OpenCode2Client.ts";
+import * as OpenCode2Client from "./v2/OpenCode2ClientService.ts";
 import * as OpenCode2Server from "./v2/OpenCode2Server.ts";
-import { replaceOutdatedService } from "./v2/OpenCode2Service.ts";
 import {
   defaultProviderContinuationIdentity,
   type ProviderDriver,
-  type ProviderDriverCreateInput,
   type ProviderInstance,
 } from "@t3tools/provider-core/server/driver";
 import { withInstanceIdentity } from "@t3tools/provider-core/server/instanceIdentity";
@@ -117,11 +95,8 @@ import {
   type ProviderSnapshotSettings,
 } from "@t3tools/provider-core/server/snapshotSettings";
 const decodeOpenCodeSettings = Schema.decodeSync(OpenCodeSettings);
-const decodeNexusSettings = Schema.decodeSync(NexusSettings);
-const decodeOpenDesignSettings = Schema.decodeSync(OpenDesignSettings);
 
 const DRIVER_KIND = ProviderDriverKind.make("opencode");
-const NEXUS_ROUTE_CACHE_TTL_MS = 30_000;
 
 // A loopback server runs on this environment, but can outlive its CLI installation.
 // Its reported version may therefore differ from the installed executable after an update.
@@ -203,15 +178,20 @@ function workspaceModelsFor(
 function selectOpenCodeRuntimeAdapter(input: {
   readonly probe: OpenCodeRuntimeProbe;
   readonly resolve: Effect.Effect<ProbedOpenCode, OpenCodeRuntime.OpenCodeRuntimeError>;
-  readonly v1: ProviderAdapter.ProviderAdapterV2["Service"];
-  readonly v2: ProviderAdapter.ProviderAdapterV2["Service"];
-}): ProviderAdapter.ProviderAdapterV2["Service"] {
+  readonly v1: ProviderAdapter.ProviderAdapter["Service"];
+  readonly v2: ProviderAdapter.ProviderAdapter["Service"];
+}): ProviderAdapter.ProviderAdapter["Service"] {
   const pick = <PE>(probed: Effect.Effect<ProbedOpenCode | undefined, PE>) =>
     byOpenCodeRuntime(probed, { v1: Effect.succeed(input.v1), v2: Effect.succeed(input.v2) });
   const hot = pick(Effect.map(input.probe.lastSuccess, Option.getOrUndefined));
   return {
     instanceId: input.v1.instanceId,
-    driver: input.v1.driver,
+    driver: DRIVER_KIND,
+    preload: Effect.flatMap(input.probe.lastSuccess, (probed) =>
+      Option.isSome(probed)
+        ? ((probed.value.generation === "v2" ? input.v2 : input.v1).preload ?? Effect.void)
+        : Effect.void,
+    ),
     getCapabilities: Effect.fn("OpenCodeDriver.getCapabilities")(function* () {
       const probed = Option.getOrUndefined(yield* input.probe.lastSuccess);
       const adapter = yield* pick(Effect.succeed(probed));
@@ -273,7 +253,7 @@ function selectOpenCodeRuntimeTextGeneration(
 }
 
 export type OpenCodeDriverEnv =
-  | OpenCodeAdapterV2.OpenCodeAdapterV2DriverEnv
+  | OpenCodeAdapter.OpenCodeAdapterDriverEnv
   | ProviderHost.ProviderHost
   | ChildProcessSpawner.ChildProcessSpawner
   | Digest.Digest
@@ -284,7 +264,11 @@ export type OpenCodeDriverEnv =
   | OpenCodeRuntime.OpenCodeRuntime
   | Path.Path;
 
-export const OpenCodeDriver = {
+export const OpenCodeDriver: ProviderDriver<
+  OpenCodeSettings,
+  OpenCodeDriverEnv,
+  OpenCodeUsageReaderEnv
+> = {
   driverKind: DRIVER_KIND,
   metadata: {
     displayName: "OpenCode",
@@ -293,31 +277,15 @@ export const OpenCodeDriver = {
   configSchema: OpenCodeSettings,
   defaultConfig: (): OpenCodeSettings => decodeOpenCodeSettings({}),
   usage: openCodeUsageReader,
-  create: Effect.fn("OpenCodeDriver.create")(function* (
-    {
-      instanceId,
-      displayName,
-      accentColor,
-      environment,
-      enabled,
-      usageAccess = Effect.succeed(false),
-      config,
-    }: ProviderDriverCreateInput<OpenCodeSettings>,
-    scoped?: { readonly key: string; readonly fallbackModelId: string } | { readonly nexus: true },
-  ): Effect.fn.Return<ProviderInstance, ProviderDriverError, OpenCodeDriverEnv | Scope.Scope> {
-    const openDesign = scoped !== undefined && "key" in scoped ? scoped : undefined;
-    const nexus = scoped !== undefined && "nexus" in scoped;
-    const driverKind = nexus
-      ? NEXUS_DRIVER_KIND
-      : openDesign === undefined
-        ? DRIVER_KIND
-        : OPENDESIGN_DRIVER_KIND;
-    // Each flavor lists only its own OpenCode providers; model IDs stay unchanged.
-    const catalogScope = nexus
-      ? NEXUS_CATALOG_SCOPE
-      : openDesign === undefined
-        ? OPENCODE_CATALOG_SCOPE
-        : OPEN_DESIGN_CATALOG_SCOPE;
+  create: Effect.fn("OpencodeDriver.create")(function* ({
+    instanceId,
+    displayName,
+    accentColor,
+    environment,
+    enabled,
+    usageAccess = Effect.succeed(false),
+    config,
+  }) {
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
     const fileSystem = yield* FileSystem.FileSystem;
     const pathService = yield* Path.Path;
@@ -328,124 +296,13 @@ export const OpenCodeDriver = {
     const digest = yield* Digest.Digest;
     const host = yield* ProviderHost.ProviderHost;
     const processEnv = yield* mergeProviderInstanceEnvironment(environment);
-    // Nexus sends check a cached route verdict, refreshed at most once per TTL window.
-    const nexusRouteRef = nexus
-      ? yield* Ref.make<
-          { readonly verdict: NexusRouteVerdict; readonly checkedAtMs: number } | undefined
-        >(undefined)
-      : undefined;
-    const nexusRouteLock = nexus ? Semaphore.makeUnsafe(1) : undefined;
-    const probeNexus = (readUsage: boolean) =>
-      !nexus
-        ? Effect.succeed<NexusRouteVerdict>({ ok: true })
-        : probeNexusRoute(processEnv, readUsage).pipe(
-            Effect.provideService(FileSystem.FileSystem, fileSystem),
-            Effect.provideService(Path.Path, pathService),
-            Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
-            Effect.tap((verdict) =>
-              Clock.currentTimeMillis.pipe(
-                Effect.flatMap((checkedAtMs) => Ref.set(nexusRouteRef!, { verdict, checkedAtMs })),
-              ),
-            ),
-          );
-    const refreshNexusRoute = usageAccess.pipe(Effect.flatMap(probeNexus));
-    const checkNexus = Effect.gen(function* () {
-      const allowed = yield* usageAccess;
-      const verdict = yield* probeNexus(allowed);
-      const usageLimits = yield* withUsageAccess(
-        Effect.succeed(allowed),
-        Effect.map(
-          DateTime.now,
-          (now) =>
-            verdict.usageLimits ??
-            makeUnavailableUsageLimits({
-              checkedAt: DateTime.formatIso(now),
-              reason:
-                !verdict.ok &&
-                (verdict.reason === "signed-out" || verdict.reason === "key-not-stored")
-                  ? "unsupported"
-                  : "probeFailed",
-              message: "Could not verify Nexus plan usage on this machine.",
-            }),
-        ),
-      );
-      return { verdict, usageLimits };
-    });
-    const currentNexusRoute: Effect.Effect<NexusRouteVerdict> = !nexus
-      ? Effect.succeed({ ok: true })
-      : Effect.gen(function* () {
-          const cached = yield* Ref.get(nexusRouteRef!);
-          const nowMs = yield* Clock.currentTimeMillis;
-          if (cached !== undefined && nowMs - cached.checkedAtMs < NEXUS_ROUTE_CACHE_TTL_MS) {
-            return cached.verdict;
-          }
-          return yield* nexusRouteLock!.withPermit(
-            Effect.gen(function* () {
-              const rechecked = yield* Ref.get(nexusRouteRef!);
-              const recheckedAtMs = yield* Clock.currentTimeMillis;
-              return rechecked !== undefined &&
-                recheckedAtMs - rechecked.checkedAtMs < NEXUS_ROUTE_CACHE_TTL_MS
-                ? rechecked.verdict
-                : yield* refreshNexusRoute;
-            }),
-          );
-        });
-    const profile = pathService.join(host.paths.stateDir, "opendesign", instanceId);
-    const openDesignModelsRef = yield* Ref.make<ReadonlyArray<string> | undefined>(undefined);
-    // Defer the remote OpenDesign catalog lookup until status/server start so an external HTTPS
-    // request never blocks server startup or ProviderInstanceRegistry construction.
-    const resolveOpenDesignModels =
-      openDesign === undefined
-        ? Effect.succeed<ReadonlyArray<string>>([])
-        : Effect.gen(function* () {
-            const cached = yield* Ref.get(openDesignModelsRef);
-            if (cached !== undefined) return cached;
-            const loaded = enabled
-              ? yield* readOpenDesignModels(openDesign.key, openDesign.fallbackModelId).pipe(
-                  Effect.provideService(HttpClient.HttpClient, httpClient),
-                )
-              : [];
-            if (enabled && loaded.length === 0) {
-              return yield* new OpenCodeRuntime.OpenCodeRuntimeError({
-                operation: "opendesign.catalog",
-                detail:
-                  "Could not load the OpenDesign catalog. Check the API key or enter a model ID.",
-              });
-            }
-            yield* Ref.set(openDesignModelsRef, loaded);
-            return loaded;
-          });
-    const runtimeEnvironment = (
-      generation: ProbedOpenCode["generation"],
-    ): NodeJS.ProcessEnv | Effect.Effect<NodeJS.ProcessEnv, OpenCodeRuntime.OpenCodeRuntimeError> =>
-      openDesign === undefined
-        ? processEnv
-        : resolveOpenDesignModels.pipe(
-            Effect.map((modelIds) =>
-              openDesignEnvironment({
-                environment: processEnv,
-                generation,
-                key: openDesign.key,
-                modelIds,
-                profile: {
-                  config: pathService.join(profile, "config"),
-                  data: pathService.join(profile, "data"),
-                  state: pathService.join(profile, "state"),
-                },
-              }),
-            ),
-          );
-    const v1Environment = runtimeEnvironment("v1");
-    const v2Environment = runtimeEnvironment("v2");
-    const providerModels = (models: ReadonlyArray<OpenCode2Model>) =>
-      filterCatalogModels(catalogScope, models);
     const continuationIdentity = defaultProviderContinuationIdentity({
-      driverKind,
+      driverKind: DRIVER_KIND,
       instanceId,
     });
     const stampIdentity = withInstanceIdentity({
       instanceId,
-      driverKind,
+      driverKind: DRIVER_KIND,
       displayName,
       accentColor,
       continuationGroupKey: continuationIdentity.continuationKey,
@@ -521,63 +378,63 @@ export const OpenCodeDriver = {
               Effect.andThen(cachedMaintenance({ fresh: true })),
             )
           : cachedMaintenance();
-    const openCodeV1Adapter = yield* (
-      openDesign === undefined && !nexus
-        ? OpenCodeAdapterV2.OpenCodeAdapterV2Driver.create({
-            instanceId,
-            displayName,
-            accentColor,
-            environment,
-            enabled,
-            config: effectiveConfig,
-          })
-        : Effect.flatMap(ProviderEventLoggers.ProviderEventLoggers, ({ native }) =>
-            OpenCodeAdapterV2.makeOpenCodeAdapterV2({
-              instanceId,
-              driverKind,
-              settings: effectiveConfig,
-              environment: v1Environment,
-              ...(native === undefined ? {} : { nativeEventLogger: native }),
-            }),
-          )
-    ).pipe(
-      Effect.mapError(
-        (cause) =>
-          new ProviderDriverError({
-            driver: driverKind,
-            instanceId,
-            detail: "Failed to build OpenCode orchestration adapter.",
-            cause,
-          }),
-      ),
-    );
+    const openCodeV1Adapter = yield* makeLazyProviderAdapter({
+      instanceId,
+      driver: DRIVER_KIND,
+      getCapabilities: () => Effect.succeed(OpenCodeProviderCapabilities),
+      planSelectionTransition: () => Effect.succeed(turnScopedSelectionTransition()),
+      loadModule: () => import("./adapter.ts"),
+      create: ({ OpenCodeAdapterDriver }) =>
+        OpenCodeAdapterDriver.create({
+          instanceId,
+          displayName,
+          accentColor,
+          environment,
+          enabled,
+          config: effectiveConfig,
+        }),
+    });
     const openCode2Server = yield* OpenCode2Server.make({
       binaryPath: effectiveConfig.binaryPath,
       serverUrl: effectiveConfig.serverUrl,
       serverPassword: effectiveConfig.serverPassword,
       directory: host.paths.cwd,
-      environment: v2Environment,
+      environment: processEnv,
+      // Read at spawn, including after idle expiry. A shared server keeps its
+      // setting until it exits so a toggle cannot interrupt another thread.
+      disableBackgroundCompaction: Effect.gen(function* () {
+        const runtime = yield* runtimeProbe.lastSuccess;
+        if (Option.isNone(runtime) || compareSemverVersions(runtime.value.version, "2.3.1") < 0) {
+          return false;
+        }
+        return !(yield* host.settings.get).backgroundCompactionEnabled;
+      }).pipe(Effect.orElseSucceed(() => true)),
     }).pipe(
       Effect.provideService(OpenCodeRuntime.OpenCodeRuntime, openCodeRuntime),
       Effect.provideService(
         OpenCode2Client.OpenCode2Client,
-        yield* OpenCode2Client.make.pipe(Effect.provideService(HttpClient.HttpClient, httpClient)),
+        yield* OpenCode2Client.makeLazy.pipe(
+          Effect.provideService(HttpClient.HttpClient, httpClient),
+        ),
       ),
     );
-    const selectedAdapter = selectOpenCodeRuntimeAdapter({
+    const openCodeV2Adapter = yield* makeLazyProviderAdapter({
+      instanceId,
+      driver: DRIVER_KIND,
+      getCapabilities: () => Effect.succeed(OpenCode2ProviderCapabilities),
+      planSelectionTransition: () => Effect.succeed(turnScopedSelectionTransition()),
+      loadModule: () => import("./v2/adapter.ts"),
+      create: ({ make }) =>
+        make(instanceId).pipe(
+          Effect.provideService(OpenCode2Server.OpenCode2Server, openCode2Server),
+        ),
+    });
+    const orchestrationAdapter = selectOpenCodeRuntimeAdapter({
       probe: runtimeProbe,
       resolve: resolveRuntime,
       v1: openCodeV1Adapter,
-      v2: yield* OpenCode2AdapterV2.make(instanceId, driverKind).pipe(
-        Effect.provideService(OpenCode2Server.OpenCode2Server, openCode2Server),
-      ),
+      v2: openCodeV2Adapter,
     });
-    const orchestrationAdapter = guardScopedAdapter(
-      driverKind,
-      selectedAdapter,
-      currentNexusRoute,
-      catalogScope,
-    );
     const catalogWatch = yield* makeOpenCode2CatalogWatch(processEnv);
     // An external server may not have the host's cwd; without a location it uses its own default.
     const machineDirectory = (connection: OpenCode2Server.OpenCode2Connection) =>
@@ -586,9 +443,7 @@ export const OpenCodeDriver = {
       catalogWatch.follow(
         connection.url,
         connection.events,
-        loadOpenCode2DirectoryCatalog(connection.client, machineDirectory(connection)).pipe(
-          Effect.map(providerModels),
-        ),
+        loadOpenCode2DirectoryCatalog(connection.client, machineDirectory(connection)),
       );
     // Locations whose scan T3 saw end on the current server; a scan is announced only once.
     let scans = { url: "", scanned: new Set<string>() };
@@ -658,7 +513,6 @@ export const OpenCodeDriver = {
       openCode2Server.withConnection((connection) =>
         followMachineCatalog(connection).pipe(
           Effect.andThen(loadOpenCode2Catalog(connection.client, machineDirectory(connection))),
-          Effect.map(providerModels),
         ),
       ),
       processEnv,
@@ -723,21 +577,28 @@ export const OpenCodeDriver = {
       binaryPath: effectiveConfig.binaryPath,
       directory: host.paths.cwd,
       ...(effectiveConfig.serverPassword ? { serverPassword: effectiveConfig.serverPassword } : {}),
-      environment: v1Environment,
+      environment: processEnv,
     });
-    const selectedTextGeneration = selectOpenCodeRuntimeTextGeneration(
+    const textGeneration = selectOpenCodeRuntimeTextGeneration(
       resolveRuntime,
-      yield* makeOpenCodeTextGeneration(effectiveConfig).pipe(
-        Effect.provideService(OpenCodeServerOwner.OpenCodeServerOwner, serverOwner),
-      ),
-      yield* OpenCode2TextGeneration.make().pipe(
-        Effect.provideService(OpenCode2Server.OpenCode2Server, openCode2Server),
-      ),
-    );
-    const textGeneration = guardScopedTextGeneration(
-      selectedTextGeneration,
-      currentNexusRoute,
-      catalogScope,
+      yield* makeLazyProviderTextGeneration({
+        driver: DRIVER_KIND,
+        load: Effect.promise(() => import("./textGeneration.ts")).pipe(
+          Effect.flatMap(({ makeOpenCodeTextGeneration }) =>
+            makeOpenCodeTextGeneration(effectiveConfig).pipe(
+              Effect.provideService(OpenCodeServerOwner.OpenCodeServerOwner, serverOwner),
+            ),
+          ),
+        ),
+      }),
+      yield* makeLazyProviderTextGeneration({
+        driver: DRIVER_KIND,
+        load: Effect.promise(() => import("./v2/textGeneration.ts")).pipe(
+          Effect.flatMap(({ make }) =>
+            make().pipe(Effect.provideService(OpenCode2Server.OpenCode2Server, openCode2Server)),
+          ),
+        ),
+      }),
     );
 
     // Reads OpenCode's auth.json and credential table for the Go key.
@@ -767,6 +628,10 @@ export const OpenCodeDriver = {
       if (limits !== undefined && limits.unavailable?.reason !== "unsupported") return limits;
       // Without a Console workspace the server reports nothing, but a local Go key still has usage.
       const legacy = yield* legacyUsageLimits;
+      if (limits?.credentialFingerprint && legacy.windows.length)
+        workspaceUsage.set(legacy, limits);
+      if (limits?.credentialFingerprint && legacy.needsUsageAccess)
+        return { ...legacy, credentialFingerprint: limits.credentialFingerprint };
       return limits !== undefined && legacy.unavailable?.reason === "unsupported" ? limits : legacy;
     }).pipe(
       // Each inner stage (version probe, server startup/verify, usage HTTP reads) bounds itself,
@@ -802,30 +667,21 @@ export const OpenCodeDriver = {
           host.paths.cwd,
           runtimeProbe.refresh,
           loadOpenCode2Models,
-          v1Environment,
+          processEnv,
           host.compatibility,
         ).pipe(
           Effect.annotateLogs({ providerInstanceId: instanceId }),
           Effect.annotateSpans({ providerInstanceId: instanceId }),
         ),
-        usageLimits: openDesign === undefined && !nexus ? checkUsageLimits : Effect.undefined,
-        nexusStatus: nexus && effectiveConfig.enabled ? checkNexus : Effect.undefined,
+        usageLimits: checkUsageLimits,
       },
       { concurrency: "unbounded" },
     ).pipe(
-      Effect.map(({ provider, usageLimits, installedVersion, nexusStatus }) => {
-        const draft = {
-          ...provider,
-          ...(usageLimits === undefined ? {} : { usageLimits }),
-          ...(installedVersion === undefined ? {} : { installedVersion }),
-        };
-        return nexusStatus
-          ? filterNexusSnapshot(
-              { ...draft, usageLimits: nexusStatus.usageLimits },
-              nexusStatus.verdict,
-            )
-          : scopeCatalogDraft(catalogScope, draft);
-      }),
+      Effect.map(({ provider, usageLimits, installedVersion }) => ({
+        ...provider,
+        usageLimits,
+        ...(installedVersion === undefined ? {} : { installedVersion }),
+      })),
       Effect.map(stampIdentity),
       Effect.provideService(OpenCodeServerOwner.OpenCodeServerOwner, serverOwner),
       Effect.provideService(OpenCodeRuntime.OpenCodeRuntime, openCodeRuntime),
@@ -884,7 +740,7 @@ export const OpenCodeDriver = {
                   : {}),
                 environment: processEnv,
               });
-              const client = openCodeRuntime.createOpenCodeSdkClient({
+              const client = yield* openCodeRuntime.createOpenCodeSdkClient({
                 baseUrl: server.url,
                 directory: cwd,
                 ...(effectiveConfig.serverPassword
@@ -895,30 +751,33 @@ export const OpenCodeDriver = {
             }),
           )
         : serverOwner.withServer((server) =>
-            loadWorkspaceInventory(
-              openCodeRuntime.createOpenCodeSdkClient({
+            openCodeRuntime
+              .createOpenCodeSdkClient({
                 baseUrl: server.url,
                 directory: cwd,
                 ...(server.serverPassword !== undefined
                   ? { serverPassword: server.serverPassword }
                   : {}),
-              }),
-            ),
+              })
+              .pipe(Effect.flatMap(loadWorkspaceInventory)),
           );
 
     const serverUrl = effectiveConfig.serverUrl.trim();
     const afterUpdate =
       serverUrl.length > 0
-        ? replaceOutdatedService({
-            binaryPath: effectiveConfig.binaryPath,
-            serverUrl,
-            environment: processEnv,
-          }).pipe(
+        ? loadProviderModule(() => import("./v2/OpenCode2Service.ts")).pipe(
+            Effect.flatMap(({ replaceOutdatedService }) =>
+              replaceOutdatedService({
+                binaryPath: effectiveConfig.binaryPath,
+                serverUrl,
+                environment: processEnv,
+              }),
+            ),
             Effect.ensuring(openCode2Server.forget),
             Effect.mapError(
               (cause) =>
                 new ProviderDriverError({
-                  driver: driverKind,
+                  driver: DRIVER_KIND,
                   instanceId,
                   detail: "Failed to replace the OpenCode service after an update.",
                   cause,
@@ -946,21 +805,21 @@ export const OpenCodeDriver = {
         snapshot.status !== "ready" &&
         snapshot.auth.status === "unknown",
       initialSnapshot: (settings) =>
-        makePendingOpenCodeProvider(settings.provider).pipe(
-          Effect.map((draft) => stampIdentity(scopeCatalogDraft(catalogScope, draft))),
-        ),
+        makePendingOpenCodeProvider(settings.provider).pipe(Effect.map(stampIdentity)),
       checkProvider,
-      ...(openDesign === undefined
-        ? {
-            checkUsageLimits: nexus
-              ? withUsageAccess(
-                  usageAccess,
-                  checkNexus.pipe(Effect.map((status) => status.usageLimits)),
-                )
-              : checkUsageLimits,
-            recoverUsageOnInterval: true,
-          }
-        : {}),
+      checkUsageLimits,
+      recoverUsageOnInterval: true,
+      // Starts no OpenCode 2 server only to reread limits: they refresh while a session keeps
+      // one up, and whenever the Usage page asks.
+      refreshUsageOnInterval: Effect.gen(function* () {
+        const runtime = yield* runtimeProbe.lastSuccess;
+        const server =
+          Option.isSome(runtime) &&
+          runtime.value.generation === "v2" &&
+          runtime.value.version !== unsupportedUsageVersion;
+        if (server && !(yield* openCode2Server.isRunning)) return undefined;
+        return yield* checkUsageLimits;
+      }),
       awaitEnrichmentOnRefresh: true,
       enrichSnapshot: Effect.fn("enrichSnapshot")(function ({
         settings,
@@ -974,16 +833,12 @@ export const OpenCodeDriver = {
         // Each publication replaces the whole snapshot, so both sources publish their combination.
         const publishing = Semaphore.makeUnsafe(1);
         const publish = publishing.withPermit(
-          currentNexusRoute.pipe(
-            Effect.flatMap((verdict) => {
-              const next =
-                catalog === undefined
-                  ? enriched
-                  : withOpenCode2Catalog(enriched, effectiveConfig, catalog);
-              return publishSnapshot(
-                nexus ? filterNexusSnapshot(next, verdict) : scopeCatalogDraft(catalogScope, next),
-              );
-            }),
+          Effect.suspend(() =>
+            publishSnapshot(
+              catalog === undefined
+                ? enriched
+                : withOpenCode2Catalog(enriched, effectiveConfig, catalog),
+            ),
           ),
         );
         return Effect.all(
@@ -1025,7 +880,7 @@ export const OpenCodeDriver = {
       Effect.mapError(
         (cause) =>
           new ProviderDriverError({
-            driver: driverKind,
+            driver: DRIVER_KIND,
             instanceId,
             detail: `Failed to build OpenCode snapshot: ${cause.message ?? String(cause)}`,
             cause,
@@ -1035,7 +890,7 @@ export const OpenCodeDriver = {
 
     return {
       instanceId,
-      driverKind,
+      driverKind: DRIVER_KIND,
       continuationIdentity,
       displayName,
       accentColor,
@@ -1050,7 +905,7 @@ export const OpenCodeDriver = {
               Effect.mapError(
                 (cause) =>
                   new ProviderDriverError({
-                    driver: driverKind,
+                    driver: DRIVER_KIND,
                     instanceId,
                     detail: `Failed to probe OpenCode for '${cwd}'`,
                     cause,
@@ -1064,9 +919,7 @@ export const OpenCodeDriver = {
                       // A project's opencode.jsonc can define its own providers.
                       openCode2Server
                         .withConnection(({ client, events, url }) => {
-                          const read = loadOpenCode2DirectoryCatalog(client, cwd).pipe(
-                            Effect.map(providerModels),
-                          );
+                          const read = loadOpenCode2DirectoryCatalog(client, cwd);
                           return readSettledOpenCode2Catalog(read, processEnv).pipe(
                             Effect.tap((settled) =>
                               catalogWatch.follow(url, events, read, {
@@ -1083,10 +936,7 @@ export const OpenCodeDriver = {
                           Effect.orElseSucceed(() => Option.none<ReadonlyArray<OpenCode2Model>>()),
                           Effect.map(
                             Option.map((catalog) =>
-                              filterScopedModels(
-                                catalogScope,
-                                openCode2ProviderModels(effectiveConfig, catalog),
-                              ),
+                              openCode2ProviderModels(effectiveConfig, catalog),
                             ),
                           ),
                         ),
@@ -1098,7 +948,7 @@ export const OpenCodeDriver = {
                         Effect.mapError(
                           (cause) =>
                             new ProviderDriverError({
-                              driver: driverKind,
+                              driver: DRIVER_KIND,
                               instanceId,
                               detail: `Failed to list OpenCode commands and skills for '${cwd}'`,
                               cause,
@@ -1128,17 +978,9 @@ export const OpenCodeDriver = {
                     ),
                   ]).pipe(
                     Effect.map(
-                      ([
-                        machineSnapshot,
-                        { skills, models: workspaceModels, commands, slashCommandsPending },
-                      ]) => ({
+                      ([machineSnapshot, { skills, models, commands, slashCommandsPending }]) => ({
                         ...machineSnapshot,
-                        ...workspaceModelsFor(
-                          machineSnapshot.models,
-                          Option.map(workspaceModels, (list) =>
-                            filterScopedModels(catalogScope, list),
-                          ),
-                        ),
+                        ...workspaceModelsFor(machineSnapshot.models, models),
                         skills: openCodeSkillsToServerProviderSkills(skills),
                         slashCommands: openCodeCommandsToServerProviderSlashCommands(commands),
                         slashCommandsPending,
@@ -1147,7 +989,7 @@ export const OpenCodeDriver = {
                     Effect.mapError(
                       (cause) =>
                         new ProviderDriverError({
-                          driver: driverKind,
+                          driver: DRIVER_KIND,
                           instanceId,
                           detail: `Failed to probe OpenCode commands and skills for '${cwd}'`,
                           cause,
@@ -1156,12 +998,8 @@ export const OpenCodeDriver = {
                   ),
                 }),
               ),
-              Effect.zipWith(currentNexusRoute, (snap, verdict) =>
-                nexus
-                  ? { ...snap, ...filterNexusSnapshot(snap, verdict) }
-                  : { ...snap, ...scopeCatalogDraft(catalogScope, snap) },
-              ),
             ),
+      listsWorkspaceModels: true,
       workspaceRescans: Stream.merge(catalogWatch.rescans, Stream.fromQueue(skillRescans)),
       invalidateCaches: openCode2Server.forget,
       // On Windows a running server locks the executable the installer must replace.
@@ -1174,63 +1012,4 @@ export const OpenCodeDriver = {
       textGeneration,
     } satisfies ProviderInstance;
   }),
-} satisfies ProviderDriver<OpenCodeSettings, OpenCodeDriverEnv, OpenCodeUsageReaderEnv>;
-
-export const OpenDesignDriver: ProviderDriver<OpenDesignSettings, OpenCodeDriverEnv> = {
-  driverKind: OPENDESIGN_DRIVER_KIND,
-  metadata: {
-    displayName: "OpenDesign",
-    hasDefaultInstance: false,
-    supportsMultipleInstances: true,
-  },
-  configSchema: OpenDesignSettings,
-  defaultConfig: () => decodeOpenDesignSettings({}),
-  create: Effect.fn("OpenDesignDriver.create")(function* (input) {
-    const { instanceId, config, enabled } = input;
-    const key = enabled ? settingsSecretLiteral(config.apiKey).trim() : "";
-    if (enabled && key.length === 0) {
-      return yield* new ProviderDriverError({
-        driver: OPENDESIGN_DRIVER_KIND,
-        instanceId,
-        detail: "Add your OpenDesign Go API key in Settings → Providers.",
-      });
-    }
-    return yield* OpenCodeDriver.create(
-      {
-        ...input,
-        displayName: input.displayName ?? OpenDesignDriver.metadata.displayName,
-        config: { ...OpenCodeDriver.defaultConfig(), binaryPath: config.binaryPath },
-      },
-      { key, fallbackModelId: config.modelId },
-    );
-  }),
 };
-
-/**
- * Nexus through the person's own OpenCode `nexus-fireworks` provider (set up with
- * `nexus opencode` on that machine). No key, route, or model is added by Tess: the catalog
- * keeps every listed `nexus-fireworks` model unchanged, and every send is refused unless the
- * selection is one of those models and the Nexus route check allows spending.
- */
-export const NexusDriver: ProviderDriver<NexusSettings, OpenCodeDriverEnv, OpenCodeUsageReaderEnv> =
-  {
-    usage: nexusUsageReader,
-    driverKind: NEXUS_DRIVER_KIND,
-    metadata: {
-      displayName: "Nexus",
-      hasDefaultInstance: false,
-      supportsMultipleInstances: true,
-    },
-    configSchema: NexusSettings,
-    defaultConfig: () => decodeNexusSettings({}),
-    create: Effect.fn("NexusDriver.create")(function* (input) {
-      return yield* OpenCodeDriver.create(
-        {
-          ...input,
-          displayName: input.displayName ?? NexusDriver.metadata.displayName,
-          config: { ...OpenCodeDriver.defaultConfig(), binaryPath: input.config.binaryPath },
-        },
-        { nexus: true },
-      );
-    }),
-  };

@@ -6,32 +6,19 @@ import {
   ProjectId,
   ProjectScript,
   PROVIDER_DISPLAY_NAMES,
-  FOLDED_PROVIDER_INSTANCE_ALIASES,
-  foldProviderInstanceId,
   keepUnknownOverrideKeys,
   ProjectSettingsOverrides,
   type ProviderInstanceConfig,
   type ProviderInstanceMutation,
   defaultInstanceIdForDriver,
   isProviderDriverKind,
-  isRetiredAcpRegistryAgent,
-  isUnconfiguredDefaultInstanceEnabled,
-  nativeDriverForAcpRegistryAgent,
   ProviderDriverKind,
   ProviderInstanceId,
-  providerInstanceConfigEnabledFlag,
   resolveProviderInstanceEnabled,
-  resolveProjectProviderInstanceEnabled,
-  resolveProviderInstanceSyncToLinkedMachines,
   ResponseStreamingMode,
-  SHARED_SERVER_SETTING_KEYS,
-  mergeSharedSettingRevision,
-  type SharedSettingRevision,
   ServerSettings,
   ServerSettingsError,
-  ServerSettingsPatch,
-  type EnvironmentId,
-  type TessSettingsReplayReceipts,
+  type ServerSettingsPatch,
   type ManagedPolicySummary,
   globalIdleCompaction,
   isSecretReference,
@@ -39,7 +26,6 @@ import {
   withIdleCompaction,
 } from "@t3tools/contracts";
 import * as Cache from "effect/Cache";
-import * as Clock from "effect/Clock";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
@@ -63,11 +49,9 @@ import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import { redactConfiguredUrl } from "@t3tools/shared/httpObservability";
-import { isNexusModel } from "@t3tools/shared/usageSubscription";
 import { resolveSymlinkTarget } from "@t3tools/shared/symlink";
 import { isAgentMcpServerOff } from "@t3tools/shared/agentTools";
 import * as ServerConfig from "./config.ts";
-import * as ServerEnvironmentIdentity from "./environment/ServerEnvironmentIdentity.ts";
 import { type DeepPartial, deepMerge } from "@t3tools/shared/Struct";
 import { fromJsonStringPretty, fromLenientJson } from "@t3tools/shared/schemaJson";
 import {
@@ -93,7 +77,6 @@ import {
   redactMcpServerSecrets,
 } from "./mcpServerSecrets.ts";
 
-import { providerSecretSlotInstanceId } from "./provider/providerCredentialSync.ts";
 import {
   mapSettingsSecrets,
   mapSettingsSecretValues,
@@ -109,127 +92,11 @@ export {
 } from "@t3tools/shared/serverSettings";
 
 const encodeServerSettings = Schema.encodeEffect(ServerSettings);
-const isServerSettingsPatch = Schema.is(ServerSettingsPatch);
-const isModelSelection = Schema.is(ModelSelection);
-const decodeServerSettingsPatchOption = Schema.decodeUnknownOption(ServerSettingsPatch);
-const decodeModelSelectionOption = Schema.decodeUnknownOption(ModelSelection);
-// The in-memory load guard is complete, but the file must omit unchosen policy defaults.
-const storedSettingsSchema = ServerSettings.mapFields((fields) => ({
-  ...fields,
-  loadGuard: ServerSettingsPatch.fields.loadGuard,
-}));
-const encodeServerSettingsJson = Schema.encodeUnknownEffect(
-  fromJsonStringPretty(storedSettingsSchema),
-);
+const encodeServerSettingsJson = Schema.encodeUnknownEffect(fromJsonStringPretty(ServerSettings));
 const decodeServerSettings = Schema.decodeUnknownEffect(ServerSettings);
 
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
-const isSettingsRecord = Schema.is(Schema.Record(Schema.String, Schema.Unknown));
-
-function migrateRetiredProviderInstances<T>(settings: T): T {
-  if (!isSettingsRecord(settings) || !isSettingsRecord(settings.providerInstances)) {
-    return settings;
-  }
-  const entries = Object.entries(settings.providerInstances);
-  let changed = false;
-  const current = entries.flatMap(([instanceId, instance]): Array<[string, unknown]> => {
-    if (instanceId === "zcode" || (isSettingsRecord(instance) && instance.driver === "zcode")) {
-      changed = true;
-      return [];
-    }
-    if (!isSettingsRecord(instance) || instance.driver !== "acpRegistry") {
-      return [[instanceId, instance]];
-    }
-    const config = isSettingsRecord(instance.config) ? instance.config : {};
-    const { agentId, commandPath, commandArgs, authMethodId } = config;
-    const binary = typeof commandPath === "string" ? commandPath.split(/[/\\]/).at(-1) : undefined;
-    const registered = nativeDriverForAcpRegistryAgent(
-      agentId ||
-        (instanceId.startsWith("acpRegistry_")
-          ? instanceId.slice("acpRegistry_".length)
-          : undefined),
-    );
-    const localArg =
-      config.source === "local" && Array.isArray(commandArgs) && commandArgs.length === 1
-        ? commandArgs[0]
-        : undefined;
-    const localMiniMax =
-      localArg === "acp" &&
-      (!agentId || registered === "minimaxCode") &&
-      binary &&
-      /^mcode(?:\.cmd|\.exe)?$/.test(binary);
-    const localQoder =
-      localArg === "--acp" &&
-      (!agentId || registered === "qoder") &&
-      binary &&
-      /^qodercli(?:\.cmd|\.exe)?$/.test(binary);
-    const driver = localMiniMax ? "minimaxCode" : localQoder ? "qoder" : registered;
-    if (driver === "qoder" && config.source === "local" && !localQoder) {
-      return [[instanceId, instance]];
-    }
-    const hasVariable = (pattern: RegExp) =>
-      Array.isArray(instance.environment) &&
-      instance.environment.some(
-        (entry) =>
-          isPlainRecord(entry) && typeof entry.name === "string" && pattern.test(entry.name),
-      );
-    // The native launcher strips billing keys and cannot replay arbitrary ACP flags.
-    if (
-      driver === "minimaxCode" &&
-      config.source === "local" &&
-      (!localMiniMax ||
-        hasVariable(/^(?:MCODE_PROVIDER_API_KEY|MINIMAX_API_KEY|MINIMAX_TOKEN_PLAN_KEY)$/i))
-    ) {
-      return [[instanceId, instance]];
-    }
-    const region =
-      config.region ??
-      (driver === "minimaxCode" &&
-        !hasVariable(/^MAVIS_REGION$/i) &&
-        (authMethodId === "minimax-code-login-global"
-          ? "global"
-          : authMethodId === "minimax-code-login"
-            ? "cn"
-            : undefined));
-    if (driver !== undefined) {
-      changed = true;
-      return [
-        [
-          instanceId,
-          {
-            ...instance,
-            driver,
-            enabled: instance.enabled !== false && config.enabled !== false,
-            config: {
-              ...(typeof commandPath === "string" && commandPath.trim()
-                ? { binaryPath: commandPath }
-                : {}),
-              ...(driver === "minimaxCode" &&
-              (region === "existing" || region === "global" || region === "cn")
-                ? { region }
-                : {}),
-              ...(driver === "minimaxCode" &&
-              (config.billing === "subscription" || config.billing === "api")
-                ? { billing: config.billing }
-                : {}),
-              ...(Array.isArray(config.customModels) ? { customModels: config.customModels } : {}),
-            },
-          },
-        ],
-      ];
-    }
-    if (
-      isRetiredAcpRegistryAgent(agentId) ||
-      (binary && /^zcode(?:-acp)?(?:\.exe)?$/i.test(binary))
-    ) {
-      changed = true;
-      return [];
-    }
-    return [[instanceId, instance]];
-  });
-  return changed ? { ...settings, providerInstances: Object.fromEntries(current) } : settings;
-}
 
 // Conflicting flags resolve to false to preserve user disables.
 const normalizeProviderInstances = (settings: ServerSettings): ServerSettings => {
@@ -289,328 +156,12 @@ function migrateProviderDisplayNames(settings: ServerSettings): ServerSettings {
   return { ...settings, providerInstances, providerDisplayNamesMigrated: true };
 }
 
-function migrateProviderUsageAccess(
-  settings: ServerSettings,
-  existingFile: boolean,
-): ServerSettings {
-  if (settings.providerUsageAccessMigrated) return settings;
-  const providerInstances = { ...settings.providerInstances };
-  if (existingFile) {
-    for (const driver of Object.keys(PROVIDER_DISPLAY_NAMES)) {
-      const instanceId = ProviderInstanceId.make(driver);
-      if (
-        isUnconfiguredDefaultInstanceEnabled(instanceId) &&
-        !Object.hasOwn(providerInstances, instanceId) &&
-        !settings.removedProviderInstanceIds.includes(instanceId)
-      ) {
-        providerInstances[instanceId] = { driver: ProviderDriverKind.make(driver) };
-      }
-    }
-    for (const [instanceId, instance] of Object.entries(providerInstances)) {
-      if (instance.usageAccess === undefined) {
-        providerInstances[ProviderInstanceId.make(instanceId)] = {
-          ...instance,
-          usageAccess: "allowed",
-        };
-      }
-    }
-  }
-  return { ...settings, providerInstances, providerUsageAccessMigrated: true };
-}
-
-const isPlainRecord = (value: unknown): value is Record<string, unknown> =>
-  value !== null && typeof value === "object" && !Array.isArray(value);
-
-/** Fills only the keys the target lacks, recursing into plain objects; the target always wins. */
-const mergeMissingConfig = (target: unknown, legacy: unknown): unknown => {
-  if (target === undefined) return legacy;
-  if (!isPlainRecord(target) || !isPlainRecord(legacy)) return target;
-  const merged: Record<string, unknown> = { ...target };
-  for (const [key, value] of Object.entries(legacy)) {
-    merged[key] = Object.hasOwn(merged, key) ? mergeMissingConfig(merged[key], value) : value;
-  }
-  return merged;
-};
-
-const environmentVariables = (value: unknown): ProviderInstanceConfig["environment"] | undefined =>
-  Array.isArray(value) ? (value as ProviderInstanceConfig["environment"]) : undefined;
-
-const mergeInstanceEnvironment = (
-  target: unknown,
-  legacy: unknown,
-): ProviderInstanceConfig["environment"] | undefined => {
-  const targetEnvironment = environmentVariables(target);
-  const legacyEnvironment = environmentVariables(legacy);
-  if (targetEnvironment === undefined) return legacyEnvironment;
-  if (legacyEnvironment === undefined) return targetEnvironment;
-  const targetNames = new Set(targetEnvironment.map((variable) => variable.name));
-  return [
-    ...targetEnvironment,
-    ...legacyEnvironment.filter((variable) => !targetNames.has(variable.name)),
-  ];
-};
-
-/** Combines a retired entry with the entry that replaced it; the target always wins a clash. */
-const mergeInstanceEntries = (legacy: unknown, target: unknown): unknown => {
-  if (!isPlainRecord(legacy)) return target;
-  if (!isPlainRecord(target)) return legacy;
-  const merged: Record<string, unknown> = { ...legacy, ...target };
-  merged.driver = target.driver ?? legacy.driver;
-  const config = mergeMissingConfig(target.config, legacy.config);
-  if (config === undefined) delete merged.config;
-  else merged.config = config;
-  const environment = mergeInstanceEnvironment(target.environment, legacy.environment);
-  if (environment === undefined) delete merged.environment;
-  else merged.environment = environment;
-  return merged;
-};
-
-/**
- * Folds a retired registry entry into its native id before driver migration rewrites the entry's
- * config, so the keys the legacy entry carried survive the rename. Stored references still move in
- * the decoded pass.
- */
-function foldProviderInstanceEntries<T>(settings: T): T {
-  if (!isSettingsRecord(settings)) return settings;
-  const providerInstances = settings.providerInstances;
-  if (!isSettingsRecord(providerInstances)) return settings;
-  if (
-    !FOLDED_PROVIDER_INSTANCE_ALIASES.some(([legacyId]) =>
-      Object.hasOwn(providerInstances, legacyId),
-    )
-  ) {
-    return settings;
-  }
-  const nextInstances: Record<string, unknown> = { ...providerInstances };
-  const legacyRemoved = Array.isArray(settings.removedProviderInstanceIds)
-    ? [...settings.removedProviderInstanceIds]
-    : [];
-  const removed = new Set(legacyRemoved);
-  for (const [legacyId, targetId] of FOLDED_PROVIDER_INSTANCE_ALIASES) {
-    if (!Object.hasOwn(nextInstances, legacyId)) continue;
-    const legacy = nextInstances[legacyId];
-    delete nextInstances[legacyId];
-    removed.add(legacyId);
-    if (removed.has(targetId)) continue;
-    nextInstances[targetId] = mergeInstanceEntries(legacy, nextInstances[targetId]);
-  }
-  return {
-    ...settings,
-    providerInstances: nextInstances,
-    removedProviderInstanceIds: [...removed],
-  };
-}
-
-function localOpenCodeBinary(instance: ProviderInstanceConfig) {
-  if (instance.environment?.length) return undefined;
-  const config = instance.config ?? {};
-  if (!isPlainRecord(config) || config.serverUrl || config.serverPassword) return undefined;
-  if (config.binaryPath === undefined || config.binaryPath === "") return "opencode";
-  return typeof config.binaryPath === "string" ? config.binaryPath : undefined;
-}
-
-function makeSelectionFolder(settings: ServerSettings) {
-  // OpenCode can hold multiple providers. Only an explicit Nexus slug can move to the
-  // same local harness, and only when there is one possible destination.
-  const candidates = Object.entries(settings.providerInstances).filter(
-    ([, instance]) => instance.driver === "nexus",
-  );
-  const target = candidates.length === 1 ? candidates[0] : undefined;
-  const targetId = target && ProviderInstanceId.make(target[0]);
-  const binary = target && localOpenCodeBinary(target[1]);
-  function foldSelection(selection: ModelSelection, projectId?: ProjectId): ModelSelection;
-  function foldSelection(
-    selection: ModelSelection | null,
-    projectId?: ProjectId,
-  ): ModelSelection | null;
-  function foldSelection(
-    selection: ModelSelection | null | undefined,
-    projectId?: ProjectId,
-  ): ModelSelection | null | undefined;
-  function foldSelection(
-    selection: ModelSelection | null | undefined,
-    projectId: ProjectId | null = null,
-  ) {
-    if (selection == null) return selection;
-    const instanceId = foldProviderInstanceId(selection.instanceId);
-    const source = settings.providerInstances[instanceId];
-    if (
-      binary &&
-      targetId &&
-      source?.driver === "opencode" &&
-      isNexusModel("opencode", selection.model) &&
-      localOpenCodeBinary(source) === binary &&
-      !settings.removedProviderInstanceIds.includes(instanceId) &&
-      !settings.removedProviderInstanceIds.includes(targetId) &&
-      !Object.hasOwn(settings.textGenerators, instanceId) &&
-      !Object.hasOwn(settings.textGenerators, targetId) &&
-      resolveProjectProviderInstanceEnabled(settings, projectId, instanceId) &&
-      resolveProjectProviderInstanceEnabled(settings, projectId, targetId)
-    ) {
-      return { ...selection, instanceId: targetId };
-    }
-    return instanceId === selection.instanceId ? selection : { ...selection, instanceId };
-  }
-  return foldSelection;
-}
-
-function foldKeyedRecord<Value>(record: Record<string, Value>): Record<string, Value>;
-function foldKeyedRecord<Value>(record: Record<string, Value> | null): Record<string, Value> | null;
-function foldKeyedRecord<Value>(
-  record: Record<string, Value> | null | undefined,
-): Record<string, Value> | null | undefined;
-function foldKeyedRecord<Value>(
-  record: Record<string, Value> | null | undefined,
-): Record<string, Value> | null | undefined {
-  if (record === null || record === undefined) return record;
-  const folded: Record<string, Value> = {};
-  let changed = false;
-  // Keep real keys first so a target always wins over a legacy key, whatever the file order.
-  for (const [key, value] of Object.entries(record)) {
-    if (foldProviderInstanceId(key) !== key) {
-      changed = true;
-      continue;
-    }
-    folded[key] = value;
-  }
-  for (const [key, value] of Object.entries(record)) {
-    const nextKey = foldProviderInstanceId(key);
-    if (nextKey === key) continue;
-    changed = true;
-    if (Object.hasOwn(folded, nextKey)) continue;
-    folded[nextKey] = value;
-  }
-  return changed ? folded : record;
-}
-
-const foldSelectionRecord = (
-  record: ServerSettings["tessRuntime"]["roleModels"],
-  foldSelection: ReturnType<typeof makeSelectionFolder>,
-): ServerSettings["tessRuntime"]["roleModels"] => {
-  let changed = false;
-  const folded = { ...record };
-  for (const key of Object.keys(folded) as Array<keyof typeof folded>) {
-    const value = folded[key];
-    const next = foldSelection(value);
-    if (next === value) continue;
-    folded[key] = next;
-    changed = true;
-  }
-  return changed ? folded : record;
-};
-
-/**
- * Moves every stored reference from a retired instance id to the id it folded into, so model
- * choices, per-project switches and preferences do not go dead with the rename.
- */
-function migrateProviderInstanceReferences(settings: ServerSettings): ServerSettings {
-  const foldSelection = makeSelectionFolder(settings);
-  const defaultModelSelection = foldSelection(settings.defaultModelSelection);
-  const fallbackModelSelection = foldSelection(settings.fallbackModelSelection);
-  const tessModelSelection = foldSelection(settings.tessModelSelection);
-  const textGenerationModelSelection = foldSelection(settings.textGenerationModelSelection);
-  const sharedSettingsTextGenerationSelection = foldSelection(
-    settings.sharedSettingsTextGenerationSelection,
-  );
-  const speechPostProcessingModelSelection = foldSelection(
-    settings.speechPostProcessingModelSelection,
-  );
-  const sourceControlWriterModelSelection = foldSelection(
-    settings.sourceControlWriterModelSelection,
-  );
-  const reviewGuideModelSelection = foldSelection(settings.reviewGuideModelSelection);
-  const providerModelPreferences = foldKeyedRecord(settings.providerModelPreferences);
-  const textGenerators = foldKeyedRecord(settings.textGenerators);
-  const roleModels = foldSelectionRecord(settings.tessRuntime.roleModels, foldSelection);
-  const subscriptionProviderInstanceId =
-    settings.tessRuntime.subscriptionProviderInstanceId.length === 0
-      ? settings.tessRuntime.subscriptionProviderInstanceId
-      : String(foldProviderInstanceId(settings.tessRuntime.subscriptionProviderInstanceId));
-
-  const projectSettingsOverrides = Object.fromEntries(
-    Object.entries(settings.projectSettingsOverrides).map(([projectId, entry]) => {
-      if (entry === undefined) return [projectId, entry] as const;
-      const providerInstances = foldKeyedRecord(entry.providerInstances);
-      const id = ProjectId.make(projectId);
-      const projectDefaultSelection = foldSelection(entry.defaultModelSelection, id);
-      const projectTextGeneration = foldSelection(entry.textGenerationModelSelection, id);
-      const projectSourceControlWriter = foldSelection(entry.sourceControlWriterModelSelection, id);
-      const projectReviewGuide = foldSelection(entry.reviewGuideModelSelection, id);
-      const next = {
-        ...entry,
-        ...(providerInstances !== entry.providerInstances ? { providerInstances } : {}),
-        ...(projectDefaultSelection !== entry.defaultModelSelection
-          ? { defaultModelSelection: projectDefaultSelection }
-          : {}),
-        ...(projectTextGeneration !== entry.textGenerationModelSelection
-          ? { textGenerationModelSelection: projectTextGeneration }
-          : {}),
-        ...(projectSourceControlWriter !== entry.sourceControlWriterModelSelection
-          ? { sourceControlWriterModelSelection: projectSourceControlWriter }
-          : {}),
-        ...(projectReviewGuide !== entry.reviewGuideModelSelection
-          ? { reviewGuideModelSelection: projectReviewGuide }
-          : {}),
-      };
-      return [projectId, next] as const;
-    }),
-  ) as ServerSettings["projectSettingsOverrides"];
-
-  const migrated = {
-    ...settings,
-    defaultModelSelection,
-    fallbackModelSelection,
-    tessModelSelection,
-    textGenerationModelSelection,
-    ...(sharedSettingsTextGenerationSelection === undefined ||
-    sharedSettingsTextGenerationSelection === null
-      ? {}
-      : { sharedSettingsTextGenerationSelection }),
-    speechPostProcessingModelSelection,
-    sourceControlWriterModelSelection,
-    reviewGuideModelSelection,
-    providerModelPreferences,
-    textGenerators,
-    projectSettingsOverrides,
-    tessRuntime: { ...settings.tessRuntime, roleModels, subscriptionProviderInstanceId },
-  };
-  return Equal.equals(settings, migrated) ? settings : migrated;
-}
-
-// These registry ids became native drivers under a new id. Fold the instance and every reference
-// to it once, so old selections keep pointing at a live provider.
-function migrateProviderInstanceAliases(settings: ServerSettings): ServerSettings {
-  if (settings.providerInstanceAliasesFolded) return settings;
-  const providerInstances = { ...settings.providerInstances };
-  const removedProviderInstanceIds = new Set(settings.removedProviderInstanceIds);
-  for (const [legacyId, targetId] of FOLDED_PROVIDER_INSTANCE_ALIASES) {
-    const legacy = providerInstances[legacyId];
-    if (legacy === undefined) continue;
-    delete providerInstances[legacyId];
-    // A later settings sync must not recreate the retired id.
-    removedProviderInstanceIds.add(legacyId);
-    // The person deleted the target slot; the fold must not bring it back.
-    if (removedProviderInstanceIds.has(targetId)) continue;
-    providerInstances[targetId] = mergeInstanceEntries(
-      legacy,
-      providerInstances[targetId],
-    ) as ProviderInstanceConfig;
-  }
-  return {
-    ...settings,
-    providerInstances,
-    removedProviderInstanceIds: [...removedProviderInstanceIds],
-    providerInstanceAliasesFolded: true,
-  };
-}
-
 const normalizeServerSettings = (
   settings: ServerSettings,
 ): Effect.Effect<ServerSettings, ServerSettingsError> =>
-  encodeServerSettings(migrateRetiredProviderInstances(settings)).pipe(
+  encodeServerSettings(settings).pipe(
     Effect.flatMap(decodeServerSettings),
     Effect.map(normalizeProviderInstances),
-    Effect.map(migrateProviderInstanceReferences),
     Effect.map((next) => withIdleCompaction(next, globalIdleCompaction(next))),
     Effect.map((next) => ({ ...next, ...deriveLegacyProjectOverrides(next) })),
     Effect.mapError(
@@ -643,9 +194,8 @@ export function redactServerSettingsForClient(
     : mapSettingsSecretValues(redacted, (value) =>
         isSecretReference(value) ? SECRET_REDACTED : value,
       );
-  const { tessSettingsReplayReceipts: _receipts, ...clientSettings } = shaped;
   return redactMcpServerSecrets({
-    ...clientSettings,
+    ...shaped,
     observability: mapObservabilityUrls(shaped.observability, redactConfiguredUrl),
     secretProviders: withoutUnknownSecretProviderConfigs(shaped),
     // Older clients decode only "cliproxy" sources and reject the whole settings payload otherwise.
@@ -712,78 +262,67 @@ export function applyProviderInstanceMutation(
   settings: ServerSettings,
   mutation: ProviderInstanceMutation,
 ): ServerSettings {
-  const { instanceId } = mutation;
-  const removed = settings.removedProviderInstanceIds.includes(instanceId);
-  if (mutation.operation === "remove") {
-    const providerInstances = { ...settings.providerInstances };
-    delete providerInstances[instanceId];
-    // A deleted provider takes its project switches and model preferences with it.
-    const projectSettingsOverrides = { ...settings.projectSettingsOverrides };
-    for (const [projectId, entry] of Object.entries(projectSettingsOverrides)) {
-      if (entry?.providerInstances?.[instanceId] === undefined) continue;
-      const { [instanceId]: _removed, ...others } = entry.providerInstances;
-      projectSettingsOverrides[ProjectId.make(projectId)] = {
-        ...entry,
-        providerInstances: others,
-      };
+  const providerInstances = { ...settings.providerInstances };
+  if (mutation.operation === "upsert" || mutation.operation === "create") {
+    providerInstances[mutation.instanceId] = mutation.instance;
+    return { ...settings, providerInstances };
+  }
+  const driver = providerInstances[mutation.instanceId]?.driver;
+  delete providerInstances[mutation.instanceId];
+  // Resetting a built-in default keeps its per-project switches; a custom id may be reused.
+  if (driver === undefined || mutation.instanceId === defaultInstanceIdForDriver(driver)) {
+    return { ...settings, providerInstances };
+  }
+  // A new instance given the same id must not inherit anything that named the removed one.
+  const names = (selection: ModelSelection | null | undefined) =>
+    selection?.instanceId === mutation.instanceId;
+  const projectSettingsOverrides = { ...settings.projectSettingsOverrides };
+  for (const [projectId, entry] of Object.entries(settings.projectSettingsOverrides)) {
+    if (entry === undefined) continue;
+    const next = { ...entry };
+    if (next.providerInstances?.[mutation.instanceId] !== undefined) {
+      const { [mutation.instanceId]: _removed, ...others } = next.providerInstances;
+      next.providerInstances = others;
     }
-    const providerModelPreferences = settings.providerModelPreferences;
-    const remainingPreferences =
-      providerModelPreferences === null || !Object.hasOwn(providerModelPreferences, instanceId)
-        ? providerModelPreferences
-        : Object.fromEntries(
-            Object.entries(providerModelPreferences).filter(([id]) => id !== instanceId),
-          );
-    return {
-      ...settings,
-      providerInstances,
-      projectSettingsOverrides,
-      providerModelPreferences: remainingPreferences,
-      removedProviderInstanceIds: removed
-        ? settings.removedProviderInstanceIds
-        : [...settings.removedProviderInstanceIds, instanceId],
-    };
+    for (const key of PROJECT_MODEL_SELECTION_KEYS) {
+      if (names(next[key])) delete next[key];
+    }
+    projectSettingsOverrides[ProjectId.make(projectId)] = next;
   }
-  if (mutation.operation === "reset") {
-    // Reset only brings a built-in default back; project switches and model preferences stay.
-    const providerInstances = { ...settings.providerInstances };
-    delete providerInstances[instanceId];
-    return {
-      ...settings,
-      providerInstances,
-      removedProviderInstanceIds: settings.removedProviderInstanceIds.filter(
-        (id) => id !== instanceId,
-      ),
-    };
-  }
-  const current = Object.hasOwn(settings.providerInstances, instanceId)
-    ? settings.providerInstances[instanceId]
-    : undefined;
-  if (mutation.operation === "upsert" && mutation.fromSync) {
-    if (
-      removed ||
-      (current &&
-        (current.enabled !== undefined ||
-          providerInstanceConfigEnabledFlag(current.config) === false ||
-          resolveProviderInstanceEnabled(current)))
-    )
-      return settings;
-    return {
-      ...settings,
-      providerInstances: {
-        ...settings.providerInstances,
-        [instanceId]: current ? { ...current, enabled: true } : mutation.instance,
-      },
-    };
-  }
+  const { [mutation.instanceId]: _preferences, ...providerModelPreferences } =
+    settings.providerModelPreferences ?? {};
+  const cleared = Object.fromEntries(
+    NULLABLE_MODEL_SELECTION_KEYS.flatMap((key) => (names(settings[key]) ? [[key, null]] : [])),
+  );
   return {
     ...settings,
-    providerInstances: { ...settings.providerInstances, [instanceId]: mutation.instance },
-    removedProviderInstanceIds: removed
-      ? settings.removedProviderInstanceIds.filter((id) => id !== instanceId)
-      : settings.removedProviderInstanceIds,
+    ...cleared,
+    providerInstances,
+    projectSettingsOverrides,
+    favorites:
+      settings.favorites?.filter((favorite) => favorite.provider !== mutation.instanceId) ?? null,
+    providerModelPreferences:
+      settings.providerModelPreferences === null ? null : providerModelPreferences,
+    textGenerationModelSelection: names(settings.textGenerationModelSelection)
+      ? DEFAULT_SERVER_SETTINGS.textGenerationModelSelection
+      : settings.textGenerationModelSelection,
   };
 }
+
+const NULLABLE_MODEL_SELECTION_KEYS = [
+  "defaultModelSelection",
+  "fallbackModelSelection",
+  "sourceControlWriterModelSelection",
+  "reviewGuideModelSelection",
+  "speechPostProcessingModelSelection",
+] as const satisfies ReadonlyArray<keyof ServerSettings>;
+
+const PROJECT_MODEL_SELECTION_KEYS = [
+  "defaultModelSelection",
+  "textGenerationModelSelection",
+  "sourceControlWriterModelSelection",
+  "reviewGuideModelSelection",
+] as const satisfies ReadonlyArray<keyof ProjectSettingsOverrides>;
 
 const secretProviderConfigGuards = new Map(
   secretProviderDefinitions.definitions.map((definition) => [
@@ -839,87 +378,20 @@ function ensureProviderInstanceMutationAllowed(
   return Effect.void;
 }
 
-type ServerSettingsWriteOptions =
-  | { readonly replay: { readonly source: EnvironmentId; readonly sequence: number } }
-  | { readonly sharedReplay: Readonly<Record<string, SharedSettingRevision>> }
-  | { readonly restoreReplayReceipts: TessSettingsReplayReceipts };
-
-const alreadyReplayedSettings = (settings: ServerSettings, options?: ServerSettingsWriteOptions) =>
-  options !== undefined &&
-  "replay" in options &&
-  (settings.tessSettingsReplayReceipts?.[options.replay.source] ?? 0) >= options.replay.sequence;
-
-const applySettingsWrite = (
-  current: ServerSettings,
-  patch: ServerSettingsPatch,
-  options?: ServerSettingsWriteOptions,
-): ServerSettings => {
-  if (options === undefined) return applyServerSettingsPatch(current, patch);
-  if ("sharedReplay" in options) {
-    const accepted: Record<string, unknown> = {};
-    const revisions = { ...current.sharedSettingsRevisions };
-    for (const key of SHARED_SERVER_SETTING_KEYS) {
-      const providedRevision = options.sharedReplay[key];
-      if (providedRevision === undefined || !Object.hasOwn(patch, key)) continue;
-      let revision: SharedSettingRevision = providedRevision;
-      if (revision.rivals !== undefined) {
-        const cleaned = revision.rivals.flatMap<
-          NonNullable<SharedSettingRevision["rivals"]>[number]
-        >((rival) => {
-          if (key === "textGenerationModelSelection") {
-            const value = decodeModelSelectionOption(rival.value);
-            return Option.isSome(value) ? [{ ...rival, value: value.value }] : [];
-          }
-          const decoded = decodeServerSettingsPatchOption({ [key]: rival.value });
-          return Option.isSome(decoded) && decoded.value[key] !== undefined
-            ? [{ ...rival, value: decoded.value[key] }]
-            : [];
-        });
-        if (cleaned.length !== revision.rivals.length) continue;
-        revision = { ...revision, rivals: cleaned };
-      }
-      const merged = mergeSharedSettingRevision(revision, patch[key], revisions[key], current[key]);
-      if (merged === null || !isServerSettingsPatch({ [key]: merged.value })) continue;
-      if (
-        key === "textGenerationModelSelection" &&
-        (!isModelSelection(merged.value) || !isModelSelectionProviderEnabled(current, merged.value))
-      )
-        continue;
-      accepted[key] = merged.value;
-      revisions[key] = merged.revision;
-    }
-    return {
-      ...applyServerSettingsPatch(current, accepted as ServerSettingsPatch),
-      ...(isModelSelection(accepted.textGenerationModelSelection)
-        ? { textGenerationModelSelection: accepted.textGenerationModelSelection }
-        : {}),
-      sharedSettingsRevisions: revisions,
-    };
-  }
-  if ("restoreReplayReceipts" in options) {
-    // A portable snapshot omits machine-local commands and credentials. Even a local
-    // restart restores one, so use it only to discover accounts this machine lacks.
-    const removed = new Set<string>(current.removedProviderInstanceIds);
-    const additions = Object.entries(patch.providerInstances ?? {}).filter(
-      ([id]) => !removed.has(id) && !Object.hasOwn(current.providerInstances, id),
-    );
-    return {
-      ...applyServerSettingsPatch(current, patch),
-      providerInstances:
-        additions.length === 0
-          ? current.providerInstances
-          : { ...current.providerInstances, ...Object.fromEntries(additions) },
-      tessSettingsReplayReceipts: options.restoreReplayReceipts,
-    };
-  }
-  const receipts = current.tessSettingsReplayReceipts ?? {};
-  const { source, sequence } = options.replay;
-  if (alreadyReplayedSettings(current, options)) return current;
+/** Applies an updater to one project's overrides without replacing concurrent changes. */
+function applyProjectSettingsOverridesUpdate(
+  settings: ServerSettings,
+  projectId: ProjectId,
+  update: (current: ProjectSettingsOverrides | undefined) => ProjectSettingsOverrides,
+): ServerSettings {
   return {
-    ...applyServerSettingsPatch(current, patch),
-    tessSettingsReplayReceipts: { ...receipts, [source]: sequence },
+    ...settings,
+    projectSettingsOverrides: {
+      ...settings.projectSettingsOverrides,
+      [projectId]: update(settings.projectSettingsOverrides[projectId]),
+    },
   };
-};
+}
 
 export class ServerSettingsService extends Context.Service<
   ServerSettingsService,
@@ -933,12 +405,9 @@ export class ServerSettingsService extends Context.Service<
 
     readonly getSettings: Effect.Effect<ServerSettings, ServerSettingsError>;
 
-    /** Publish a secret-store change made outside a settings save, without rewriting the file. */
-    readonly refreshSettingsSecrets: Effect.Effect<void, ServerSettingsError>;
-
     readonly updateSettings: (
       patch: ServerSettingsPatch,
-      options?: ServerSettingsWriteOptions,
+      guard?: (current: ServerSettings) => boolean,
     ) => Effect.Effect<ServerSettings, ServerSettingsError>;
 
     readonly updateProviderInstance: (
@@ -953,6 +422,13 @@ export class ServerSettingsService extends Context.Service<
       server: McpServerProjectOverride | null,
     ) => Effect.Effect<ServerSettings, ServerSettingsError>;
 
+    /** Updates one project's overrides on the latest settings so no other change is lost. */
+    readonly updateProjectSettingsOverrides: (
+      projectId: ProjectId,
+      update: (current: ProjectSettingsOverrides | undefined) => ProjectSettingsOverrides,
+      patch?: ProjectSettingsOverrides,
+    ) => Effect.Effect<ServerSettings, ServerSettingsError>;
+
     readonly withSettingsSnapshot: <A, E, R>(
       use: (settings: ServerSettings) => Effect.Effect<A, E, R>,
     ) => Effect.Effect<A, E | ServerSettingsError, R>;
@@ -961,13 +437,6 @@ export class ServerSettingsService extends Context.Service<
 
     /** Subscribe before reading a snapshot to retain changes before lazy stream startup. */
     readonly subscribeChanges: Effect.Effect<Stream.Stream<ServerSettings>, never, Scope.Scope>;
-
-    /** Sent after a local provider secret is committed. The listener re-reads the store under its lock. */
-    readonly subscribeProviderCredentialSaves: Effect.Effect<
-      Stream.Stream<void>,
-      never,
-      Scope.Scope
-    >;
   }
 >()("t3/serverSettings/ServerSettingsService") {
   static readonly layerTest = (
@@ -993,19 +462,25 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
       : {}),
   });
   const currentSettingsRef = yield* Ref.make<ServerSettings>(initialSettings);
+  const changesPubSub = yield* PubSub.unbounded<ServerSettings>();
   const writeSemaphore = yield* Semaphore.make(1);
   const getSettings = Ref.get(currentSettingsRef).pipe(Effect.map(resolveTextGenerationProvider));
 
   const updateTestSettings = (
     update: (current: ServerSettings) => Effect.Effect<ServerSettings, ServerSettingsError>,
+    guard?: (current: ServerSettings) => boolean,
   ): Effect.Effect<ServerSettings, ServerSettingsError> =>
     writeSemaphore.withPermits(1)(
-      Ref.get(currentSettingsRef).pipe(
-        Effect.flatMap(update),
-        Effect.flatMap(normalizeServerSettings),
-        Effect.tap((nextSettings) => Ref.set(currentSettingsRef, nextSettings)),
-        Effect.map(resolveTextGenerationProvider),
-      ),
+      Effect.gen(function* () {
+        const current = yield* Ref.get(currentSettingsRef);
+        if (guard && !guard(current)) return resolveTextGenerationProvider(current);
+        return yield* update(current).pipe(
+          Effect.flatMap(normalizeServerSettings),
+          Effect.tap((nextSettings) => Ref.set(currentSettingsRef, nextSettings)),
+          Effect.map(resolveTextGenerationProvider),
+          Effect.tap((resolved) => PubSub.publish(changesPubSub, resolved)),
+        );
+      }),
     );
 
   return {
@@ -1013,10 +488,10 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
     start: Effect.void,
     ready: Effect.void,
     getSettings,
-    refreshSettingsSecrets: Effect.void,
-    updateSettings: (patch, options) =>
-      updateTestSettings((currentSettings) =>
-        Effect.succeed(applySettingsWrite(currentSettings, patch, options)),
+    updateSettings: (patch, guard) =>
+      updateTestSettings(
+        (currentSettings) => Effect.succeed(applyServerSettingsPatch(currentSettings, patch)),
+        guard,
       ),
     updateProviderInstance: (mutation, patch = {}) =>
       updateTestSettings((currentSettings) =>
@@ -1030,11 +505,20 @@ const makeTest = Effect.fn("serverSettings.makeTest")(function* (
       updateTestSettings((currentSettings) =>
         Effect.succeed(setProjectMcpServer(currentSettings, projectId, name, server)),
       ),
+    updateProjectSettingsOverrides: (projectId, update) =>
+      updateTestSettings((currentSettings) =>
+        Effect.succeed(applyProjectSettingsOverridesUpdate(currentSettings, projectId, update)),
+      ),
     withSettingsSnapshot: (use) =>
       writeSemaphore.withPermits(1)(getSettings.pipe(Effect.flatMap(use))),
-    streamChanges: Stream.empty,
-    subscribeChanges: Effect.succeed(Stream.empty),
-    subscribeProviderCredentialSaves: Effect.succeed(Stream.empty),
+    get streamChanges() {
+      return Stream.fromPubSub(changesPubSub);
+    },
+    get subscribeChanges() {
+      return PubSub.subscribe(changesPubSub).pipe(
+        Effect.map((subscription) => Stream.fromSubscription(subscription)),
+      );
+    },
   } satisfies ServerSettingsService["Service"];
 });
 
@@ -1076,6 +560,20 @@ const PersistedServerSettings = Schema.Struct({
 const decodeSettingsFileJsonExit = Schema.decodeUnknownExit(fromLenientJson(Schema.Unknown));
 const decodePersistedServerSettingsExit = Schema.decodeUnknownExit(PersistedServerSettings);
 
+/**
+ * The settings on disk with the managed policy laid over them, read without the service: no
+ * database, no write, no legacy migration. A missing or unreadable file reads as the defaults.
+ */
+export const readServerSettingsFromDisk = Effect.gen(function* () {
+  const { settingsPath } = yield* ServerConfig.ServerConfig;
+  const fs = yield* FileSystem.FileSystem;
+  const { settings: managed } = yield* ManagedPolicy.ManagedPolicy;
+  const raw = yield* fs.readFileString(settingsPath).pipe(Effect.option);
+  return managed.applyLocks(
+    Option.isNone(raw) ? managed.defaults : decodeSettingsFile(raw.value, managed).settings,
+  );
+}).pipe(Effect.withSpan("ServerSettings.readServerSettingsFromDisk"));
+
 /** Why the server rejects the settings file on disk and runs on defaults, if it does. */
 export const readServerSettingsFileFailure = Effect.gen(function* () {
   const { settingsPath } = yield* ServerConfig.ServerConfig;
@@ -1116,7 +614,13 @@ function readMcpServerSnippet(entry: unknown): unknown {
           ...(sensitive && { sensitive }),
         }))
       : values;
-  const enabled = "enabled" in entry ? { enabled: entry.enabled } : {};
+  // Other agents' configs write `disabled`; an explicit `enabled` still wins.
+  const enabled =
+    "enabled" in entry
+      ? { enabled: entry.enabled }
+      : entry.disabled === true
+        ? { enabled: false }
+        : {};
   if (typeof entry.command === "string") {
     const { args, env } = entry;
     const transport = { type: "stdio", command: entry.command, args, env: variables(env) };
@@ -1196,16 +700,11 @@ function decodeSettingsFile(
   managed: ManagedPolicy.ManagedPolicy["Service"]["settings"],
 ) {
   const parsed = decodeSettingsFileJsonExit(raw);
-  const aliased = Exit.isSuccess(parsed) ? foldProviderInstanceEntries(parsed.value) : undefined;
-  const sanitized = aliased === undefined ? undefined : migrateRetiredProviderInstances(aliased);
-  const decoded =
-    parsed._tag === "Failure"
-      ? parsed
-      : decodePersistedServerSettingsExit(
-          migrateRetiredProviderInstances(
-            managed.withDefaults(readInstanceBinaryPaths(readMcpServerSnippets(sanitized))),
-          ),
-        );
+  const decoded = Exit.isFailure(parsed)
+    ? parsed
+    : decodePersistedServerSettingsExit(
+        managed.withDefaults(readInstanceBinaryPaths(readMcpServerSnippets(parsed.value))),
+      );
   const legacy = decodeLegacyProviderSettingsJsonExit(raw);
   const failure = Exit.isFailure(decoded)
     ? decoded.cause
@@ -1218,9 +717,9 @@ function decodeSettingsFile(
       : // The file may hold choices we can no longer read, so opt-in behaviour stays off.
         {
           ...managed.defaults,
-          autoUpdateProviders: false,
           continueThreadsAfterServerUpdate: false,
           usageHistoryRetentionDays: "unlimited",
+          requireConnectDeviceApproval: true,
           enablePreviewTunnel: false,
           enableAgentBrowserAccess: false,
           defaultRuntimeMode: "approval-required",
@@ -1228,12 +727,7 @@ function decodeSettingsFile(
           sidebarAutoSettleOnMerge: false,
           promptSuggestionsEnabled: false,
         };
-  return {
-    settings,
-    legacy: Exit.isSuccess(legacy) ? legacy.value : undefined,
-    removedRetiredInstances: Exit.isSuccess(parsed) && sanitized !== parsed.value,
-    failure,
-  };
+  return { settings, legacy: Exit.isSuccess(legacy) ? legacy.value : undefined, failure };
 }
 
 const LEGACY_BITBUCKET_SECRET_NAMES: Readonly<Record<string, string>> = {
@@ -1279,7 +773,7 @@ function migrateLegacySourceControlSettings(
 }
 
 const HISTORY_RESTORED_DRIVERS: ReadonlySet<ProviderDriverKind> = new Set(
-  ["cursor", "grok", "opencode"].map((driver) => ProviderDriverKind.make(driver)),
+  ["cursor", "opencode"].map((driver) => ProviderDriverKind.make(driver)),
 );
 
 function migrateLegacyProviderSettings(
@@ -1314,13 +808,7 @@ function migrateLegacyProviderSettings(
     if (!legacyEntries.has(driver)) legacyEntries.set(driver, {});
   }
   for (const [kind, blob] of legacyEntries) {
-    if (
-      kind === "zcode" ||
-      !isProviderDriverKind(kind) ||
-      blob === null ||
-      typeof blob !== "object"
-    )
-      continue;
+    if (!isProviderDriverKind(kind) || blob === null || typeof blob !== "object") continue;
     if (Array.isArray(blob)) continue;
     const driver = kind;
     const instanceId = defaultInstanceIdForDriver(driver);
@@ -1367,17 +855,13 @@ function resolveTextGenerationProvider(
   isDriverAllowed: DriverAllowed = anyDriver,
 ): ServerSettings {
   const selection = settings.textGenerationModelSelection;
-  const effective =
-    isModelSelectionProviderEnabled(settings, selection) &&
+  return isModelSelectionProviderEnabled(settings, selection) &&
     isDriverAllowed(
       settings.providerInstances[selection.instanceId]?.driver ??
         ProviderDriverKind.make(selection.instanceId),
     )
-      ? settings
-      : fallbackTextGenerationProvider(settings, isDriverAllowed);
-  return settings.sharedSettingsRevisions.textGenerationModelSelection === undefined
-    ? effective
-    : { ...effective, sharedSettingsTextGenerationSelection: selection };
+    ? settings
+    : fallbackTextGenerationProvider(settings, isDriverAllowed);
 }
 
 function fallbackTextGenerationProvider(
@@ -1527,7 +1011,6 @@ function foldLegacyProjectSettings(
 
 const make = Effect.gen(function* () {
   const { settingsPath } = yield* ServerConfig.ServerConfig;
-  const identity = yield* ServerEnvironmentIdentity.ServerEnvironmentIdentity;
   const fs = yield* FileSystem.FileSystem;
   const pathService = yield* Path.Path;
   const secretStore = yield* ServerSecretStore.ServerSecretStore;
@@ -1538,24 +1021,14 @@ const make = Effect.gen(function* () {
     summary: managedPolicy,
   } = yield* ManagedPolicy.ManagedPolicy;
   // Locks are laid over every settings value that leaves this service, never persisted.
-  const toEffective = (settings: ServerSettings) => {
-    const effective = resolveTextGenerationProvider(
+  const toEffective = (settings: ServerSettings) =>
+    resolveTextGenerationProvider(
       managedProviders.applyLimits(managed.applyLocks(settings)),
       managedProviders.isDriverAllowed,
     );
-    return settings.sharedSettingsRevisions.textGenerationModelSelection === undefined
-      ? effective
-      : {
-          ...effective,
-          sharedSettingsTextGenerationSelection: settings.textGenerationModelSelection,
-        };
-  };
   const writeSemaphore = yield* Semaphore.make(1);
   const cacheKey = "settings" as const;
   const changesPubSub = yield* PubSub.unbounded<ServerSettings>();
-  // A save that stored a provider credential wakes the credential sync. Sliding keeps a burst
-  // of saves to one pending wake-up, and the sync still re-reads everything before pushing.
-  const providerCredentialSavesPubSub = yield* PubSub.sliding<void>(1);
   const startedRef = yield* Ref.make(false);
   const startedDeferred = yield* Deferred.make<void, ServerSettingsError>();
   const watcherScope = yield* Scope.make("sequential");
@@ -1671,20 +1144,17 @@ const make = Effect.gen(function* () {
 
   const loadSettingsFromDisk = Effect.gen(function* () {
     let settings = managed.defaults;
-    let removedRetiredInstances = false;
     let legacyProviders: Readonly<Record<string, unknown>> | undefined;
     let legacySourceControl: Parameters<typeof migrateLegacySourceControlSettings>[1] = {};
     let parseFailure = Option.none<unknown>();
 
-    const existingFile = yield* readConfigExists;
-    if (existingFile) {
+    if (yield* readConfigExists) {
       const file = decodeSettingsFile(yield* readRawConfig, managed);
       if (file.legacy !== undefined) {
         legacyProviders = file.legacy.providers;
         legacySourceControl = { bitbucket: file.legacy.bitbucket, github: file.legacy.github };
       }
       settings = file.settings;
-      removedRetiredInstances = file.removedRetiredInstances;
       if (file.failure !== undefined) {
         parseFailure = Option.some(Cause.squash(file.failure));
         yield* Effect.logWarning("failed to parse settings.json, using defaults", {
@@ -1709,13 +1179,13 @@ const make = Effect.gen(function* () {
         provider_name AS "providerName",
         provider_instance_id AS "providerInstanceId"
       FROM projection_thread_sessions
-      WHERE provider_name IN ('cursor', 'grok', 'opencode')
+      WHERE provider_name IN ('cursor', 'opencode')
       UNION
       SELECT DISTINCT
         provider_name AS "providerName",
         provider_instance_id AS "providerInstanceId"
       FROM provider_session_runtime
-      WHERE provider_name IN ('cursor', 'grok', 'opencode')
+      WHERE provider_name IN ('cursor', 'opencode')
     `.pipe(
       NodeSqliteClient.readOnly,
       Effect.mapError(
@@ -1752,17 +1222,15 @@ const make = Effect.gen(function* () {
             ),
           );
 
-    const loaded = migrateProviderInstanceAliases(
-      migrateProviderDisplayNames(
-        normalizeProviderInstances(
-          legacyProviders === undefined
-            ? settings
-            : migrateLegacyProviderSettings(settings, legacyProviders, yield* readProviderHistory),
-        ),
+    const loaded = migrateProviderDisplayNames(
+      normalizeProviderInstances(
+        legacyProviders === undefined
+          ? settings
+          : migrateLegacyProviderSettings(settings, legacyProviders, yield* readProviderHistory),
       ),
     );
     const folded = settingsFileTrusted
-      ? migrateProviderInstanceReferences(foldLegacyProjectSettings(loaded, legacyProjectRows))
+      ? foldLegacyProjectSettings(loaded, legacyProjectRows)
       : loaded;
     // Remove retired keys only after copying secrets and writing the new file; failures retry on next load.
     const legacySecretsCopied = yield* Effect.forEach(
@@ -1790,13 +1258,11 @@ const make = Effect.gen(function* () {
       ? migrateLegacySourceControlSettings(folded, legacySourceControl)
       : { settings: folded, secretMoves: [] };
     const migrated = settingsFileTrusted
-      ? yield* moveInlineSettingsSecrets(
-          migrateProviderUsageAccess(sourceControlMigration.settings, existingFile),
-        )
+      ? yield* moveInlineSettingsSecrets(sourceControlMigration.settings)
       : folded;
     if (
       migrated !== loaded ||
-      (settingsFileTrusted && (legacyProviders !== undefined || removedRetiredInstances)) ||
+      (settingsFileTrusted && legacyProviders !== undefined) ||
       hasLegacySourceControl
     ) {
       yield* writeSettingsAtomically(migrated);
@@ -1870,7 +1336,7 @@ const make = Effect.gen(function* () {
   );
 
   // Background sweeps read settings every few seconds; reading secret files each time is wasted.
-  // Peer sync also refreshes the cache when only the secret store changes.
+  // Every secret write rewrites the settings file, so a new cached object implies fresh secrets.
   let materialized: { readonly source: ServerSettings; readonly value: ServerSettings } | null =
     null;
   // Odd while a save changes secrets. A read overlapping one may pair the old settings with the
@@ -1905,7 +1371,7 @@ const make = Effect.gen(function* () {
     readonly providerInstanceId?: string;
     readonly environmentVariable?: string;
   } & (
-    | { readonly kind: "write"; readonly value: Uint8Array; readonly providerCredential?: boolean }
+    | { readonly kind: "write"; readonly value: Uint8Array }
     // A renamed MCP server or variable: the value moves to the new name.
     | { readonly kind: "copy"; readonly from: string }
     | { readonly kind: "remove"; readonly operation: "remove-secret" | "remove-stale-secret" }
@@ -1929,12 +1395,6 @@ const make = Effect.gen(function* () {
       const keptSecretNames = new Set<string>();
       const writtenSecretNames = new Set<string>();
       const inlineWrites = new Map<string, SecretChange>();
-      const sharedInstances = Object.entries(next.providerInstances).flatMap(([id, instance]) =>
-        resolveProviderInstanceEnabled(instance) &&
-        resolveProviderInstanceSyncToLinkedMachines(instance)
-          ? [id]
-          : [],
-      );
       const settings = mapSettingsSecrets(withEchoedSecretReferences(current, next), (secret) => {
         const metadata = {
           secretName: secret.secretName,
@@ -1968,13 +1428,7 @@ const make = Effect.gen(function* () {
         }
         nextSecretNames.add(secret.secretName);
         writtenSecretNames.add(secret.secretName);
-        changes.push({
-          ...metadata,
-          kind: "write",
-          value: textEncoder.encode(secret.value),
-          providerCredential:
-            providerSecretSlotInstanceId(secret.secretName, sharedInstances) !== undefined,
-        });
+        changes.push({ ...metadata, kind: "write", value: textEncoder.encode(secret.value) });
         return { value: "", redacted: true };
       });
       // A legacy inline value only moves to the store when no row in this save replaces it.
@@ -2044,9 +1498,7 @@ const make = Effect.gen(function* () {
       { discard: true },
     );
 
-  const applySettingsSecretChanges = Effect.fn("ServerSettings.applySettingsSecretChanges")((
-    changes: ReadonlyArray<SecretChange>,
-  ) => {
+  const applySettingsSecretChanges = (changes: ReadonlyArray<SecretChange>) => {
     const applied: Array<{
       readonly secretName: string;
       readonly previousValue: Option.Option<Uint8Array>;
@@ -2054,7 +1506,6 @@ const make = Effect.gen(function* () {
       readonly environmentVariable?: string;
     }> = [];
     const rollback = Effect.suspend(() => rollbackSettingsSecretWrites(applied));
-    let providerCredentialChanged = false;
     const readSecret = (change: SecretChange, secretName: string) =>
       secretStore.get(secretName).pipe(
         Effect.mapError(
@@ -2081,14 +1532,6 @@ const make = Effect.gen(function* () {
               if (Option.isSome(source)) value = source.value;
             }
             const previousValue = yield* readSecret(change, change.secretName);
-            // A peer completing an account or a local rename can echo already stored fields.
-            if (
-              change.kind === "write" &&
-              change.providerCredential &&
-              (Option.isNone(previousValue) ||
-                Buffer.compare(previousValue.value, change.value) !== 0)
-            )
-              providerCredentialChanged = true;
             // A store operation may mutate before reporting an error (for example chmod after rename).
             applied.push({ ...change, previousValue });
             yield* (
@@ -2126,15 +1569,14 @@ const make = Effect.gen(function* () {
     ).pipe(
       Effect.flatMap((sources) => apply(new Map(sources))),
       Effect.tapError(() => rollback),
-      Effect.map(() => ({ rollback, providerCredentialChanged })),
+      Effect.as(rollback),
     );
-  });
+  };
 
   const updateAndPersistSettings = (
     patch: ServerSettingsPatch,
     update: (current: ServerSettings) => Effect.Effect<ServerSettings, ServerSettingsError>,
-    writeOptions?: ServerSettingsWriteOptions,
-    fromSync = false,
+    guard?: (current: ServerSettings) => boolean,
   ): Effect.Effect<ServerSettings, ServerSettingsError> =>
     writeSemaphore.withPermits(1)(
       Effect.gen(function* () {
@@ -2146,7 +1588,11 @@ const make = Effect.gen(function* () {
             cause: parseFailure.value,
           });
         }
-        if (alreadyReplayedSettings(current, writeOptions)) return yield* getMaterializedSettings;
+        if (guard) {
+          // Stored settings contain redaction markers in place of the credentials being compared.
+          const snapshot = yield* getMaterializedSettings;
+          if (!guard(snapshot)) return snapshot;
+        }
         // An older client echoes a reference as the redacted marker; restore it before vetting so
         // a removed provider's reference is cleared below rather than restored by persistence.
         const updated = withoutRedirectedSecrets(
@@ -2185,41 +1631,15 @@ const make = Effect.gen(function* () {
           });
         }
         // After vetting, which can keep stored variables a policy hides from clients.
-        let settingsToPersist = vettedProviders.settings;
-        const changedSharedKeys =
-          writeOptions === undefined && !fromSync
-            ? SHARED_SERVER_SETTING_KEYS.filter(
-                (key) =>
-                  Object.hasOwn(patch, key) &&
-                  JSON.stringify(current[key]) !== JSON.stringify(settingsToPersist[key]),
-              )
-            : [];
-        if (changedSharedKeys.length > 0) {
-          const origin = yield* identity.getEnvironmentId;
-          const timestamp = yield* Clock.currentTimeMillis;
-          const revisions = { ...current.sharedSettingsRevisions };
-          for (const key of changedSharedKeys) {
-            const clock = revisions[key]?.clock ?? {};
-            revisions[key] = {
-              origin,
-              timestamp,
-              home: current.homeEnvironmentIds.includes(origin),
-              clock: { ...clock, [origin]: (clock[origin] ?? 0) + 1 },
-              editClock: { ...clock, [origin]: (clock[origin] ?? 0) + 1 },
-            };
-          }
-          settingsToPersist = { ...settingsToPersist, sharedSettingsRevisions: revisions };
-        }
         const persisted = yield* persistSettingsSecrets(
           current,
-          withoutRemovedSecretProviderReferences(current, settingsToPersist),
+          withoutRemovedSecretProviderReferences(current, vettedProviders.settings),
         );
         const next = yield* normalizeServerSettings(persisted.settings);
-        const { resolved, providerCredentialChanged } = yield* Effect.uninterruptibleMask(() =>
+        const resolved = yield* Effect.uninterruptibleMask(() =>
           Effect.gen(function* () {
             yield* bumpSecretWriteGeneration;
-            const { rollback: rollbackSecretChanges, providerCredentialChanged } =
-              yield* applySettingsSecretChanges(persisted.changes);
+            const rollbackSecretChanges = yield* applySettingsSecretChanges(persisted.changes);
             const materializedExit = yield* Effect.exit(materializeSettingsSecrets(next));
             if (Exit.isFailure(materializedExit)) {
               yield* rollbackSecretChanges;
@@ -2235,32 +1655,16 @@ const make = Effect.gen(function* () {
               parseFailure: Option.none(),
             });
             materialized = { source: next, value: toEffective(materializedExit.value) };
-            return { resolved: materialized.value, providerCredentialChanged };
+            return materialized.value;
           }).pipe(Effect.ensuring(bumpSecretWriteGeneration)),
         );
         yield* emitChange(resolved);
-        // A replay, restore or received sign-in must not trigger a push back to the sender.
-        if (writeOptions === undefined && !fromSync && providerCredentialChanged) {
-          yield* PubSub.publish(providerCredentialSavesPubSub, undefined);
-        }
         return resolved;
       }),
     );
 
   const withSettingsSnapshot: ServerSettingsService["Service"]["withSettingsSnapshot"] = (use) =>
     writeSemaphore.withPermits(1)(getMaterializedSettings.pipe(Effect.flatMap(use)));
-
-  const refreshSettingsSecrets = writeSemaphore.withPermits(1)(
-    Effect.gen(function* () {
-      const source = yield* getSettingsFromCache;
-      const value = toEffective(yield* materializeSettingsSecrets(source));
-      const previous = materialized;
-      // Invalidate in-flight readers and leave the generation even, as after a completed save.
-      secretWriteGeneration += 2;
-      materialized = { source, value };
-      if (!Equal.equals(previous?.value, value)) yield* emitChange(value);
-    }),
-  );
 
   // Changes carry secrets read under the lock, so a late consumer can't pair them with a later save.
   const revalidateAndEmit = writeSemaphore.withPermits(1)(
@@ -2416,32 +1820,33 @@ const make = Effect.gen(function* () {
     start,
     ready: Deferred.await(startedDeferred),
     getSettings: getMaterializedSettings,
-    refreshSettingsSecrets,
-    updateSettings: (patch, options) =>
+    updateSettings: (patch, guard) =>
       updateAndPersistSettings(
         patch,
         (current) =>
           ensureSecretProviderWritesAllowed(patch, settingsPath).pipe(
-            Effect.as(applySettingsWrite(current, patch, options)),
+            Effect.as(applyServerSettingsPatch(current, patch)),
           ),
-        options,
+        guard,
       ),
     updateProviderInstance: (mutation, patch = {}) =>
-      updateAndPersistSettings(
-        patch,
-        (current) =>
-          Effect.gen(function* () {
-            yield* ensureSecretProviderWritesAllowed(patch, settingsPath);
-            yield* ensureProviderInstanceMutationAllowed(current, mutation, settingsPath);
-            const patched = applyServerSettingsPatch(current, patch);
-            return applyProviderInstanceMutation(patched, mutation);
-          }),
-        undefined,
-        mutation.operation === "upsert" && mutation.fromSync === true,
+      updateAndPersistSettings(patch, (current) =>
+        Effect.gen(function* () {
+          yield* ensureSecretProviderWritesAllowed(patch, settingsPath);
+          yield* ensureProviderInstanceMutationAllowed(current, mutation, settingsPath);
+          const patched = applyServerSettingsPatch(current, patch);
+          return applyProviderInstanceMutation(patched, mutation);
+        }),
       ),
     updateProjectMcpServer: (projectId, name, server) =>
       updateAndPersistSettings({}, (current) =>
         Effect.succeed(setProjectMcpServer(current, projectId, name, server)),
+      ),
+    updateProjectSettingsOverrides: (projectId, update, patch) =>
+      updateAndPersistSettings(
+        patch === undefined ? {} : { projectSettingsOverrides: { [projectId]: patch } },
+        (current) =>
+          Effect.succeed(applyProjectSettingsOverridesUpdate(current, projectId, update)),
       ),
     withSettingsSnapshot,
     get streamChanges() {
@@ -2452,17 +1857,10 @@ const make = Effect.gen(function* () {
         Effect.map((subscription) => Stream.fromSubscription(subscription)),
       );
     },
-    get subscribeProviderCredentialSaves() {
-      return PubSub.subscribe(providerCredentialSavesPubSub).pipe(
-        Effect.map((subscription) => Stream.fromSubscription(subscription)),
-      );
-    },
   } satisfies ServerSettingsService["Service"];
 });
 
-export const layer = Layer.effect(ServerSettingsService, make).pipe(
-  Layer.provide(ServerEnvironmentIdentity.layerIdentity),
-);
+export const layer = Layer.effect(ServerSettingsService, make);
 
 /**
  * Whether the user turned off `server`'s MCP sign-in notice on this environment, or turned the

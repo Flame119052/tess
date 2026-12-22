@@ -20,7 +20,6 @@ import * as HttpClientRequest from "effect/http/HttpClientRequest";
 
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
-import * as ServerSettings from "../serverSettings.ts";
 import * as PeerLinks from "./PeerLinks.ts";
 
 /** The only MCP protocol version a T3 Code `/mcp` registers. */
@@ -43,7 +42,6 @@ export interface PeerCallLimits {
 export class PeerMcpClient extends Context.Service<
   PeerMcpClient,
   {
-    readonly checkReady: (link: PeerLinks.ResolvedPeerLink["link"]) => Effect.Effect<void>;
     /** Calls `tool` on the peer and decodes its structured result with `success`. */
     readonly call: <S extends Schema.Decoder<unknown>>(input: {
       readonly environmentId: EnvironmentId;
@@ -108,7 +106,7 @@ export const transportFailure = {
   gateway: (status: number, toolRequestSent: boolean) =>
     new OrchestratorMcpFailure({
       code: "orchestration_error",
-      message: `The linked environment's address answered HTTP ${status} instead of Tess. That is usually a tunnel or proxy in front of it reporting that Tess there is down, restarting, or took too long. ${toolRequestSent ? OUTCOME_UNKNOWN : NOTHING_SENT}`,
+      message: `The linked environment's address answered HTTP ${status} instead of T3 Code. That is usually a tunnel or proxy in front of it reporting that T3 Code there is down, restarting, or took too long. ${toolRequestSent ? OUTCOME_UNKNOWN : NOTHING_SENT}`,
     }),
 };
 
@@ -138,11 +136,11 @@ const fromLinkError = (error: PeerLinkError) =>
         message: error.message,
       });
 
-/** Not final, so a task already running there resumes once the beta is on there again. */
+/** A peer whose links are off, by policy or an older one's Labs beta. Not final: a task there resumes once they are on. */
 const linkedEnvironmentsOffThere = new OrchestratorMcpFailure({
   code: "orchestration_error",
   message:
-    "The linked environment has Linked environments turned off. Turn it on in its Settings → Labs.",
+    "The linked environment has linked environments turned off, by its organization's policy or, on an older version, in its Settings → Labs.",
 });
 
 /** The body of an MCP response: JSON, or a single server-sent event carrying JSON. */
@@ -190,8 +188,7 @@ const make = Effect.gen(function* () {
       ),
       {
         onNone: () => Effect.void,
-        onSome: (expiresAt) =>
-          links.recordExpiry(link.environmentId, expiresAt, { expectedLinkedAt: link.linkedAt }),
+        onSome: (expiresAt) => links.recordExpiry(link.environmentId, expiresAt),
       },
     );
 
@@ -220,18 +217,13 @@ const make = Effect.gen(function* () {
       if (initialized.status >= 500) {
         return yield* new PeerGatewayError({ status: initialized.status, toolRequestSent: false });
       }
-      if (initialized.status === 401) {
-        yield* links.requireRelink(link.environmentId, { expectedLinkedAt: link.linkedAt });
-        return yield* new OrchestratorMcpFailure({
-          code: "capability_denied",
-          message:
-            "The linked environment no longer accepts this link. It may have been revoked there; link it again.",
-        });
-      }
       if (initialized.status !== 200 || sessionId === undefined) {
         return yield* new OrchestratorMcpFailure({
-          code: "orchestration_error",
-          message: `The linked environment refused to start an MCP session (HTTP ${initialized.status}).`,
+          code: initialized.status === 401 ? "capability_denied" : "orchestration_error",
+          message:
+            initialized.status === 401
+              ? "The linked environment no longer accepts this link. It may have been revoked there; link it again."
+              : `The linked environment refused to start an MCP session (HTTP ${initialized.status}).`,
         });
       }
       yield* recordLinkExpiry(link, initialized.headers);
@@ -257,25 +249,9 @@ const make = Effect.gen(function* () {
       ),
   );
 
-  const call: PeerMcpClient["Service"]["call"] = Effect.fn("PeerMcpClient.call")(function* (input) {
-    const resolved = yield* links.resolve(input.environmentId).pipe(
-      Effect.tapError((error) =>
-        // Listing checks again whether the peer answers, so a stored
-        // "did not answer" would only outlast the peer waking up.
-        error.reason === "unreachable"
-          ? Effect.void
-          : links.recordOutcome(
-              input.environmentId,
-              { error: error.message },
-              error.grantLinkedAt === undefined
-                ? undefined
-                : { expectedLinkedAt: error.grantLinkedAt },
-            ),
-      ),
-      Effect.mapError(fromLinkError),
-    );
-
-    const useResolved = Effect.gen(function* () {
+  const call: PeerMcpClient["Service"]["call"] = Effect.fn("PeerMcpClient.call")(
+    function* (input) {
+      const resolved = yield* links.resolve(input.environmentId);
       const limitHeader = {
         [McpInvocationContext.MODE_LIMIT_HEADER]: `${input.limits.runtimeMode}/${input.limits.interactionMode}`,
       };
@@ -334,9 +310,6 @@ const make = Effect.gen(function* () {
         response = yield* callOnce(renewed);
       }
       if (response.status === 401) {
-        yield* links.requireRelink(resolved.link.environmentId, {
-          expectedLinkedAt: resolved.link.linkedAt,
-        });
         return yield* new OrchestratorMcpFailure({
           code: "capability_denied",
           message:
@@ -406,75 +379,34 @@ const make = Effect.gen(function* () {
             }),
         ),
       );
-    });
-
-    const expectedLinkedAt = resolved.link.linkedAt;
-    return yield* useResolved.pipe(
-      Effect.tapError((error) =>
-        error._tag === "HttpClientError" ||
-        error._tag === "PeerSessionNotStarted" ||
-        error._tag === "PeerGatewayError"
-          ? Effect.void
-          : links.recordOutcome(
-              input.environmentId,
-              { error: error.message },
-              { expectedLinkedAt },
-            ),
-      ),
-      // A refusal is still an answer: the link works, so only this call fails.
-      Effect.tap(() =>
-        links.recordOutcome(input.environmentId, { error: null }, { expectedLinkedAt }),
-      ),
-      Effect.catchTags({
-        PeerSessionNotStarted: () => Effect.fail(transportFailure.sessionNotStarted),
-        PeerGatewayError: (error) =>
-          Effect.fail(transportFailure.gateway(error.status, error.toolRequestSent)),
-        // Past the handshake, so the tool request left before the transport dropped.
-        HttpClientError: () => Effect.fail(transportFailure.replyLost),
-      }),
-      Effect.flatMap(Effect.fromResult),
-    );
-  });
-
-  const checkReady = Effect.fn("PeerMcpClient.checkReady")(
-    function* (expected: PeerLinks.ResolvedPeerLink["link"]) {
-      const resolved = yield* links.resolve(expected.environmentId);
-      if (
-        !DateTime.Equivalence(resolved.link.linkedAt, expected.linkedAt) ||
-        !DateTime.Equivalence(resolved.link.expiresAt, expected.expiresAt)
-      )
-        return;
-      // The ordinary handshake checks the peer's identity and grant. Never call a tool,
-      // re-pair or infer a new expiry from the local clock.
-      const sessionId = yield* openSession(resolved, {
-        [McpInvocationContext.MODE_LIMIT_HEADER]: "approval-required/default",
-      });
-      const key = `${expected.environmentId} ${resolved.url}`;
-      // Don't replace the session of a tool call already in progress.
-      yield* Ref.update(sessions, (current) =>
-        current.has(key) ? current : new Map(current).set(key, sessionId),
-      );
     },
-    (effect) => effect.pipe(Effect.ignore),
+    (effect, input) =>
+      effect.pipe(
+        Effect.tapError((error) =>
+          // Listing checks again whether the peer answers, so a stored
+          // "did not answer" would only outlast the peer waking up.
+          error._tag === "HttpClientError" ||
+          error._tag === "PeerSessionNotStarted" ||
+          error._tag === "PeerGatewayError" ||
+          (error._tag === "PeerLinkError" && error.reason === "unreachable")
+            ? Effect.void
+            : links.recordOutcome(input.environmentId, { error: error.message }),
+        ),
+        // A refusal is still an answer: the link works, so only this call fails.
+        Effect.tap(() => links.recordOutcome(input.environmentId, { error: null })),
+        Effect.catchTags({
+          PeerLinkError: (error) => Effect.fail(fromLinkError(error)),
+          PeerSessionNotStarted: () => Effect.fail(transportFailure.sessionNotStarted),
+          PeerGatewayError: (error) =>
+            Effect.fail(transportFailure.gateway(error.status, error.toolRequestSent)),
+          // Past the handshake, so the tool request left before the transport dropped.
+          HttpClientError: () => Effect.fail(transportFailure.replyLost),
+        }),
+        Effect.flatMap(Effect.fromResult),
+      ),
   );
 
-  return PeerMcpClient.of({ call, checkReady });
+  return PeerMcpClient.of({ call });
 });
 
 export const layer = Layer.effect(PeerMcpClient, make);
-
-export const checkDueLinks = Effect.gen(function* () {
-  const settings = yield* (yield* ServerSettings.ServerSettingsService).getSettings;
-  if (!settings.linkedEnvironmentsEnabled || !settings.checkLinkedEnvironments) return;
-  const links = yield* PeerLinks.PeerLinks;
-  const client = yield* PeerMcpClient;
-  const now = yield* DateTime.now;
-  const due = DateTime.add(now, { days: 7 });
-  const pending = (yield* links.storedLinks).filter(
-    (link) =>
-      !link.relinkRequired &&
-      DateTime.isGreaterThan(link.expiresAt, now) &&
-      DateTime.isLessThanOrEqualTo(link.expiresAt, due),
-  );
-  yield* Effect.forEach(pending, client.checkReady, { concurrency: 2, discard: true });
-}).pipe(Effect.ignore);

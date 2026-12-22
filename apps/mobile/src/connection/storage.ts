@@ -1,14 +1,19 @@
 import {
+  lastConnectedRoutesFromCatalog,
+  putRemoteDpopTokenInCatalog,
   registerConnectionInCatalog,
+  forgetRemovedConnectionsInCatalog,
   removeConnectionFromCatalog,
   setConnectionEnabledInCatalog,
   setConnectionPinnedInCatalog,
+  setLastConnectedRouteInCatalog,
   setRoutesInCatalog,
   removeCatalogValue,
   replaceCatalogValue,
   Persistence,
   ThreadTriageOutboxStore,
 } from "@t3tools/client-runtime/platform";
+import { TokenStore } from "@t3tools/client-runtime/authorization";
 import {
   ConnectionTransientError,
   CredentialStore,
@@ -53,18 +58,24 @@ export const layer = Layer.effectContext(
 
     const targetStore = Persistence.ConnectionTargetStore.of({
       list: catalog.read.pipe(
-        Effect.map((document) =>
-          document.targets.filter((target) => target._tag !== "RelayConnectionTarget"),
-        ),
+        Effect.map((document) => document.targets),
         Effect.mapError((error) => targetPersistenceError("list-targets", error)),
       ),
       listDisabled: catalog.read.pipe(
         Effect.map((document) => document.disabledEnvironmentIds),
         Effect.mapError((error) => targetPersistenceError("list-disabled-targets", error)),
       ),
+      listRemoved: catalog.read.pipe(
+        Effect.map((document) => document.removedEnvironmentIds ?? []),
+        Effect.mapError((error) => targetPersistenceError("list-targets", error)),
+      ),
       listPinned: catalog.read.pipe(
         Effect.map((document) => document.pinnedEnvironmentIds),
         Effect.mapError((error) => targetPersistenceError("list-pinned-targets", error)),
+      ),
+      listLastConnectedRoutes: catalog.read.pipe(
+        Effect.map(lastConnectedRoutesFromCatalog),
+        Effect.mapError((error) => targetPersistenceError("list-targets", error)),
       ),
     });
     const registrationStore = Persistence.ConnectionRegistrationStore.of({
@@ -96,6 +107,9 @@ export const layer = Layer.effectContext(
               Effect.mapError((error) => targetPersistenceError("set-connection-enabled", error)),
             ),
       ),
+      forgetRemoved: catalog
+        .update(forgetRemovedConnectionsInCatalog)
+        .pipe(Effect.mapError((error) => targetPersistenceError("remove-connection", error))),
       setPinned: Effect.fn("Persistence.ConnectionRegistrationStore.setPinned")(
         (environmentId, pinned) =>
           catalog
@@ -103,6 +117,13 @@ export const layer = Layer.effectContext(
             .pipe(
               Effect.mapError((error) => targetPersistenceError("set-connection-pinned", error)),
             ),
+      ),
+      setLastConnectedRoute: Effect.fn(
+        "Persistence.ConnectionRegistrationStore.setLastConnectedRoute",
+      )((environmentId, routeId) =>
+        catalog
+          .update((document) => setLastConnectedRouteInCatalog(document, environmentId, routeId))
+          .pipe(Effect.mapError((error) => targetPersistenceError("set-connection-routes", error))),
       ),
     });
     const profileStore = ProfileStore.make({
@@ -156,11 +177,32 @@ export const layer = Layer.effectContext(
           ),
         })),
     });
+    const remoteTokenStore = TokenStore.make({
+      get: (environmentId) =>
+        catalog.read.pipe(
+          Effect.map((document) =>
+            Option.fromUndefinedOr(
+              document.remoteDpopTokens.find((token) => token.environmentId === environmentId),
+            ),
+          ),
+        ),
+      put: (token) => catalog.update((document) => putRemoteDpopTokenInCatalog(document, token)),
+      remove: (environmentId) =>
+        catalog.update((document) => ({
+          ...document,
+          remoteDpopTokens: removeCatalogValue(
+            document.remoteDpopTokens,
+            (value) => value.environmentId,
+            environmentId,
+          ),
+        })),
+    });
     return Context.make(Persistence.ConnectionTargetStore, targetStore).pipe(
       Context.add(PullRequestRoutingPermissions, githubRoutingPermissions),
       Context.add(Persistence.ConnectionRegistrationStore, registrationStore),
       Context.add(ProfileStore.ConnectionProfileStore, profileStore),
       Context.add(CredentialStore.ConnectionCredentialStore, credentialStore),
+      Context.add(TokenStore.RemoteDpopAccessTokenStore, remoteTokenStore),
       Context.add(ThreadTriageOutboxStore, mobileThreadTriageOutboxStore),
     );
   }),

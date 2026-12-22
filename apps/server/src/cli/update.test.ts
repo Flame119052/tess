@@ -1,8 +1,8 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import type { ManagedUpdatesPolicy } from "@t3tools/contracts";
-import { CLI_RELEASE_REPOSITORY } from "@t3tools/shared/cliRelease";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -15,7 +15,6 @@ import * as TestConsole from "effect/testing/TestConsole";
 import { HttpClient, HttpClientResponse } from "effect/http";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
-import { afterEach, vi } from "vite-plus/test";
 import * as BootService from "../cloud/bootService.ts";
 import { SERVICE_LAUNCHER_PROTOCOL } from "../cloud/serviceProtocol.ts";
 import {
@@ -33,7 +32,6 @@ import {
   resolveNewestVersion,
   runUpdate,
 } from "./update.ts";
-import packageJson from "../../package.json" with { type: "json" };
 
 // lsof listing one process, so prune sees a process list in which no runtime is running.
 const unrelatedLsof = ProcessRunner.ProcessRunner.of({
@@ -50,7 +48,53 @@ const unrelatedLsof = ProcessRunner.ProcessRunner.of({
     }),
 });
 
-afterEach(() => vi.restoreAllMocks());
+const emptyBootServiceLayer = (input: { readonly baseDir: string; readonly logsDir: string }) =>
+  Layer.unwrap(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const homeDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-update-service-home-" });
+      const runner = ProcessRunner.ProcessRunner.of({
+        run: (command) =>
+          command.command === "busctl"
+            ? Effect.succeed({
+                stdout: "",
+                stderr: "",
+                code: ChildProcessSpawner.ExitCode(1),
+                timedOut: false,
+                stdoutTruncated: false,
+                stderrTruncated: false,
+                stdoutInvalidUtf8: false,
+                stderrInvalidUtf8: false,
+              })
+            : Effect.die(`unexpected boot service command: ${command.command}`),
+      });
+      return BootService.layer({
+        baseDir: input.baseDir,
+        logsDir: input.logsDir,
+        cliVersion: "0.0.0",
+      }).pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            Layer.succeed(ProcessRunner.ProcessRunner, runner),
+            Layer.succeed(
+              HttpClient.HttpClient,
+              HttpClient.make(() => Effect.die("unexpected boot service http request")),
+            ),
+            Layer.succeed(HostProcess.Platform, "linux"),
+            Layer.succeed(HostProcess.UserId, 1000),
+            ConfigProvider.layer(ConfigProvider.fromEnv({ env: { HOME: homeDir } })),
+          ),
+        ),
+      );
+    }),
+  );
+
+const unusedProcessRunnerLayer = Layer.succeed(
+  ProcessRunner.ProcessRunner,
+  ProcessRunner.ProcessRunner.of({
+    run: () => Effect.die("unexpected process run"),
+  }),
+);
 
 it.effect("authenticates each release page until the requested channel is found", () =>
   Effect.gen(function* () {
@@ -58,11 +102,11 @@ it.effect("authenticates each release page until the requested channel is found"
     const httpClient = HttpClient.make((request) => {
       const url = new URL(request.url);
       assert.equal(url.origin, "https://api.github.com");
-      assert.equal(url.pathname, `/repos/${CLI_RELEASE_REPOSITORY}/releases`);
+      assert.equal(url.pathname, "/repos/pingdotgg/t3code/releases");
       assert.equal(request.headers.accept, "application/vnd.github+json");
       assert.equal(request.headers.authorization, "Bearer gh-token");
       const page = url.searchParams.get("page") ?? "";
-      pages.push(page);
+      pages.push(`${page}/${url.searchParams.get("per_page")}`);
       const tag_name = page === "1" ? "v1.2.4-preview.20260101.1" : "v1.2.3";
       return Effect.succeed(HttpClientResponse.fromWeb(request, Response.json([{ tag_name }])));
     });
@@ -71,7 +115,7 @@ it.effect("authenticates each release page until the requested channel is found"
       Effect.provideService(HttpClient.HttpClient, httpClient),
     );
     assert.equal(version, "1.2.3");
-    assert.deepStrictEqual(pages, ["1", "2"]);
+    assert.deepStrictEqual(pages, ["1/20", "1/100", "2/100"]);
   }),
 );
 
@@ -110,9 +154,14 @@ it.effect("reads the newest version from the update feed file a mirror publishes
       yield* resolve("nightly", "linux", "arm64", "version: '1.5.0-nightly.20261101.2'\n"),
       "1.5.0-nightly.20261101.2",
     );
+    assert.equal(
+      yield* resolve("stable", "win32", "x64", "'version': '1.4.0'\nfiles: []\n"),
+      "1.4.0",
+    );
     assert.deepStrictEqual(requested, [
       "https://updates.example.com/t3code/latest-mac.yml?token=abc",
       "https://updates.example.com/t3code/nightly-linux-arm64.yml?token=abc",
+      "https://updates.example.com/t3code/latest.yml?token=abc",
     ]);
     // A feed for the wrong track is not trusted to mean the requested one.
     assert.include(
@@ -123,7 +172,7 @@ it.effect("reads the newest version from the update feed file a mirror publishes
   }),
 );
 
-it.layer(NodeServices.layer)("tess update under a managed policy", (it) => {
+it.layer(NodeServices.layer)("t3 update under a managed policy", (it) => {
   const runWithPolicy = (
     updates: ManagedUpdatesPolicy,
     input: { readonly channel?: "stable" | "nightly"; readonly requestedVersion?: string } = {},
@@ -148,8 +197,8 @@ it.layer(NodeServices.layer)("tess update under a managed policy", (it) => {
             limits: { updates },
           }),
           // Refusals happen before the update touches the network, the service, or a process.
-          Layer.mock(BootService.BootService, {}),
-          Layer.mock(ProcessRunner.ProcessRunner, {}),
+          emptyBootServiceLayer({ baseDir: "/unused", logsDir: "/unused" }),
+          unusedProcessRunnerLayer,
           Layer.succeed(HttpClient.HttpClient, httpClient),
         ),
       ),
@@ -158,7 +207,7 @@ it.layer(NodeServices.layer)("tess update under a managed policy", (it) => {
   it.effect("refuses to update when updates are off", () =>
     Effect.gen(function* () {
       const error = yield* runWithPolicy({ mode: "off" });
-      assert.equal(error.message, "Example Corp manages Tess updates.");
+      assert.equal(error.message, "Example Corp manages T3 Code updates.");
     }),
   );
 
@@ -175,7 +224,7 @@ it.layer(NodeServices.layer)("tess update under a managed policy", (it) => {
       for (const error of [byChannel, byVersion]) {
         assert.equal(
           error.message,
-          "Example Corp manages Tess updates. Only stable releases can be installed.",
+          "Example Corp manages T3 Code updates. Only stable releases can be installed.",
         );
       }
     }),
@@ -200,10 +249,10 @@ it.layer(NodeServices.layer)("tess update under a managed policy", (it) => {
   );
 });
 
-it.layer(NodeServices.layer)("tess update launcher", (it) => {
+it.layer(NodeServices.layer)("t3 update launcher", (it) => {
   it.effect.each([
-    { home: "the physical Tess home", symlinked: false },
-    { home: "a symlink to the Tess home", symlinked: true },
+    { home: "the physical T3 home", symlinked: false },
+    { home: "a symlink to the T3 home", symlinked: true },
   ])("updates the version a legacy symlink runs using $home", ({ symlinked }) =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -426,7 +475,7 @@ it.layer(NodeServices.layer)("tess update launcher", (it) => {
     { name: "Windows launcher records", recorded: "C:\\t3.cmd\r\n" },
     // An interrupted append cut this record short.
     { name: "an unterminated launcher record", recorded: "/opt/t" },
-    // Another process's append is cut short after tess update reads the records.
+    // Another process's append is cut short after t3 update reads the records.
     { name: "a record cut short after the read", recorded: "/opt/t3\n", cut: "/opt/t" },
   ])("keeps the runtime a repointed launcher off PATH points at with $name", ({ recorded, cut }) =>
     Effect.gen(function* () {
@@ -482,91 +531,6 @@ it.layer(NodeServices.layer)("tess update launcher", (it) => {
         path.join(root, "runtime/versions/2.0.0/t3"),
       );
     }).pipe(Effect.provideService(HostProcess.Platform, "linux")),
-  );
-
-  const launcherFixture = Effect.fnUntraced(function* () {
-    const fs = yield* FileSystem.FileSystem;
-    const path = yield* Path.Path;
-    const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-update-" });
-    const oldExe = path.join(root, "runtime/versions/1.0.0/t3");
-    const newExe = path.join(root, "runtime/versions/2.0.0/t3");
-    const launcher = path.join(root, "t3");
-    for (const file of [oldExe, newExe]) {
-      yield* fs.makeDirectory(path.dirname(file), { recursive: true });
-      yield* fs.writeFileString(file, "");
-    }
-    yield* fs.symlink(oldExe, launcher);
-    return { root, oldExe, newExe, launcher, launchersFile: path.join(root, "runtime/launchers") };
-  });
-
-  it.effect("records a relative launcher path as absolute", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const { root, newExe, launcher, launchersFile } = yield* launcherFixture();
-
-      yield* repointLauncher({
-        launchedAs: path.relative(path.resolve("."), launcher),
-        baseDir: root,
-        targetEntryPath: newExe,
-      });
-
-      assert.equal(yield* fs.readFileString(launchersFile), `\n${launcher}\n`);
-    }).pipe(Effect.provideService(HostProcess.Platform, "linux")),
-  );
-
-  it.effect("fails instead of repointing a launcher it cannot record", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const { root, oldExe, newExe, launcher, launchersFile } = yield* launcherFixture();
-      // Appending to a directory fails the way a read-only or full disk would.
-      yield* fs.makeDirectory(launchersFile);
-
-      const result = yield* repointLauncher({
-        launchedAs: launcher,
-        baseDir: root,
-        targetEntryPath: newExe,
-      }).pipe(Effect.exit);
-
-      assert.isTrue(Exit.isFailure(result));
-      assert.equal(yield* fs.readLink(launcher), oldExe);
-    }).pipe(Effect.provideService(HostProcess.Platform, "linux")),
-  );
-
-  it.effect.each(["recording", "repointing"] as const)(
-    "never leaves a repointed launcher unrecorded when tess update dies while %s",
-    (step) =>
-      Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem;
-        const { root, newExe, launcher, launchersFile } = yield* launcherFixture();
-
-        yield* repointLauncher({
-          launchedAs: launcher,
-          baseDir: root,
-          targetEntryPath: newExe,
-        }).pipe(
-          Effect.provideService(FileSystem.FileSystem, {
-            ...fs,
-            writeFileString: (path, data, options) =>
-              step === "recording" && path === launchersFile
-                ? Effect.die("tess update was killed")
-                : fs.writeFileString(path, data, options),
-            rename: (from, to) =>
-              step === "repointing" && to === launcher
-                ? Effect.die("tess update was killed")
-                : fs.rename(from, to),
-          }),
-          Effect.exit,
-        );
-
-        const repointed = (yield* readPosixLauncherTarget(launcher)) === newExe;
-        const recorded = (yield* fs
-          .readFileString(launchersFile)
-          .pipe(Effect.orElseSucceed(() => "")))
-          .split("\n")
-          .includes(launcher);
-        assert.isFalse(repointed && !recorded);
-      }).pipe(Effect.provideService(HostProcess.Platform, "linux")),
   );
 
   it.effect("leaves a plain copy or a foreign symlink alone", () =>
@@ -637,107 +601,7 @@ it.layer(NodeServices.layer)("tess update launcher", (it) => {
   );
 });
 
-// Without terminals, update skips its restart prompt whatever runs the test.
-const withoutTerminals = Effect.acquireRelease(
-  Effect.sync(() =>
-    [process.stdin, process.stdout].map((stream) => {
-      const descriptor = Object.getOwnPropertyDescriptor(stream, "isTTY");
-      Object.defineProperty(stream, "isTTY", { configurable: true, value: false });
-      return { stream, descriptor };
-    }),
-  ),
-  (saved) =>
-    Effect.sync(() => {
-      for (const { stream, descriptor } of saved) {
-        if (descriptor === undefined) Reflect.deleteProperty(stream, "isTTY");
-        else Object.defineProperty(stream, "isTTY", descriptor);
-      }
-    }),
-);
-
-it.layer(NodeServices.layer)("tess update with a background service", (it) => {
-  it.effect("names the version a service with a pending restart still runs", () =>
-    Effect.gen(function* () {
-      yield* withoutTerminals;
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-update-" });
-      const version = packageJson.version;
-      const runtime = pinnedRuntimePaths(path, baseDir, version, "linux");
-      yield* fs.makeDirectory(runtime.versionDir, { recursive: true });
-      yield* fs.writeFileString(runtime.entryPath, "");
-      yield* fs.writeFileString(runtime.sentinelPath, `${version}\n`);
-      const unitPath = path.join(baseDir, "t3code.service");
-      const logPath = path.join(baseDir, "boot-service.log");
-      // An earlier `tess update` pointed the service at this version without restarting it.
-      const service = Layer.mock(BootService.BootService, {
-        status: Effect.succeed<BootService.BootServiceStatus>({
-          supported: true,
-          installed: true,
-          current: false,
-          installedVersion: version,
-          installedBaseDir: baseDir,
-          problems: ["restart-pending"],
-          unitPath,
-          logPath,
-        }),
-        install: () => Effect.succeed({ program: [runtime.entryPath], baseDir, unitPath, logPath }),
-      });
-      vi.spyOn(BootService, "layer").mockReturnValue(service);
-      const runner = ProcessRunner.ProcessRunner.of({
-        run: (input) =>
-          input.args?.includes("__service-preflight") === true
-            ? unrelatedLsof.run(input).pipe(
-                Effect.map((result) => ({
-                  ...result,
-                  stdout: JSON.stringify({
-                    status: "ready",
-                    version,
-                    launcherProtocol: SERVICE_LAUNCHER_PROTOCOL,
-                  }),
-                })),
-              )
-            : unrelatedLsof.run(input),
-      });
-
-      const output = yield* runUpdate({
-        baseDir,
-        logsDir: baseDir,
-        databasePath: path.join(baseDir, "statev2.sqlite"),
-        serverRuntimeStatePath: path.join(baseDir, "server-runtime.json"),
-        channel: undefined,
-        requestedVersion: version,
-        allowDowngrade: false,
-        assumeYes: false,
-      }).pipe(
-        Effect.andThen(TestConsole.logLines),
-        Effect.map((lines) => lines.join("\n")),
-        Effect.provide(
-          Layer.mergeAll(
-            service,
-            Layer.succeed(ProcessRunner.ProcessRunner, runner),
-            ManagedPolicy.layerTest(),
-            Layer.succeed(
-              HttpClient.HttpClient,
-              HttpClient.make(() => Effect.die("unexpected release lookup")),
-            ),
-            Layer.fresh(TestConsole.layer),
-          ),
-        ),
-      );
-
-      assert.include(
-        output,
-        `Background service still running the version before ${version}. Run \`tess service restart\` when you are ready to switch it to ${version}.`,
-      );
-    }).pipe(
-      Effect.provideService(HostProcess.Platform, "linux"),
-      Effect.provideService(HostProcess.Environment, { PATH: "" }),
-    ),
-  );
-});
-
-it.layer(NodeServices.layer)("tess update checks the database before switching", (it) => {
+it.layer(NodeServices.layer)("t3 update checks the database before switching", (it) => {
   const preflightOutput = (stdout: string, code = 0) => ({
     stdout,
     stderr: code === 0 ? "" : "Unknown command: __service-preflight",
@@ -775,7 +639,7 @@ it.layer(NodeServices.layer)("tess update checks the database before switching",
       launcherProtocol: 3,
       preflight: preflightOutput("", 1),
       failure:
-        "tess@0.1.8 could not confirm it supports this database (its check exited with code 1), so Tess did not switch to it.",
+        "t3@0.1.8 could not confirm it supports this database (its check exited with code 1), so t3 did not switch to it.",
     },
     {
       // Newer builds keep accepting the current launcher protocol, which may drop 3.
@@ -801,15 +665,7 @@ it.layer(NodeServices.layer)("tess update checks the database before switching",
       yield* fs.makeDirectory(runtime.versionDir, { recursive: true });
       yield* fs.writeFileString(runtime.entryPath, "");
       yield* fs.writeFileString(runtime.sentinelPath, `${targetVersion}\n`);
-      const service = Layer.mock(BootService.BootService, {
-        status: Effect.succeed<BootService.BootServiceStatus>({
-          supported: true,
-          installed: false,
-          current: false,
-          unitPath: path.join(baseDir, "t3code.service"),
-          logPath: path.join(baseDir, "boot-service.log"),
-        }),
-      });
+      const service = emptyBootServiceLayer({ baseDir, logsDir: baseDir });
       const preflightArgs: Array<ReadonlyArray<string>> = [];
       const runner = ProcessRunner.ProcessRunner.of({
         run: (input) => {
@@ -872,15 +728,7 @@ it.layer(NodeServices.layer)("tess update checks the database before switching",
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-update-mirror-401-" });
-      const service = Layer.mock(BootService.BootService, {
-        status: Effect.succeed<BootService.BootServiceStatus>({
-          supported: true,
-          installed: false,
-          current: false,
-          unitPath: path.join(baseDir, "t3code.service"),
-          logPath: path.join(baseDir, "boot-service.log"),
-        }),
-      });
+      const service = emptyBootServiceLayer({ baseDir, logsDir: baseDir });
 
       const error = yield* runUpdate({
         baseDir,

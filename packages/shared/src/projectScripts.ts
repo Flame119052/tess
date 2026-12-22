@@ -1,7 +1,5 @@
 import type { ProjectId, ProjectScript, ServerSettings } from "@t3tools/contracts";
 
-import { withTessEnvAliases } from "./tessEnvironment.ts";
-
 type ProjectScriptSettings = Pick<
   ServerSettings,
   | "defaultProjectScripts"
@@ -48,7 +46,10 @@ export function projectScriptRuntimeEnv(
   if (input.worktreePath) {
     env.T3CODE_WORKTREE_PATH = input.worktreePath;
   }
-  return withTessEnvAliases({ ...env, ...input.extraEnv }) as Record<string, string>;
+  if (input.extraEnv) {
+    return { ...env, ...input.extraEnv };
+  }
+  return env;
 }
 
 export function setupProjectScript(scripts: readonly ProjectScript[]): ProjectScript | null {
@@ -63,7 +64,8 @@ export function settleProjectScript(scripts: readonly ProjectScript[]): ProjectS
  * Leading spaces omit scripts from Bash history with ignorespace/ignoreboth,
  * zsh with HIST_IGNORE_SPACE, and fish. Only the first line is prefixed, so later
  * entries from multiline input may still enter history. PowerShell/PSReadLine history is not suppressed.
+ * Lines end in CR, the byte Enter sends: PSReadLine does not run a line on a typed LF.
  */
 export function projectScriptTerminalInput(command: string): string {
-  return ` ${command}\r`;
+  return ` ${command.replace(/\r?\n/g, "\r")}\r`;
 }

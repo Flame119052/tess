@@ -5,11 +5,6 @@ export interface ProviderMaintenanceCapabilities {
   readonly provider: ProviderDriverKind;
   readonly packageName: string | null;
   readonly update: ProviderMaintenanceCommandAction | null;
-  /**
-   * An install T3 Code owns and replaces itself, such as an ACP Registry agent unpacked into
-   * T3's tools directory. The runner runs it where an installer command would have run.
-   */
-  readonly selfUpdate?: ProviderSelfUpdateAction;
   /** undefined defers to npm; null means the installer could not determine the latest version. */
   readonly latestVersion?: string | null;
   /**
@@ -32,10 +27,10 @@ export interface ProviderMaintenanceCapabilities {
   readonly compareVersions?: (current: string, latest: string) => number;
   /** Resolved executable path for advisories when no update command is proven. */
   readonly installPath?: string;
+  /** Names the installation the launched command runs, alike across T3 servers and versions. */
+  readonly commandPath?: string;
   /** Displayed for manual updates; never executed by T3 Code. */
   readonly manualCommand?: string;
-  /** Why an owner-configured update command was refused; disables one-click updates. */
-  readonly configuredUpdateError?: string;
   /** Updates a runtime T3 Code installed itself, used when there is no `update` command. */
   readonly managedUpdate?: ProviderMaintenanceManagedAction;
 }
@@ -55,20 +50,4 @@ export interface ProviderMaintenanceCommandAction {
   readonly lockKey: string;
   /** The provider's environment, including its PATH and custom home. */
   readonly env?: NodeJS.ProcessEnv;
-}
-
-/** What an installer reports, in the shape the update runner already understands. */
-export interface ProviderSelfUpdateOutcome {
-  readonly exitCode: number | null;
-  readonly stdout: string;
-  readonly stderr: string;
-}
-
-export interface ProviderSelfUpdateAction {
-  /** Shown while it runs and in provider settings; T3 Code runs this work, not the shell. */
-  readonly command: string;
-  /** Serializes updates that replace the same install, like a command action's lock key. */
-  readonly lockKey: string;
-  readonly env?: NodeJS.ProcessEnv;
-  readonly run: Effect.Effect<ProviderSelfUpdateOutcome>;
 }

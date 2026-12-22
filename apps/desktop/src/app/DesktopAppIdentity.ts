@@ -7,8 +7,6 @@ import * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 
-import { normalizeFullCommitSha } from "@t3tools/shared/checkoutCommit";
-
 import * as ElectronApp from "../electron/ElectronApp.ts";
 import * as DesktopAssets from "./DesktopAssets.ts";
 import * as DesktopEnvironment from "./DesktopEnvironment.ts";
@@ -32,42 +30,6 @@ export class DesktopAppIdentity extends Context.Service<
     readonly configure: Effect.Effect<void>;
   }
 >()("@t3tools/desktop/app/DesktopAppIdentity") {}
-
-/**
- * The full commit this build was cut from: the `TESS_COMMIT_HASH` override when set, else the
- * `t3codeCommitHash` the desktop packaging stamps into the staged `package.json`. Unpackaged
- * builds have no stamp and return none, so callers must not guess.
- */
-export const resolveBuildCommitSha = Effect.fn("desktop.appIdentity.resolveBuildCommitSha")(
-  function* (): Effect.fn.Return<
-    Option.Option<string>,
-    never,
-    DesktopEnvironment.DesktopEnvironment | FileSystem.FileSystem
-  > {
-    const environment = yield* DesktopEnvironment.DesktopEnvironment;
-    const override = Option.flatMap(environment.commitHashOverride, (value) =>
-      Option.fromNullishOr(normalizeFullCommitSha(value)),
-    );
-    if (Option.isSome(override)) return override;
-    if (!environment.isPackaged) return Option.none();
-    const fileSystem = yield* FileSystem.FileSystem;
-    const raw = yield* fileSystem
-      .readFileString(environment.path.join(environment.appRoot, "package.json"))
-      .pipe(Effect.option);
-    return yield* Option.match(raw, {
-      onNone: () => Effect.succeed(Option.none<string>()),
-      onSome: (value) =>
-        decodeAppPackageMetadata(value).pipe(
-          Effect.map((parsed) =>
-            Option.fromNullishOr(parsed.t3codeCommitHash).pipe(
-              Option.flatMap((value) => Option.fromNullishOr(normalizeFullCommitSha(value))),
-            ),
-          ),
-          Effect.orElseSucceed(() => Option.none<string>()),
-        ),
-    });
-  },
-);
 
 const normalizeCommitHash = (value: string): Option.Option<string> => {
   const trimmed = value.trim();

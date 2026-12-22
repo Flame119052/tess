@@ -19,26 +19,6 @@ export type ProviderDriverKind = typeof ProviderDriverKind.Type;
 
 export const isProviderDriverKind = Schema.is(ProviderDriverKind);
 
-export const OPENDESIGN_DRIVER_KIND = ProviderDriverKind.make("opendesign");
-
-export const NEXUS_DRIVER_KIND = ProviderDriverKind.make("nexus");
-
-export function nativeDriverForAcpRegistryAgent(
-  agentId: unknown,
-): "devin" | "mistral" | "qoder" | "minimaxCode" | undefined {
-  if (agentId === "devin") return "devin";
-  if (agentId === "qoder") return "qoder";
-  if (agentId === "mistral" || agentId === "mistral-vibe") return "mistral";
-  // Registry ids use hyphens; saved native instance ids use underscores.
-  if (agentId === "minimax-code" || agentId === "minimax_code") return "minimaxCode";
-  return undefined;
-}
-
-export const isRetiredAcpRegistryAgent = (agentId: unknown): boolean =>
-  agentId === "zcode" ||
-  agentId === "zcode-acp" ||
-  nativeDriverForAcpRegistryAgent(agentId) !== undefined;
-
 export const ProviderInstanceId = slugSchema.pipe(Schema.brand("ProviderInstanceId"));
 export type ProviderInstanceId = typeof ProviderInstanceId.Type;
 
@@ -96,14 +76,12 @@ export const ProviderUsageAccess = Schema.Literals(["allowed", "denied"]);
 export type ProviderUsageAccess = typeof ProviderUsageAccess.Type;
 
 /** Drivers decode their own config; unknown-driver envelopes round-trip verbatim across versions. */
-/** Login credentials for this provider sync to linked full-access machines. Unset means on. */
 export const ProviderInstanceConfig = Schema.Struct({
   driver: ProviderDriverKind,
   displayName: Schema.optional(TrimmedNonEmptyString),
   accentColor: Schema.optional(TrimmedNonEmptyString),
   environment: Schema.optionalKey(ProviderInstanceEnvironment),
   enabled: Schema.optionalKey(Schema.Boolean),
-  syncToLinkedMachines: Schema.optionalKey(Schema.Boolean),
   usageAccess: Schema.optionalKey(ProviderUsageAccess),
   config: Schema.optionalKey(Schema.Unknown),
 });
@@ -126,15 +104,9 @@ export const ProviderInstanceMutation = Schema.Union([
     operation: Schema.Literal("upsert"),
     instanceId: ProviderInstanceId,
     instance: ProviderInstanceConfig,
-    fromSync: Schema.optionalKey(Schema.Literal(true)),
   }),
   Schema.Struct({
     operation: Schema.Literal("remove"),
-    instanceId: ProviderInstanceId,
-  }),
-  Schema.Struct({
-    /** Delete the saved settings but let a built-in default come back. */
-    operation: Schema.Literal("reset"),
     instanceId: ProviderInstanceId,
   }),
 ]);
@@ -146,17 +118,3 @@ export type ProviderInstanceConfigMap = typeof ProviderInstanceConfigMap.Type;
 /** Driver-kind ids keep stored selections routable without migration. */
 export const defaultInstanceIdForDriver = (driver: ProviderDriverKind): ProviderInstanceId =>
   ProviderInstanceId.make(driver);
-
-/** Registry ids that became native drivers, with the id they folded into. */
-export const FOLDED_PROVIDER_INSTANCE_ALIASES: ReadonlyArray<
-  readonly [ProviderInstanceId, ProviderInstanceId]
-> = [
-  [ProviderInstanceId.make("acpRegistry_devin"), ProviderInstanceId.make("devin")],
-  [ProviderInstanceId.make("acpRegistry_qoder_cli"), ProviderInstanceId.make("qoder")],
-];
-
-/** Resolves a stored reference to the id that replaced it, so old selections keep working. */
-export const foldProviderInstanceId = (instanceId: string): ProviderInstanceId => {
-  const folded = FOLDED_PROVIDER_INSTANCE_ALIASES.find(([legacy]) => legacy === instanceId);
-  return folded?.[1] ?? ProviderInstanceId.make(instanceId);
-};

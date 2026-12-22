@@ -28,24 +28,6 @@ function setSearchTarget(id: string | null) {
 }
 
 describe("FoldedSettingsSection", () => {
-  it("keeps a short client count readable alongside wide actions on a narrow page", async () => {
-    await using screen = await render(
-      <div style={{ width: 418 }}>
-        <FoldedSettingsSection
-          id="authorized-clients"
-          title="Authorized clients"
-          summary="1 client"
-          control={<div style={{ width: 198 }}>Revoke others · Create link</div>}
-        >
-          <div>Clients</div>
-        </FoldedSettingsSection>
-      </div>,
-    );
-    const count = screen.getByText("1 client").element();
-    expect(count.clientWidth).toBeGreaterThan(0);
-    expect(count.clientWidth).toBeGreaterThanOrEqual(count.scrollWidth);
-  });
-
   it("reopens on a repeat jump after the user folded it", async () => {
     setSearchTarget(null);
     await using screen = await render(

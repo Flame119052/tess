@@ -1,7 +1,7 @@
 import type { EnvironmentId, ThreadContextRecord } from "@t3tools/contracts";
-import { msg } from "gt-react";
-import { m, type MessageResolver } from "../../i18n/messages";
-import { collectInlineContextIds } from "../../lib/composerContextReferences";
+import { mSource, msg } from "gt-react";
+import type { MessageResolver } from "../../i18n/messages";
+import { collectInlineContextIds } from "@t3tools/client-runtime/composer-editor/inline-context-references";
 import type { ComposerThreadDraftState } from "../../composerDraftStore";
 
 /** Compare user content, including edited image bytes, without treating upload metadata as an edit. */
@@ -37,27 +37,39 @@ export function referencedThreadContexts(draft: {
   return draft.threadContexts.filter((record) => referenced.has(record.contextId));
 }
 
+interface ThreadReaders {
+  readonly threadContexts: ReadonlyArray<ThreadContextRecord>;
+  readonly candidateEnvironmentIds: ReadonlyArray<EnvironmentId>;
+  /** The draft's machine and the machines it links to, which the send guard also checks. */
+  readonly draftEnvironmentId: EnvironmentId | null;
+  readonly linkedEnvironments: ReadonlyMap<EnvironmentId, string>;
+}
+
+/**
+ * The candidates whose agent can read every attached thread. A machine holding all of them
+ * comes first; only without one does the draft's machine count through its links.
+ */
+export function environmentsReadingEveryThread(input: ThreadReaders): EnvironmentId[] {
+  const owners = input.candidateEnvironmentIds.filter((environmentId) =>
+    input.threadContexts.every((record) => record.environmentId === environmentId),
+  );
+  if (owners.length > 0) return owners;
+  return input.candidateEnvironmentIds.filter(
+    (environmentId) =>
+      environmentId === input.draftEnvironmentId &&
+      input.threadContexts.every(
+        (record) =>
+          record.environmentId === environmentId ||
+          input.linkedEnvironments.has(record.environmentId),
+      ),
+  );
+}
+
 /** Why a send waits for the user to pick a machine when no machine was chosen automatically. */
 export function loadBalancingSendWarning(
-  input: {
-    readonly pending: boolean;
-    readonly noModelMatch: boolean;
-    readonly verificationFailed?: boolean;
-    readonly threadContexts: ReadonlyArray<ThreadContextRecord>;
-    readonly candidateEnvironmentIds: ReadonlyArray<EnvironmentId>;
-  },
-  resolve: MessageResolver = m,
+  input: ThreadReaders & { readonly pending: boolean },
+  resolve: MessageResolver = mSource,
 ) {
-  if (input.verificationFailed) {
-    return {
-      title: resolve(msg("Choose a machine to continue")),
-      description: resolve(
-        msg(
-          "Tess couldn’t verify the account on this machine. Try again or choose another machine.",
-        ),
-      ),
-    };
-  }
   if (input.pending) {
     return {
       title: resolve(msg("Checking machine resources")),
@@ -67,10 +79,7 @@ export function loadBalancingSendWarning(
     };
   }
   const noMachineReadsEveryThread =
-    input.threadContexts.length > 0 &&
-    !input.candidateEnvironmentIds.some((environmentId) =>
-      input.threadContexts.every((record) => record.environmentId === environmentId),
-    );
+    input.threadContexts.length > 0 && environmentsReadingEveryThread(input).length === 0;
   return {
     title: resolve(msg("Choose a machine to continue")),
     description: noMachineReadsEveryThread
@@ -79,17 +88,11 @@ export function loadBalancingSendWarning(
             "No machine can read every attached thread. Choose a machine in the composer or remove the threads.",
           ),
         )
-      : input.noModelMatch
-        ? resolve(
-            msg(
-              "No machine in Auto balance is ready for your model selection. Check sign-ins and quota, choose a different model, or pick a machine.",
-            ),
-          )
-        : resolve(
-            msg(
-              "No eligible machine has available resources. Choose a machine in the composer to override.",
-            ),
+      : resolve(
+          msg(
+            "No eligible machine has available resources. Choose a machine in the composer to override.",
           ),
+        ),
   };
 }
 
@@ -124,7 +127,7 @@ export function approvalRedirectNotice(
     readonly approvalResponding: boolean;
     readonly approvalArrived: boolean;
   },
-  resolve: MessageResolver = m,
+  resolve: MessageResolver = mSource,
 ): string | null {
   if (input.draftChanged) {
     return input.declined

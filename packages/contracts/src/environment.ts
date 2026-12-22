@@ -92,7 +92,6 @@ export const ServerSelfUpdateCapability = Schema.Literals([
 export type ServerSelfUpdateCapability = typeof ServerSelfUpdateCapability.Type;
 
 export const ExecutionEnvironmentCapabilities = Schema.Struct({
-  sharedSettingsReplay: Schema.optionalKey(Schema.Boolean),
   repositoryIdentity: Schema.Boolean.pipe(Schema.withDecodingDefault(Effect.succeed(false))),
   connectionProbe: Schema.optionalKey(Schema.Boolean),
   /** A DPoP session from a pairing link renews at /oauth/token; pair with a bearer where absent. */
@@ -117,6 +116,7 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   /** Every protocol-2 server sends this; older mobile builds still read it. */
   inlineMessageContext: Schema.optionalKey(Schema.Boolean),
   requiredWorktreeBootstrap: Schema.optionalKey(Schema.Boolean),
+  worktreeLaunchWithoutBaseRef: Schema.optionalKey(Schema.Boolean),
   threadSettlement: Schema.optionalKey(Schema.Boolean),
   threadAutoSettlement: Schema.optionalKey(Schema.Boolean),
   storageCleanup: Schema.optionalKey(Schema.Boolean),
@@ -143,17 +143,11 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   threadForceStop: Schema.optionalKey(Schema.Boolean),
   /** Sends `hostPressureUpdated` to config subscribers that ask for it. */
   hostPressure: Schema.optionalKey(Schema.Boolean),
-  /** Sends `loadGuardUpdated` to config subscribers that ask for it and serves `server.loadGuardStartNow`. */
-  loadGuard: Schema.optionalKey(Schema.Boolean),
   /** Every protocol-2 server sends this; older mobile builds still read it. */
   environmentThemes: Schema.optionalKey(Schema.Boolean),
   usageLimitSources: Schema.optionalKey(Schema.Boolean),
-  /** Serves the hub account RPCs (sign-in start and check, account removal); hide Add and Remove
-      where it is absent, since a host that only reads usage limit sources cannot answer them. */
-  hubAccountManagement: Schema.optionalKey(Schema.Boolean),
   /** Honors `workspaceSnapshotsOnDemand`; older servers send every snapshot and drop them in the stream. */
   providerWorkspaceSnapshotsOnDemand: Schema.optionalKey(Schema.Boolean),
-  providerRoutingCheck: Schema.optionalKey(Schema.Boolean),
   /** Honors `modelCatalogOnly`; older servers drop the field and probe every provider. */
   modelCatalogRefresh: Schema.optionalKey(Schema.Boolean),
   usagePriceOverrides: Schema.optionalKey(Schema.Boolean),
@@ -178,13 +172,13 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   serverSelfUpdate: Schema.optionalKey(ServerSelfUpdateCapability),
   /** Server answers server.getNpmRelease using its configured npm registry. */
   npmReleaseLookup: Schema.optionalKey(Schema.Boolean),
-  cliReleaseMetadata: Schema.optionalKey(Schema.Boolean),
   /** Manual commands must update this install, not the host's default global prefix. */
   serverInstallation: ForwardCompatibleOptional(ServerInstallation),
   serverSelfUpdateProgress: Schema.optionalKey(Schema.Boolean),
   serverUpdateStaging: Schema.optionalKey(Schema.Boolean),
   serverUpdateThreadContinuation: Schema.optionalKey(Schema.Boolean),
   /** Only explicit false skips Live Activity seeding; older servers may still publish. */
+  agentActivityPublishing: Schema.optionalKey(Schema.Boolean),
   projectCloneTracking: Schema.optionalKey(Schema.Boolean),
   /** Server keeps `pinned` and `archived` from project.update. Older servers drop them. */
   projectOrganization: Schema.optionalKey(Schema.Boolean),
@@ -193,6 +187,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   ignoredFileListing: Schema.optionalKey(Schema.Boolean),
   /** projects.listIgnoredFiles honors `query`. Older servers ignore it. */
   ignoredFileSearch: Schema.optionalKey(Schema.Boolean),
+  /** Opens Windows drive paths (`C:/x`): on Windows, and on Linux under WSL. Older servers omit it. */
+  windowsDrivePaths: Schema.optionalKey(Schema.Boolean),
   environmentIcon: Schema.optionalKey(Schema.Boolean),
   /** Settings accept `environmentName`, and the descriptor's label follows it live. */
   environmentName: Schema.optionalKey(Schema.Boolean),
@@ -207,6 +203,9 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
       in them. Absent on servers from before linking, which clients must not
       offer linking for. */
   peerLinks: Schema.optionalKey(Schema.Boolean),
+  /** Thread shells carry `handoffBlocked`. Older servers hide held runs from the shell and never
+      send it, so its absence there does not mean a move would be accepted. */
+  threadHandoffBlocked: Schema.optionalKey(Schema.Boolean),
   /** Server has the Thread groups beta and its `threadGroupsEnabled` setting. */
   threadGroups: Schema.optionalKey(Schema.Boolean),
   /** Server's `/mcp` narrows an OAuth client's modes from `T3-Mode-Limit`, so
@@ -225,15 +224,6 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   linkClientPairing: Schema.optionalKey(Schema.Boolean),
   /** The same route also mints a pairing code for a link from another environment. */
   linkPairingForLink: Schema.optionalKey(Schema.Boolean),
-  /** Accepts automatic-link offers over a full-access peer link, creating the offered link
-      itself. Absent on servers from before it. */
-  peerAutoLink: Schema.optionalKey(Schema.Boolean),
-  peerLinkChecks: Schema.optionalKey(Schema.Boolean),
-  providerSignInSource: Schema.optionalKey(Schema.Boolean),
-  /** Honors `providerSignInsToWorkers`; absent on servers that would ignore it. */
-  providerSignInsToWorkers: Schema.optionalKey(Schema.Boolean),
-  /** Honors `providerSignInBackups` and a home source's `backups`; absent on servers that drop them. */
-  providerSignInBackups: Schema.optionalKey(Schema.Boolean),
   /** `t3_thread_wait` with `untilDelegatedWorkSettled` names the waited run's own answer as
       `resultRun`, never a run another send started or its restart. */
   runScopedThreadWait: Schema.optionalKey(Schema.Boolean),
@@ -242,12 +232,18 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   /** Mints pairing codes that approve one agent sign-in at a set level (`AUTO-…`). */
   mcpApprovalCodes: Schema.optionalKey(Schema.Boolean),
   peerLinkPairingCodes: Schema.optionalKey(Schema.Boolean),
+  /** Agent sign-ins on its T3 Connect address are approved on the hosted app, without a code. */
+  mcpHostedApproval: Schema.optionalKey(Schema.Boolean),
+  /** Server answers server.prepareTriage. */
+  triage: Schema.optionalKey(Schema.Boolean),
   /** Server accepts `{ type: "once" }` scheduled tasks; older servers reject them on save. */
   oneTimeSchedules: Schema.optionalKey(Schema.Boolean),
   /** Server honors `freshContext` on sends; older servers ignore it and keep the old context. */
   freshContext: Schema.optionalKey(Schema.Boolean),
   /** Server saves and runs scheduled task `threadMode`; older servers ignore it. */
   scheduledTaskThreadModes: Schema.optionalKey(Schema.Boolean),
+  /** Server stores a scheduled task's `sendMode`; older servers drop it and always queue. */
+  scheduledTaskSendMode: Schema.optionalKey(Schema.Boolean),
   /** Server saves and runs scheduled task `gateScript`; older servers ignore it. */
   scheduledTaskGateScripts: Schema.optionalKey(Schema.Boolean),
   /** Server can transcribe 16 kHz mono PCM audio on the environment machine. */
@@ -255,6 +251,8 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   cloudVoiceTranscription: Schema.optionalKey(Schema.Boolean),
   /** Server reads 16-bit PCM voice uploads; older servers read only Float32 and reject them. */
   voicePcm16: Schema.optionalKey(Schema.Boolean),
+  /** Both modes forward AAC to compatible providers. Decode also supports local STT and WAV-only providers. */
+  voiceM4a: Schema.optionalKey(Schema.Literals(["passthrough", "decode"])),
   /**
    * The server config's flags of the same names. A server that names them here lets a client
    * load the shell snapshot before the socket opens, and answers its `resumeFrom`.
@@ -264,8 +262,12 @@ export const ExecutionEnvironmentCapabilities = Schema.Struct({
   htmlPreviewTheme: Schema.optionalKey(Schema.Boolean),
   /** Publishes a pull request refresh when linked-thread answers change; older servers need polling. */
   linkedThreadRefreshes: Schema.optionalKey(Schema.Boolean),
+  /** Honors the `agentFeedback` setting; older servers drop it, so hide its switch where absent. */
+  agentFeedback: Schema.optionalKey(Schema.Boolean),
   /** Answers `issues.linkedThreads`, the threads an issue is linked to. */
   issueLinkedThreads: Schema.optionalKey(Schema.Boolean),
+  /** `review.getDiffPreview` answers a group of `files`; older servers ignore the list. */
+  reviewFileGroups: Schema.optionalKey(Schema.Boolean),
   /** Reads linked GitLab issues through `issues.summaries`. */
   gitLabIssueSummaries: Schema.optionalKey(Schema.Boolean),
   /** Keeps more than one account per standalone issue tracker; older servers keep one. */
@@ -323,63 +325,6 @@ export type RepositoryIdentity = typeof RepositoryIdentity.Type;
 
 export function repositoryGroupingKeyOf(identity: RepositoryIdentity): string {
   return identity.origin?.canonicalKey ?? identity.canonicalKey;
-}
-
-/**
- * Every repository key an identity names: its own, then the fork its `origin` remote records when
- * that differs. A fork's checkout records one of them as its identity, so matching must accept both.
- */
-export function repositoryIdentityKeysOf(
-  identity: Pick<RepositoryIdentity, "canonicalKey" | "origin">,
-): ReadonlyArray<string> {
-  const origin = identity.origin?.canonicalKey;
-  return origin === undefined || origin === identity.canonicalKey
-    ? [identity.canonicalKey]
-    : [identity.canonicalKey, origin];
-}
-
-/**
- * 0 when the identity's own key is `key`, 1 when only its `origin` remote records it, else null.
- * A checkout of the repository itself outranks a fork that names it.
- */
-export function repositoryIdentityMatchRank(
-  identity: Pick<RepositoryIdentity, "canonicalKey" | "origin">,
-  key: string,
-): 0 | 1 | null {
-  if (identity.canonicalKey === key) return 0;
-  return identity.origin?.canonicalKey === key ? 1 : null;
-}
-
-/** Whether an identity names `key` as its own repository or as its `origin` remote. */
-export function repositoryIdentityNamesKey(
-  identity: Pick<RepositoryIdentity, "canonicalKey" | "origin">,
-  key: string,
-): boolean {
-  return repositoryIdentityMatchRank(identity, key) !== null;
-}
-
-/**
- * The candidates naming one of `keys`. Exactly one checkout whose own key is one of them wins
- * over forks that only record it as their origin, so a machine holding the repository and a fork
- * resolves work keyed by either; without such a checkout, any single either-key match wins.
- */
-export function selectRepositoryIdentityMatches<T>(
-  candidates: ReadonlyArray<T>,
-  identityOf: (
-    candidate: T,
-  ) => Pick<RepositoryIdentity, "canonicalKey" | "origin"> | null | undefined,
-  keys: ReadonlyArray<string>,
-): ReadonlyArray<T> {
-  const exact: Array<T> = [];
-  const either: Array<T> = [];
-  for (const candidate of candidates) {
-    const identity = identityOf(candidate);
-    if (identity == null || !keys.some((key) => repositoryIdentityNamesKey(identity, key)))
-      continue;
-    either.push(candidate);
-    if (keys.includes(identity.canonicalKey)) exact.push(candidate);
-  }
-  return exact.length === 1 ? exact : either;
 }
 
 export function repositoryGroupingDisplayNameOf(identity: RepositoryIdentity): string | undefined {

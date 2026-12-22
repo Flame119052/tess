@@ -1,7 +1,7 @@
 import type { ServerConfig } from "@t3tools/contracts";
 import { isLocalLoopbackHost } from "@t3tools/shared/hostClassification";
 import * as Option from "effect/Option";
-import { mFallback, msg } from "gt-i18n";
+import { mSource, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 
 import { type MarkedText, resolveMarkedText } from "../errors/translatable.ts";
@@ -97,7 +97,7 @@ export function presentConnectionState(
 /** The connection's error in the active language, or null when it has none. */
 export function connectionErrorText(
   connection: Pick<EnvironmentConnectionPresentation, "error" | "i18nError">,
-  resolve: M = mFallback,
+  resolve: M = mSource,
 ): string | null {
   if (connection.error === null) return null;
   return connection.i18nError !== undefined
@@ -107,7 +107,7 @@ export function connectionErrorText(
 
 export function connectionStatusText(
   connection: EnvironmentConnectionPresentation,
-  resolve: M = mFallback,
+  resolve: M = mSource,
 ): string {
   const error = connectionErrorText(connection, resolve);
   switch (connection.phase) {
@@ -137,7 +137,7 @@ export function connectionStatusText(
 
 export function connectionStatusTitle(
   connection: EnvironmentConnectionPresentation,
-  resolve: M = mFallback,
+  resolve: M = mSource,
 ): string {
   if (connection.awaitingApproval) {
     return resolve(msg("Waiting for approval"));
@@ -149,14 +149,17 @@ export function connectionStatusTitle(
 }
 
 /**
- * The connected route wins when it is known, since it is the address this client already
- * reaches; otherwise the first route with an address. SSH routes ride a local forward that
+ * The T3 Connect address wins whenever it is known: it works for agents anywhere, while the
+ * connected route is often a LAN or loopback address. SSH routes ride a local forward that
  * disappears with the client, so they have no stable address.
  */
 export function environmentMcpUrl(input: {
   readonly entry: ConnectionCatalogEntry;
+  readonly relayHttpBaseUrl?: string | undefined;
   readonly connectedTarget?: ConnectionTarget | null | undefined;
 }): string | null {
+  const relayMcpUrl = input.relayHttpBaseUrl ? mcpUrlFromBase(input.relayHttpBaseUrl) : null;
+  if (relayMcpUrl !== null) return relayMcpUrl;
   const connectedRouteId = input.connectedTarget ? connectionRouteId(input.connectedTarget) : null;
   const routes = connectionRoutes(input.entry);
   const connectedRoute = routes.find(
@@ -203,6 +206,8 @@ export function connectionCatalogDisplayUrl(entry: ConnectionCatalogEntry): stri
   switch (entry.target._tag) {
     case "PrimaryConnectionTarget":
       return entry.target.httpBaseUrl;
+    case "RelayConnectionTarget":
+      return null;
     case "BearerConnectionTarget":
       return Option.isSome(entry.profile) && entry.profile.value._tag === "BearerConnectionProfile"
         ? entry.profile.value.httpBaseUrl

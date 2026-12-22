@@ -13,7 +13,6 @@ import {
 import {
   type AssistantTextSelector,
   captureAssistantTextSelection,
-  captureAssistantTextSelections,
   createAssistantTextSelector,
   findAssistantCitationText,
 } from "./assistantTextSelection";
@@ -67,20 +66,6 @@ class SelectionNode {
   get length() {
     return this.data.length;
   }
-  getAttribute(name: string) {
-    return this.attributes[name] ?? null;
-  }
-  get dataset(): Record<string, string> {
-    const dataset: Record<string, string> = {};
-    for (const [name, value] of Object.entries(this.attributes)) {
-      if (!name.startsWith("data-")) continue;
-      const key = name
-        .slice("data-".length)
-        .replace(/-([a-z])/g, (_match, letter: string) => letter.toUpperCase());
-      dataset[key] = value!;
-    }
-    return dataset;
-  }
   get firstChild(): SelectionNode | null {
     return this.childNodes[0] ?? null;
   }
@@ -126,23 +111,6 @@ function textNode(text: string) {
 function assistantSource(...children: SelectionNode[]) {
   return new SelectionNode("DIV", "", { "data-assistant-citation-source": "assistant" }).append(
     ...children,
-  );
-}
-
-function assistantSourceFor(
-  messageId: string,
-  attributes: Record<string, string>,
-  ...children: SelectionNode[]
-) {
-  return new SelectionNode("DIV", "", {
-    "data-assistant-citation-source": messageId,
-    ...attributes,
-  }).append(...children);
-}
-
-function workRow(label = "Ran 7 commands") {
-  return new SelectionNode("DIV", "", { "data-timeline-row-kind": "work-toggle" }).append(
-    new SelectionNode("BUTTON").append(textNode(label)),
   );
 }
 
@@ -230,10 +198,6 @@ function capture(viewport: SelectionNode, selection: Selection) {
   return captureAssistantTextSelection(viewport as unknown as HTMLElement, selection);
 }
 
-function captureAll(viewport: SelectionNode, selection: Selection) {
-  return captureAssistantTextSelections(viewport as unknown as HTMLElement, selection);
-}
-
 describe("captureAssistantTextSelection", () => {
   it.each([
     { boundary: "next text", backwards: false },
@@ -306,119 +270,6 @@ describe("captureAssistantTextSelection", () => {
     expect(capture(source, nativeSelection([source, 3], [code, code.length]))?.selector.text).toBe(
       code.data,
     );
-  });
-});
-
-describe("captureAssistantTextSelections across a work row", () => {
-  const scoped = {
-    "data-assistant-citation-environment": "environment",
-    "data-assistant-citation-thread": "thread",
-  };
-
-  function twoParagraphs(secondAttributes: Record<string, string> = scoped) {
-    const first = textNode("First paragraph.");
-    const second = textNode("Second paragraph.");
-    const firstSource = assistantSourceFor(
-      "message-1",
-      scoped,
-      new SelectionNode("P").append(first),
-    );
-    const secondSource = assistantSourceFor(
-      "message-2",
-      secondAttributes,
-      new SelectionNode("P").append(second),
-    );
-    const viewport = new SelectionNode("MAIN").append(firstSource, workRow(), secondSource);
-    return { first, second, firstSource, secondSource, viewport };
-  }
-
-  it.each([false, true])(
-    "captures both paragraphs in order and excludes the work row, backwards=%s",
-    (backwards) => {
-      const { first, second, firstSource, secondSource, viewport } = twoParagraphs();
-      const selection = nativeSelection([first, 0], [second, second.length], backwards);
-
-      const captured = captureAll(viewport, selection);
-
-      expect(captured?.selections.map((entry) => entry.source)).toEqual([
-        firstSource,
-        secondSource,
-      ]);
-      expect(captured?.selections.map((entry) => entry.selector)).toEqual([
-        selector(first.data),
-        selector(second.data),
-      ]);
-      expect(
-        captured?.selections.map((entry) => entry.source.dataset.assistantCitationSource),
-      ).toEqual(["message-1", "message-2"]);
-      expect(captured?.selections[0]?.range.startContainer).toBe(first);
-      expect(captured?.selections[1]?.range.endContainer).toBe(second);
-      expect(capture(viewport, nativeSelection([first, 0], [second, second.length]))).toBeNull();
-    },
-  );
-
-  it("slices partial paragraphs at both ends of the drag", () => {
-    const { first, second, viewport } = twoParagraphs();
-    const captured = captureAll(viewport, nativeSelection([first, 6], [second, "Second ".length]));
-
-    expect(captured?.selections.map((entry) => entry.selector.text)).toEqual([
-      "paragraph.",
-      "Second ",
-    ]);
-    expect(captured?.selections[0]?.range.startOffset).toBe(6);
-    expect(captured?.selections[1]?.range.endOffset).toBe("Second ".length);
-  });
-
-  it("excludes expanded log detail between the paragraphs", () => {
-    const first = textNode("First paragraph.");
-    const second = textNode("Second paragraph.");
-    const viewport = new SelectionNode("MAIN").append(
-      assistantSourceFor("message-1", scoped, new SelectionNode("P").append(first)),
-      new SelectionNode("DIV", "", { "data-timeline-row-kind": "work" }).append(
-        new SelectionNode("DIV").append(textNode("tool output detail")),
-      ),
-      assistantSourceFor("message-2", scoped, new SelectionNode("P").append(second)),
-    );
-
-    const captured = captureAll(viewport, nativeSelection([first, 0], [second, second.length]));
-
-    expect(captured?.selections.map((entry) => entry.selector.text)).toEqual([
-      first.data,
-      second.data,
-    ]);
-  });
-
-  it("rejects the span when user prose sits between the paragraphs", () => {
-    const first = textNode("First paragraph.");
-    const second = textNode("Second paragraph.");
-    const viewport = new SelectionNode("MAIN").append(
-      assistantSourceFor("message-1", scoped, new SelectionNode("P").append(first)),
-      workRow(),
-      new SelectionNode("DIV").append(textNode("User words.")),
-      assistantSourceFor("message-2", scoped, new SelectionNode("P").append(second)),
-    );
-
-    expect(captureAll(viewport, nativeSelection([first, 0], [second, second.length]))).toBeNull();
-  });
-
-  it("rejects the span when the paragraphs belong to another thread", () => {
-    const { first, second, viewport } = twoParagraphs({
-      ...scoped,
-      "data-assistant-citation-thread": "other-thread",
-    });
-
-    expect(captureAll(viewport, nativeSelection([first, 0], [second, second.length]))).toBeNull();
-  });
-
-  it("rejects the span when no work row separates the paragraphs", () => {
-    const first = textNode("First paragraph.");
-    const second = textNode("Second paragraph.");
-    const viewport = new SelectionNode("MAIN").append(
-      assistantSourceFor("message-1", scoped, new SelectionNode("P").append(first)),
-      assistantSourceFor("message-2", scoped, new SelectionNode("P").append(second)),
-    );
-
-    expect(captureAll(viewport, nativeSelection([first, 0], [second, second.length]))).toBeNull();
   });
 });
 

@@ -16,8 +16,19 @@ import * as ServerSecretStore from "./ServerSecretStore.ts";
 const REAL_SECRET_NAMES = [
   "server-signing-key",
   "asset-access-signing-key",
-  // Near-prefix match to legacy cloud-mint-jti-/cloud-mint-nonce- replay markers.
+  "cloud-cli-oauth-token",
+  "cloud-cli-desired-link",
+  "cloud-link-ed25519-key-pair",
+  "cloud-link-ed25519-private-key",
+  "cloud-link-ed25519-public-key",
   "cloud-mint-ed25519-public-key",
+  "cloud-endpoint-runtime-config",
+  "cloud-endpoint-confirmed-origin",
+  "cloud-linked-user-id",
+  "cloud-relay-url",
+  "cloud-relay-issuer",
+  "cloud-relay-environment-credential",
+  "cloud-publish-agent-activity",
   "provider-env-Y29kZXg-T1BFTkFJX0FQSV9LRVk",
   "provider-auth-0f1e2d3c4b5a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0",
   "usage-limit-source-aHVi",
@@ -48,15 +59,9 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("replayMarkers", 
         "cloud-health-jti-old",
         "cloud-health-nonce-old",
       ];
-      yield* Effect.forEach(expiredMarkers, (name) => writeAged(name, justExpired), {
-        concurrency: "unbounded",
-        discard: true,
-      });
+      for (const name of expiredMarkers) yield* writeAged(name, justExpired);
       yield* writeAged("dpop-proof-at-max-age", REPLAY_MARKER_MAX_AGE);
-      yield* Effect.forEach(REAL_SECRET_NAMES, (name) => writeAged(name, Duration.days(30)), {
-        concurrency: "unbounded",
-        discard: true,
-      });
+      for (const name of REAL_SECRET_NAMES) yield* writeAged(name, Duration.days(30));
       const pendingSetFile = "dpop-proof-pending.bin.0000.tmp";
       yield* fileSystem.writeFile(path.join(secretsDir, pendingSetFile), Uint8Array.from([1]));
       yield* setAge(pendingSetFile, Duration.days(30));

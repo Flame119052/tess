@@ -15,8 +15,7 @@ import { chromium, type Browser } from "playwright-core";
 const FIXTURE_DB = NodePath.join(import.meta.dirname, "fixtures/desktop-launch/statev2.sqlite");
 const THREAD_TITLE = "Release launch check";
 const THREAD_MESSAGE = "The release opens and shows this thread.";
-// Small CI Macs can take minutes to open the first window.
-const STEP_TIMEOUT_MS = Number(process.env.T3CODE_SMOKE_STEP_TIMEOUT_MS) || 60_000;
+const STEP_TIMEOUT_MS = 60_000;
 
 const { values } = NodeUtil.parseArgs({
   options: {

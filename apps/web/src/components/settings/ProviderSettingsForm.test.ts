@@ -1,12 +1,12 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
   makeProviderSettingsSchema,
-  OPENDESIGN_DRIVER_KIND,
   ProviderDriverKind,
   SettingsSecretValue,
   TrimmedString,
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
+import { sourceControlClients } from "@t3tools/client-runtime/source-control-clients";
 
 import { providerClients } from "./providerDriverMeta";
 import {
@@ -18,15 +18,41 @@ import {
 } from "./ProviderSettingsForm";
 
 describe("ProviderSettingsForm helpers", () => {
-  it("offers OpenDesign as a separate provider with a secret key and model ID", () => {
-    const definition = providerClients.get(OPENDESIGN_DRIVER_KIND)!;
-    expect(definition.label).toBe("OpenDesign");
-    expect(definition.icon).toBeDefined();
-    const fields = deriveProviderSettingsFields(definition);
-    expect(fields.map((field) => field.key)).toEqual(["apiKey", "modelId", "binaryPath"]);
-    expect(fields[0]).toMatchObject({ control: "password", secret: true });
-    expect(fields[1]?.accepts?.("vendor/fixture-chat")).toBe(true);
-    expect(fields[1]?.accepts?.("invalid model ID")).toBe(false);
+  it("links the Bitbucket API token description to token creation with the required scopes", () => {
+    const settingsSchema = sourceControlClients.get("bitbucket").settings;
+    if (settingsSchema === undefined) throw new Error("Bitbucket has no settings schema");
+    const field = deriveProviderSettingsFields({ settingsSchema }).find(
+      (candidate) => candidate.key === "apiToken",
+    );
+    const link = field?.descriptionLink;
+    if (link === undefined) throw new Error("The API token description has no creation link");
+    const url = new URL(link.href);
+
+    expect(field).toMatchObject({
+      control: "password",
+      secret: true,
+      description: "Reaches every repository your Atlassian account can.",
+    });
+    expect(link.label).toBe("Create an API token");
+    expect(`${url.origin}${url.pathname}`).toBe(
+      "https://id.atlassian.com/manage-profile/security/api-tokens",
+    );
+    expect(Object.fromEntries(url.searchParams)).toEqual({
+      autofillToken: "",
+      appId: "bitbucket",
+      expiryDays: "30",
+      selectedScopes: JSON.stringify([
+        "read:user:bitbucket",
+        "read:workspace:bitbucket",
+        "read:repository:bitbucket",
+        "write:repository:bitbucket",
+        "admin:repository:bitbucket",
+        "read:pullrequest:bitbucket",
+        "write:pullrequest:bitbucket",
+        "read:pipeline:bitbucket",
+        "write:pipeline:bitbucket",
+      ]),
+    });
   });
 
   it("keeps every masked field as a stored secret and offers a reference only where typed so", () => {

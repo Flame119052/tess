@@ -26,9 +26,13 @@ export const isNonBlank = Schema.makeFilter((value: string) => value.trim().leng
   toJsonSchema: () => [{ minLength: 1 }, true],
   arbitraryConstraint: { minLength: 1 },
 });
-// Keep the wire schema a plain string while validating the exact value.
-export const NonBlankString = Schema.String.pipe(Schema.decodeTo(Schema.String.check(isNonBlank)));
 export const TrimmedNonEmptyString = TrimmedString.check(isNonBlank);
+// Keeps edge whitespace. Decoding from plain `String` leaves the check out of JSON Schema, so MCP
+// tool lists stay the size they were with `TrimmedNonEmptyString`.
+export const NonBlankString = Schema.String.pipe(
+  Schema.decodeTo(Schema.toType(TrimmedNonEmptyString)),
+);
+
 // The CLI tokenizer splits on ASCII whitespace only, so pasted padding such as U+00A0 would
 // become a token. A trailing backslash-escaped space stays part of the last argument.
 export function trimUnescapedCliArgEdges(launchArgs: string): string {
@@ -376,6 +380,8 @@ export type TurnItemId = typeof TurnItemId.Type;
 export const RuntimeRequestId = makeEntityId("RuntimeRequestId");
 export type RuntimeRequestId = typeof RuntimeRequestId.Type;
 export const ScheduledTaskId = makeEntityId("ScheduledTaskId");
+export const HomeWidgetId = makeEntityId("HomeWidgetId");
+export type HomeWidgetId = typeof HomeWidgetId.Type;
 /** A one-use handle to a secret the user entered for an agent; the agent never sees the value. */
 export const SecretRef = makeEntityId("SecretRef");
 export type SecretRef = typeof SecretRef.Type;

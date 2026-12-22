@@ -49,8 +49,7 @@ const PLACEHOLDER = /\{\{([^{}]*)\}\}/g;
 
 // Break mentions before provider CLI parsing, including currency signs, embedded @, commands, context links and frame tags.
 // Checked with Claude Code 2.1.296, Codex 0.162.1, Pi 1.2.0 and dsh 0.2.0-rc.2; others may parse more.
-const MENTION =
-  /[\p{Sc}@]|(?<=^|\s)\/(?=[^\s/]+(?:\s|$))|(?:t3|tess)-context(?=:)|webhook(?=-data)/giu;
+const MENTION = /[\p{Sc}@]|(?<=^|\s)\/(?=[^\s/]+(?:\s|$))|t3-context(?=:)|webhook(?=-data)/giu;
 
 // The string constructor drops one leading "?", which in bare query or form text is data.
 const parseParams = (text: string) => new URLSearchParams(`?${text}`);
@@ -102,10 +101,9 @@ export function hasWebhookWildcard(expression: string): boolean {
 }
 
 /**
- * Walks `segments` from `root`; a `[]` segment applies the rest of the path to
- * each array element, dropping elements that lack it. A wildcard on null is an
- * empty list, as Go senders such as Forgejo encode one, and on any other
- * non-array it is undefined.
+ * Walks `segments`; a `[]` segment maps the rest of the path over an array,
+ * dropping elements that lack it. Bare `[]` on an array fans out that array, on
+ * an object it names the `""` key. Null fans out to [], as Forgejo sends it.
  */
 function lookup(root: unknown, segments: ReadonlyArray<string>): unknown {
   let current = root;
@@ -114,8 +112,10 @@ function lookup(root: unknown, segments: ReadonlyArray<string>): unknown {
       return undefined;
     const wildcard = WILDCARD.exec(segment);
     const key = wildcard ? wildcard[1]! : segment;
-    if (!Object.hasOwn(current, key)) return undefined;
-    current = (current as Record<string, unknown>)[key];
+    if (!(wildcard && key === "" && Array.isArray(current))) {
+      if (!Object.hasOwn(current, key)) return undefined;
+      current = (current as Record<string, unknown>)[key];
+    }
     if (!wildcard) continue;
     if (current === null) return [];
     if (!Array.isArray(current)) return undefined;

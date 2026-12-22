@@ -13,15 +13,13 @@ import {
   type AuthEnvironmentScope,
   AuthOrchestrationOperateScope,
   AuthOrchestrationReadScope,
-  EnvironmentId,
-  isManagedSettingPath,
-  managedPolicyDeniedMessage,
+  managedCapabilityDenial,
   MCP_PEER_LINK_SOFTWARE_ID,
   mcpClientScopes,
   parseMcpApprovalCode,
   type RuntimeMode,
 } from "@t3tools/contracts";
-import { DEFAULT_HOSTED_APP_URL } from "@t3tools/shared/hostedAppUrl";
+import { DEFAULT_HOSTED_APP_URL } from "@t3tools/shared/connectAuth";
 import { encodeOAuthScope } from "@t3tools/shared/oauthScope";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -35,8 +33,11 @@ import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import { HttpServerRequest } from "effect/http";
 
+import { hostedAppUrlConfig } from "../cloud/publicConfig.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as ManagedLimits from "../policy/managedLimits.ts";
+import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import type * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as PayloadSigner from "./PayloadSigner.ts";
@@ -89,7 +90,7 @@ export const protectedResourceMetadata = (
   authorization_servers: [urls.issuer],
   scopes_supported: MCP_OAUTH_SCOPES,
   bearer_methods_supported: ["header"],
-  resource_name: "Tess",
+  resource_name: "T3 Code",
 });
 
 export const authorizationServerMetadata = (
@@ -154,7 +155,6 @@ const ClientIdPayload = Schema.Struct({
   r: Schema.Array(Schema.String),
   /** Registered as another T3 Code environment's peer link. */
   p: Schema.optionalKey(Schema.Literal(1)),
-  environmentId: Schema.optionalKey(EnvironmentId),
 });
 const decodeClientIdPayload = Schema.decodeUnknownOption(Schema.fromJsonString(ClientIdPayload));
 
@@ -163,7 +163,6 @@ export interface McpOAuthClient {
   readonly name: string;
   readonly redirectUris: ReadonlyArray<string>;
   readonly peerLink: boolean;
-  readonly peerEnvironmentId?: EnvironmentId;
 }
 
 export class McpOAuthPageError extends Schema.TaggedError<McpOAuthPageError>()(
@@ -198,7 +197,6 @@ interface PendingCode {
   readonly clientId: string;
   readonly clientName: string;
   readonly peerLink: boolean;
-  readonly peerEnvironmentId?: EnvironmentId;
   readonly redirectUri: string;
   readonly codeChallenge: string;
   readonly resource: string;
@@ -220,7 +218,7 @@ export class McpOAuth extends Context.Service<
       readonly urls: McpOAuthUrls;
       readonly request: AuthMcpAuthorizationRequest;
     }) => Effect.Effect<AuthorizationRequest, McpOAuthPageError | McpOAuthRedirectError>;
-    /** A browser cookie session that may approve. */
+    /** A browser cookie session, or a T3 Connect session from the hosted app, that may approve. */
     readonly approvingSession: (
       request: HttpServerRequest.HttpServerRequest,
       authorization: AuthorizationRequest,
@@ -273,33 +271,7 @@ const make = Effect.gen(function* () {
   const random = yield* SecureRandom.SecureRandom;
   const digester = yield* Digest.Digest;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
-  const linksEnabled = serverSettings.getSettings.pipe(
-    Effect.map((settings) => settings.linkedEnvironmentsEnabled),
-    Effect.orElseSucceed(() => false),
-  );
-  // Only a redeemed pairing code turns Linked environments on for a peer link,
-  // so public registration cannot undo the owner's off switch.
-  const enableLinksForPeerLink = Effect.gen(function* () {
-    if (yield* linksEnabled) return;
-    const managed = serverSettings.managedPolicy;
-    if (managed !== undefined && isManagedSettingPath(managed, "linkedEnvironmentsEnabled")) {
-      return yield* new McpOAuthPageError({
-        description: managedPolicyDeniedMessage(managed.organization, "linked environments"),
-      });
-    }
-    yield* serverSettings.updateSettings({ linkedEnvironmentsEnabled: true }).pipe(
-      Effect.tapError((cause) =>
-        Effect.logWarning("Could not turn Linked environments on for a peer link.", { cause }),
-      ),
-      Effect.mapError(
-        () =>
-          new McpOAuthPageError({
-            description:
-              "Linked environments could not be turned on on that machine. Its server log has details.",
-          }),
-      ),
-    );
-  });
+  const linksDisabled = managedCapabilityDenial(serverSettings.managedPolicy, "linkedEnvironments");
   const signer = yield* PayloadSigner.fromSecret(
     yield* secretStore.getOrCreateRandom(SIGNING_SECRET_NAME, 32).pipe(Effect.orDie),
   );
@@ -307,19 +279,9 @@ const make = Effect.gen(function* () {
 
   const sign = (domain: string, payload: string) => signer.sign(`${domain}.${payload}`);
 
-  const signClientId = (
-    name: string,
-    redirectUris: ReadonlyArray<string>,
-    peerLink: boolean,
-    environmentId?: EnvironmentId,
-  ) => {
+  const signClientId = (name: string, redirectUris: ReadonlyArray<string>, peerLink: boolean) => {
     const body = base64UrlEncode(
-      JSON.stringify({
-        v: 1,
-        n: name,
-        r: redirectUris,
-        ...(peerLink ? { p: 1, environmentId } : {}),
-      }),
+      JSON.stringify({ v: 1, n: name, r: redirectUris, ...(peerLink ? { p: 1 } : {}) }),
     );
     return sign("mcp-client-id", body).pipe(Effect.map((signature) => `${body}.${signature}`));
   };
@@ -341,9 +303,6 @@ const make = Effect.gen(function* () {
           name: payload.n,
           redirectUris: payload.r,
           peerLink: payload.p === 1,
-          ...(payload.p === 1 && payload.environmentId !== undefined
-            ? { peerEnvironmentId: payload.environmentId }
-            : {}),
         })),
       ),
     );
@@ -391,26 +350,13 @@ const make = Effect.gen(function* () {
       }
       // RFC 7591 allows ignoring unsupported registration options; all clients use public PKCE.
       const peerLink = metadata.software_id === MCP_PEER_LINK_SOFTWARE_ID;
-      if (peerLink && !(yield* linksEnabled)) {
-        const managed = serverSettings.managedPolicy;
-        if (managed !== undefined && isManagedSettingPath(managed, "linkedEnvironmentsEnabled")) {
-          return yield* new AuthMcpRegistrationError({
-            error: "invalid_client_metadata",
-            error_description: managedPolicyDeniedMessage(
-              managed.organization,
-              "linked environments",
-            ),
-          });
-        }
-        // Registration is public, so it must not turn Linked environments on.
-        // A redeemed pairing code does that in `approve` below.
+      if (peerLink && linksDisabled !== undefined) {
+        return yield* new AuthMcpRegistrationError({
+          error: "invalid_client_metadata",
+          error_description: linksDisabled,
+        });
       }
-      const clientId = yield* signClientId(
-        name,
-        redirectUris,
-        peerLink,
-        metadata.peer_environment_id,
-      );
+      const clientId = yield* signClientId(name, redirectUris, peerLink);
       if (
         redirectUris.length > MAX_UNBOUNDED_CLIENT_ID_REDIRECT_URIS &&
         clientId.length > MAX_CLIENT_ID_LENGTH
@@ -435,8 +381,14 @@ const make = Effect.gen(function* () {
     const client = yield* parseClientId(request.client_id ?? "");
     if (client === undefined) {
       return yield* new McpOAuthPageError({
-        description: "This sign-in link names an unknown app. Start the sign-in again from it.",
+        // A local link opened on another computer reaches that computer's own server.
+        description: LOOPBACK_HOSTNAMES.has(new URL(urls.issuer).hostname)
+          ? "This T3 Code server doesn't recognize the app. If your agent runs on another computer, open this link on that computer."
+          : "This sign-in link names an unknown app. Start the sign-in again from it.",
       });
+    }
+    if (client.peerLink && linksDisabled !== undefined) {
+      return yield* new McpOAuthPageError({ description: linksDisabled });
     }
     const redirectUri = request.redirect_uri;
     if (
@@ -510,9 +462,6 @@ const make = Effect.gen(function* () {
         clientId: authorization.client.clientId,
         clientName: authorization.client.name,
         peerLink: authorization.client.peerLink,
-        ...(authorization.client.peerEnvironmentId === undefined
-          ? {}
-          : { peerEnvironmentId: authorization.client.peerEnvironmentId }),
         redirectUri: authorization.redirectUri,
         codeChallenge: authorization.codeChallenge,
         resource: authorization.resource,
@@ -526,6 +475,9 @@ const make = Effect.gen(function* () {
   });
 
   const approve: McpOAuth["Service"]["approve"] = Effect.fn("McpOAuth.approve")(function* (input) {
+    if (input.authorization.client.peerLink && linksDisabled !== undefined) {
+      return yield* new McpOAuthPageError({ description: linksDisabled });
+    }
     const { decision } = input;
     // Read before the approver is checked: "revoke all others" then ends this sign-in whether
     // it lands before the check or after the code is handed out.
@@ -553,7 +505,6 @@ const make = Effect.gen(function* () {
             ),
           ),
         );
-      if (input.authorization.client.peerLink) yield* enableLinksForPeerLink;
     } else {
       const session = yield* approvingSession(input.request, input.authorization);
       if (
@@ -622,7 +573,7 @@ const make = Effect.gen(function* () {
         pending.resource !== urls.resource ||
         !sameResource(urls, token.resource) ||
         !(yield* pkceVerifies(verifier, pending.codeChallenge)) ||
-        (pending.peerLink && !(yield* linksEnabled))
+        (pending.peerLink && linksDisabled !== undefined)
       ) {
         return yield* fail("invalid_grant", "The authorization code is invalid or expired.");
       }
@@ -631,9 +582,6 @@ const make = Effect.gen(function* () {
           label: pending.clientName,
           access: pending.access,
           peerLink: pending.peerLink,
-          ...(pending.peerEnvironmentId === undefined
-            ? {}
-            : { peerEnvironmentId: pending.peerEnvironmentId }),
           client: deriveAuthClientMetadata({ request }),
           approvedAtRevocationCount: pending.approvedAtRevocationCount,
         })
@@ -681,7 +629,17 @@ export const layerMcpClientAuthenticator = Layer.effect(
     const environmentAuth = yield* EnvironmentAuth.EnvironmentAuth;
     const environment = yield* ServerEnvironment.ServerEnvironment;
     const environmentId = yield* environment.getEnvironmentId;
-    const hostedAppUrl = DEFAULT_HOSTED_APP_URL;
+    const hostedAppUrl = yield* hostedAppUrlConfig.pipe(
+      Effect.catch((cause) =>
+        Effect.logWarning("Outside MCP clients get app.t3.codes thread links", { cause }).pipe(
+          Effect.as(DEFAULT_HOSTED_APP_URL),
+        ),
+      ),
+    );
+    const connectAllowed = ManagedLimits.allowsConnect(yield* ManagedPolicy.ManagedPolicy);
+    // Without T3 Connect the hosted app cannot reach this server; link to the origin the client used.
+    const threadLinkOrigin = (request: HttpServerRequest.HttpServerRequest) =>
+      connectAllowed ? hostedAppUrl : requestUrls(request).issuer;
     return McpHttpServer.McpClientAuthenticator.of({
       authenticate: Effect.fn("McpHttpServer.McpClientAuthenticator.authenticate")(
         function (request) {
@@ -697,11 +655,8 @@ export const layerMcpClientAuthenticator = Layer.effect(
                   label: client.label,
                   access: client.access,
                   linked: client.peerLink,
-                  ...(client.peerEnvironmentId === undefined
-                    ? {}
-                    : { peerEnvironmentId: client.peerEnvironmentId }),
                   linkExpiresAt: client.linkExpiresAt,
-                  ...(client.peerLink ? {} : { hostedAppUrl }),
+                  ...(client.peerLink ? {} : { hostedAppUrl: threadLinkOrigin(request) }),
                 },
                 capabilities: new Set<McpInvocationContext.McpCapability>([
                   "orchestration",

@@ -1,23 +1,17 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import { m } from "~/i18n/messages";
-import { pipe } from "effect/Function";
+
 import { ChevronsLeftRightEllipsisIcon, PlusIcon, TerminalIcon } from "lucide-react";
 import { useAtomValue } from "@effect/atom-react";
-import {
-  type ChangeEvent,
-  type ClipboardEvent,
-  type FocusEvent,
-  type KeyboardEvent,
-  type ReactNode,
-  useEffect,
-  useRef,
-  useState,
-} from "react";
+import { type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { T, useGT, useMessages, Var } from "gt-react";
 import {
   type DesktopDiscoveredSshHost,
   type DesktopSshEnvironmentTarget,
 } from "@t3tools/contracts";
+import {
+  RelayConnectionRegistration,
+  RelayConnectionTarget,
+} from "@t3tools/client-runtime/connection";
 import {
   isAtomCommandInterrupted,
   squashAtomCommandFailure,
@@ -49,13 +43,14 @@ import { stackedThreadToast, toastManager } from "../ui/toast";
 import { Alert, AlertDescription } from "../ui/alert";
 import { Button } from "../ui/button";
 import { AnimatedHeight } from "../AnimatedHeight";
+import { environmentCatalog } from "~/connection/catalog";
 import {
   connectPairing as connectPairingAtom,
   connectSshEnvironment as connectSshEnvironmentAtom,
 } from "~/connection/onboarding";
 import { useEnvironmentQuery } from "~/state/query";
 import { desktopSshHostsStateAtom, filterDiscoveredSshHosts } from "~/state/desktopSshHosts";
-import type { EnvironmentPresentation } from "~/state/environments";
+import { type EnvironmentPresentation, useRelayEnvironmentDiscovery } from "~/state/environments";
 import type { AddEnvironmentPrefill } from "~/state/linkedThreadView";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { primaryServerKeybindingsAtom } from "~/state/server";
@@ -98,16 +93,18 @@ export function AddEnvironmentDialog({
   readonly onOpenChange: (open: boolean) => void;
   readonly onErrorChange: (error: string | null) => void;
 }) {
+  const m = useMessages();
   const gt = useGT();
   const desktopBridge = window.desktopBridge;
-  const pairingAgain =
-    prefill !== null &&
-    savedEnvironments.some((entry) => entry.environmentId === prefill.environmentId);
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const connectPairing = useAtomCommand(connectPairingAtom, { reportFailure: false });
   const connectSshEnvironment = useAtomCommand(connectSshEnvironmentAtom, {
     reportFailure: false,
   });
+  const registerEnvironment = useAtomCommand(environmentCatalog.register, {
+    reportFailure: false,
+  });
+  const relayDiscoveryState = useRelayEnvironmentDiscovery();
   const savedDesktopSshEnvironmentKeys = (() => {
     const keys = new Set<string>();
     for (const environment of savedEnvironments) {
@@ -134,13 +131,6 @@ export function AddEnvironmentDialog({
   const [sshHostSuggestionsOpen, setSshHostSuggestionsOpen] = useState(false);
   const highlightedSshHostRef = useRef<DesktopDiscoveredSshHost | undefined>(undefined);
   const [isAddingSavedBackend, setIsAddingSavedBackend] = useState(false);
-  const submitLabel = isAddingSavedBackend
-    ? gt`Adding…`
-    : routeTarget
-      ? gt`Add route`
-      : pairingAgain
-        ? gt`Pair again`
-        : gt`Add environment`;
   const savedBackendSessionRef = useRef(0);
   const isSshDiscoveryActive = desktopBridge !== undefined && open && savedBackendMode === "ssh";
   const desktopSshHosts = useEnvironmentQuery(
@@ -195,7 +185,7 @@ export function AddEnvironmentDialog({
     });
     if (result._tag === "Failure") {
       if (session === savedBackendSessionRef.current && !isAtomCommandInterrupted(result)) {
-        pipe(squashAtomCommandFailure(result), formatDesktopSshConnectionError, onErrorChange);
+        onErrorChange(formatDesktopSshConnectionError(squashAtomCommandFailure(result), m));
       }
       setIsAddingSavedBackend(false);
       return;
@@ -220,13 +210,16 @@ export function AddEnvironmentDialog({
     if (savedBackendMode === "ssh") {
       let target: DesktopSshEnvironmentTarget;
       try {
-        target = parseManualDesktopSshTarget({
-          host: savedBackendSshHost,
-          username: savedBackendSshUsername,
-          port: savedBackendSshPort,
-        });
+        target = parseManualDesktopSshTarget(
+          {
+            host: savedBackendSshHost,
+            username: savedBackendSshUsername,
+            port: savedBackendSshPort,
+          },
+          m,
+        );
       } catch (error) {
-        onErrorChange(formatDesktopSshConnectionError(error));
+        onErrorChange(formatDesktopSshConnectionError(error, m));
         return;
       }
 
@@ -239,10 +232,13 @@ export function AddEnvironmentDialog({
     const session = savedBackendSessionRef.current;
     let remotePairingInput: ReturnType<typeof parseRemotePairingFields>;
     try {
-      remotePairingInput = parseRemotePairingFields({
-        host: savedBackendHost,
-        pairingCode: savedBackendPairingCode,
-      });
+      remotePairingInput = parseRemotePairingFields(
+        {
+          host: savedBackendHost,
+          pairingCode: savedBackendPairingCode,
+        },
+        m,
+      );
     } catch (error) {
       const message =
         error instanceof Error
@@ -291,11 +287,11 @@ export function AddEnvironmentDialog({
     }
     handleOpenChange(false);
     toastManager.add(
-      routeTarget || pairingAgain
+      routeTarget
         ? {
             type: "success",
-            title: gt`Environment connected`,
-            description: (routeTarget ?? prefill)?.label,
+            title: gt`Route added`,
+            description: gt`${{ environment: routeTarget.label }} now has another way to connect.`,
           }
         : {
             type: "success",
@@ -326,7 +322,7 @@ export function AddEnvironmentDialog({
       resolved = await desktopBridge.resolveSshHost(target.alias);
     } catch (error) {
       if (session === savedBackendSessionRef.current) {
-        onErrorChange(formatDesktopSshConnectionError(error));
+        onErrorChange(formatDesktopSshConnectionError(error, m));
       }
       setIsAddingSavedBackend(false);
       return;
@@ -380,32 +376,14 @@ export function AddEnvironmentDialog({
     }
   };
 
-  const acceptPairingLink = (value: string) => {
-    const parsed = parsePairingUrlFields(value);
-    if (!parsed) return false;
-    setSavedBackendHost(parsed.host);
-    setSavedBackendPairingCode(parsed.pairingCode);
-    return true;
-  };
-  const pairingInput = (value: string, setValue: (next: string) => void) => {
-    return {
-      value,
-      onPaste: (event: ClipboardEvent<HTMLInputElement>) => {
-        if (acceptPairingLink(event.clipboardData.getData("text/plain"))) event.preventDefault();
-      },
-      onChange: (event: ChangeEvent<HTMLInputElement>) => {
-        const next = event.target.value;
-        // A URL with only the first character of the code already parses as a link.
-        if (
-          (next.length === value.length + 1 && next.startsWith(value)) ||
-          !acceptPairingLink(next)
-        )
-          setValue(next);
-      },
-      onBlur: (event: FocusEvent<HTMLInputElement>) => {
-        acceptPairingLink(event.target.value);
-      },
-    };
+  const handleSavedBackendHostChange = (value: string) => {
+    const parsedPairingUrl = parsePairingUrlFields(value);
+    if (parsedPairingUrl) {
+      setSavedBackendHost(parsedPairingUrl.host);
+      setSavedBackendPairingCode(parsedPairingUrl.pairingCode);
+      return;
+    }
+    setSavedBackendHost(value);
   };
   const renderConnectionModeCard = (input: {
     readonly mode: "remote" | "ssh";
@@ -460,7 +438,9 @@ export function AddEnvironmentDialog({
             <T>Host</T>
           </span>
           <Input
-            {...pairingInput(savedBackendHost, setSavedBackendHost)}
+            dir="ltr"
+            value={savedBackendHost}
+            onChange={(event) => handleSavedBackendHostChange(event.target.value)}
             placeholder="backend.example.com"
             disabled={isAddingSavedBackend}
             spellCheck={false}
@@ -471,7 +451,9 @@ export function AddEnvironmentDialog({
             <T>Pairing code</T>
           </span>
           <Input
-            {...pairingInput(savedBackendPairingCode, setSavedBackendPairingCode)}
+            data-broadcast-field
+            value={savedBackendPairingCode}
+            onChange={(event) => setSavedBackendPairingCode(event.target.value)}
             placeholder={gt`PAIRCODE`}
             disabled={isAddingSavedBackend}
             spellCheck={false}
@@ -480,13 +462,64 @@ export function AddEnvironmentDialog({
       </div>
       <div>
         <span className="mt-1 block text-2xs text-muted-foreground">
-          <T>Paste a pairing link into either field to fill in both.</T>
+          <T>Paste a full pairing URL here to fill both fields automatically.</T>
         </span>
       </div>
     </div>
   );
+  const relayRouteOffer =
+    routeTarget !== null &&
+    !routeTarget.relayManaged &&
+    relayDiscoveryState.environments.has(routeTarget.environmentId)
+      ? relayDiscoveryState.environments.get(routeTarget.environmentId)!.environment
+      : null;
+  const addRelayRoute = async () => {
+    if (relayRouteOffer === null || routeTarget === null) return;
+    setIsAddingSavedBackend(true);
+    const result = await registerEnvironment(
+      new RelayConnectionRegistration({
+        target: new RelayConnectionTarget({
+          environmentId: relayRouteOffer.environmentId,
+          label: routeTarget.label,
+        }),
+      }),
+    );
+    setIsAddingSavedBackend(false);
+    if (result._tag === "Failure") {
+      if (!isAtomCommandInterrupted(result)) {
+        const error = squashAtomCommandFailure(result);
+        onErrorChange(
+          error instanceof Error
+            ? (thrownErrorMessage(error, m) ?? error.message)
+            : gt`Could not add the route.`,
+        );
+      }
+      return;
+    }
+    handleOpenChange(false);
+    toastManager.add({
+      type: "success",
+      title: gt`Route added`,
+      description: gt`${{ environment: routeTarget.label }} falls back to T3 Connect when its other routes are unreachable.`,
+    });
+  };
   const renderRemoteModeBody = () => (
     <div className="space-y-4">
+      {relayRouteOffer !== null ? (
+        <div className="flex items-center justify-between gap-3 rounded-md border border-border px-3 py-2">
+          <p className="text-xs text-muted-foreground">
+            <T>This machine is on your T3 Connect account. Use it as a fallback route.</T>
+          </p>
+          <Button
+            size="xs"
+            variant="outline"
+            disabled={isAddingSavedBackend}
+            onClick={() => void addRelayRoute()}
+          >
+            <T>Add T3 Connect</T>
+          </Button>
+        </div>
+      ) : null}
       {renderRemoteFields()}
       {error ? <p className="text-xs text-destructive">{error}</p> : null}
       <Button
@@ -496,7 +529,7 @@ export function AddEnvironmentDialog({
         onClick={() => void handleAddSavedBackend()}
       >
         <PlusIcon className="size-3.5" />
-        {submitLabel}
+        {isAddingSavedBackend ? gt`Adding…` : routeTarget ? gt`Add route` : gt`Add environment`}
       </Button>
     </div>
   );
@@ -627,7 +660,7 @@ export function AddEnvironmentDialog({
           onClick={() => void handleAddSavedBackend()}
         >
           <PlusIcon className="size-3.5" />
-          {submitLabel}
+          {isAddingSavedBackend ? gt`Adding…` : routeTarget ? gt`Add route` : gt`Add environment`}
         </Button>
       </div>
     </div>
@@ -667,7 +700,7 @@ export function AddEnvironmentDialog({
             {routeTarget
               ? gt`Pair this machine again over another address, such as its Tailscale name. It joins the existing routes instead of adding a second machine.`
               : prefill
-                ? gt`Create a pairing code on ${{ environment: prefill.label }}, in its Settings → Sharing & access or with \`tess auth pairing create\`, and enter it here.`
+                ? gt`Create a pairing code on ${{ environment: prefill.label }}, in its Settings → Sharing & access or with \`t3 auth pairing create\`, and enter it here.`
                 : gt`Pair another environment to this client.`}
           </DialogDescription>
         </DialogHeader>

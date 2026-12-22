@@ -1,16 +1,17 @@
 import { EnvironmentId, type ServerConfig, ThreadId, TurnItemId } from "@t3tools/contracts";
+import type { RelayEnvironmentStatusResponse } from "@t3tools/contracts/relay";
 import * as Option from "effect/Option";
 import { describe, expect, it } from "vite-plus/test";
 
 import { BearerConnectionProfile } from "./connection/catalog.ts";
-import { BearerConnectionTarget } from "./connection/model.ts";
+import { BearerConnectionTarget, RelayConnectionTarget } from "./connection/model.ts";
 import type { EnvironmentPresentation } from "./connection/presentation.ts";
+import type { RelayDiscoveredEnvironment } from "./relay/discovery.ts";
 import {
   ANOTHER_ADDRESS,
-  linkedEnvironmentNames,
-  rankMachinesByHint,
-  linkRequestInitialMachine,
   linkableMachines,
+  linkedEnvironmentName,
+  linkedEnvironmentNames,
   linkPairing,
   linkRequestAnswerInput,
   linkRequestFailureMessage,
@@ -84,7 +85,7 @@ const presentation = (
     environmentId,
     entry: {
       ...(first ?? {
-        target: new BearerConnectionTarget({ environmentId, label, connectionId: `${id}-0` }),
+        target: new RelayConnectionTarget({ environmentId, label }),
         profile: Option.none(),
       }),
       ...(rest.length === 0 ? {} : { alternateRoutes: rest }),
@@ -109,6 +110,70 @@ const presentation = (
   };
 };
 
+const discovered = (
+  id: string,
+  label: string,
+  machine?: "mac-mini",
+): RelayDiscoveredEnvironment => ({
+  environment: {
+    environmentId: EnvironmentId.make(id),
+    label,
+    endpoint: {
+      httpBaseUrl: `https://${id}.t3.example`,
+      wsBaseUrl: `wss://${id}.t3.example`,
+      providerKind: "cloudflare_tunnel",
+    },
+    linkedAt: "2026-10-01T00:00:00.000Z",
+  },
+  availability: "online",
+  status:
+    machine === undefined
+      ? Option.none()
+      : Option.some({
+          environmentId: EnvironmentId.make(id),
+          endpoint: {
+            httpBaseUrl: `https://${id}.t3.example`,
+            wsBaseUrl: `wss://${id}.t3.example`,
+            providerKind: "cloudflare_tunnel",
+          },
+          status: "online",
+          checkedAt: "2026-10-01T00:00:00.000Z",
+          descriptor: {
+            environmentId: EnvironmentId.make(id),
+            label,
+            platform: { os: "darwin", arch: "arm64", machine },
+            serverVersion: "1.0.0",
+            capabilities: {},
+          },
+        } as unknown as RelayEnvironmentStatusResponse),
+  error: Option.none(),
+});
+
+describe("linkedEnvironmentName", () => {
+  const vm = EnvironmentId.make("environment-vm");
+  const links = [
+    { environmentId: vm, label: "old name" },
+    { environmentId: EnvironmentId.make("environment-other"), label: "other" },
+    { environmentId: vm, label: "fs-17" },
+  ];
+
+  it("names one machine as the full map does", () => {
+    for (const localLabel of [null, "My VM"]) {
+      const environments = localLabel === null ? [] : [{ environmentId: vm, label: localLabel }];
+      expect(linkedEnvironmentName({ links, environmentId: vm, localLabel })).toBe(
+        linkedEnvironmentNames({ links, environments }).get(vm),
+      );
+    }
+    expect(
+      linkedEnvironmentName({
+        links,
+        environmentId: EnvironmentId.make("environment-unlinked"),
+        localLabel: "Saved",
+      }),
+    ).toBeUndefined();
+  });
+});
+
 describe("linkableMachines", () => {
   it("lists the other machines with reported addresses before saved ones, once each", () => {
     const here = presentation("environment-here", "Here", { saved: ["http://localhost:3773"] });
@@ -123,6 +188,7 @@ describe("linkableMachines", () => {
         environments: [here, vps, mini],
         threadEnvironmentId: here.environmentId,
         links: [{ environmentId: mini.environmentId, status: "unreachable" }],
+        connect: new Map(),
       }),
     ).toEqual([
       {
@@ -130,6 +196,7 @@ describe("linkableMachines", () => {
         label: "VPS",
         machine: "laptop",
         connected: true,
+        connectOnly: false,
         linked: false,
         saved: { enabled: vps.entry.enabled, connection: vps.connection },
         urls: ["https://vps.ts.net", "https://vps.example.com"],
@@ -139,6 +206,7 @@ describe("linkableMachines", () => {
         label: "Mini",
         machine: "server",
         connected: false,
+        connectOnly: false,
         linked: true,
         saved: { enabled: mini.entry.enabled, connection: mini.connection },
         urls: [],
@@ -146,78 +214,76 @@ describe("linkableMachines", () => {
     ]);
   });
 
-  it("names the links as this client does, else as the link does", () => {
-    const vps = EnvironmentId.make("environment-vps");
-    const mini = EnvironmentId.make("environment-mini");
-    const unsaved = EnvironmentId.make("environment-unsaved");
+  it("reaches a machine saved only over T3 Connect at its Connect address", () => {
+    const here = presentation("environment-here", "Here", { saved: ["http://localhost:3773"] });
+    const box = presentation("environment-box", "Box");
+    const [listed] = linkableMachines({
+      environments: [here, box],
+      threadEnvironmentId: here.environmentId,
+      links: [],
+      connect: new Map([[box.environmentId, discovered(box.environmentId, "Box")]]),
+    });
+    expect(listed?.urls).toEqual(["https://environment-box.t3.example"]);
+    // Until discovery has found it, there is no address to offer.
     expect(
-      linkedEnvironmentNames({
-        links: [
-          { environmentId: vps, label: "vps-01" },
-          { environmentId: unsaved, label: "Office box" },
-        ],
-        environments: [
-          { environmentId: vps, label: "Hetzner VPS" },
-          { environmentId: mini, label: "Mac mini" },
-        ],
-      }),
-    ).toEqual(
-      new Map([
-        [vps, "Hetzner VPS"],
-        [unsaved, "Office box"],
+      linkableMachines({
+        environments: [here, box],
+        threadEnvironmentId: here.environmentId,
+        links: [],
+        connect: new Map(),
+      })[0]?.urls,
+    ).toEqual([]);
+  });
+
+  it("offers machines only on T3 Connect after the saved ones, at their Connect address", () => {
+    const here = presentation("environment-here", "Here", { saved: ["http://localhost:3773"] });
+    const vps = presentation("environment-vps", "VPS", { saved: ["https://vps.ts.net"] });
+    const listed = linkableMachines({
+      environments: [here, vps],
+      threadEnvironmentId: here.environmentId,
+      links: [{ environmentId: EnvironmentId.make("environment-old"), status: "reachable" }],
+      connect: new Map([
+        // This environment and saved machines are listed once, as saved.
+        [here.environmentId, discovered(here.environmentId, "Here")],
+        [vps.environmentId, discovered(vps.environmentId, "VPS")],
+        ["environment-mini", discovered("environment-mini", "Mac mini", "mac-mini")],
+        ["environment-old", discovered("environment-old", "Old box")],
       ]),
-    );
-  });
-});
-
-describe("rankMachinesByHint", () => {
-  const machines = [
-    { label: "Old vps box" },
-    { label: "VPS-2" },
-    { label: "Mac mini" },
-    { label: "vps" },
-  ];
-
-  it("puts an exact name first, then a prefix, then a substring, keeping order within each", () => {
-    expect(rankMachinesByHint(machines, " VPS ").map((machine) => machine.label)).toEqual([
-      "vps",
-      "VPS-2",
-      "Old vps box",
-      "Mac mini",
+    });
+    expect(listed.map((machine) => [machine.label, machine.connectOnly])).toEqual([
+      ["VPS", false],
+      ["Mac mini", true],
+      ["Old box", true],
     ]);
-    expect(rankMachinesByHint(machines, undefined)).toBe(machines);
-  });
+    expect(listed[1]).toEqual({
+      environmentId: EnvironmentId.make("environment-mini"),
+      label: "Mac mini",
+      machine: "mac-mini",
+      connected: false,
+      connectOnly: true,
+      linked: false,
+      saved: null,
+      urls: ["https://environment-mini.t3.example"],
+    });
+    expect(listed[2]).toMatchObject({ machine: "server", linked: true });
 
-  it("preselects the card's machine, or the hint's match, and nothing for a hint that matches none", () => {
-    const listed = [
-      { environmentId: EnvironmentId.make("environment-mini"), label: "Mac mini" },
-      { environmentId: EnvironmentId.make("environment-vps"), label: "Hetzner VPS" },
-    ].map(
-      (machine) =>
-        ({
-          ...machine,
-          machine: "server",
-          connected: true,
-          linked: false,
-          saved: null,
-          urls: [],
-        }) as const,
-    );
-    expect(linkRequestInitialMachine({ hint: "vps" }, listed)).toBe("environment-vps");
-    // Agents pass the user's words, which name the machine among others.
-    expect(linkRequestInitialMachine({ hint: "my mac mini" }, listed)).toBe("environment-mini");
-    expect(linkRequestInitialMachine({ hint: "my mac" }, listed)).toBe("environment-mini");
-    expect(linkRequestInitialMachine({ hint: "the hetzner vps box" }, listed)).toBe(
-      "environment-vps",
-    );
-    expect(linkRequestInitialMachine({ hint: "desk" }, listed)).toBeNull();
-    expect(linkRequestInitialMachine({ hint: "minimal" }, listed)).toBeNull();
+    // A Connect record that publishes only a loopback address gives the machine none.
+    const local = discovered("environment-local", "Local");
+    const published = {
+      ...local,
+      environment: {
+        ...local.environment,
+        endpoint: { ...local.environment.endpoint, httpBaseUrl: "http://127.0.0.1:3773/" },
+      },
+    };
     expect(
-      linkRequestInitialMachine(
-        { environmentId: EnvironmentId.make("environment-x"), hint: "vps" },
-        listed,
-      ),
-    ).toBe("environment-x");
+      linkableMachines({
+        environments: [],
+        threadEnvironmentId: EnvironmentId.make("environment-here"),
+        links: [],
+        connect: new Map([["environment-local", published]]),
+      })[0]?.urls,
+    ).toEqual([]);
   });
 });
 
@@ -308,6 +374,7 @@ describe("linkRequestTarget", () => {
     label: "Box",
     machine: "server",
     connected: true,
+    connectOnly: false,
     linked: false,
     saved: null,
     urls: ["http://10.0.0.2:3773", "https://box.t3connect.example/"],

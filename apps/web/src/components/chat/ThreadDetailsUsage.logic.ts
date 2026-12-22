@@ -4,7 +4,6 @@ import {
   type ServerProvider,
   type ServerProviderUsageLimits,
   type UsageLimitSourceSnapshots,
-  type UsageLimitWindowVisibilityByDriver,
 } from "@t3tools/contracts";
 import {
   collectLimitAccounts,
@@ -13,11 +12,8 @@ import {
   displayLimitWindows,
   hubRoutes,
   instanceHubs,
-  newestNativeUsageLimitReading,
   sortUsageWindows,
-  visibleLimitWindows,
   type LimitPoolWindow,
-  type LimitPresentations,
 } from "@t3tools/shared/usageLimits";
 import { limitsNotice } from "@t3tools/shared/usageLimitsCopy";
 
@@ -34,61 +30,26 @@ export function resolveThreadDetailsLimits(
   providers: readonly ServerProvider[],
   sources: UsageLimitSourceSnapshots,
   now: number,
-  presentations?: LimitPresentations,
-  environmentId?: EnvironmentId,
-  visibility?: UsageLimitWindowVisibilityByDriver,
 ): ThreadDetailsLimits | null {
-  const activeProviders =
-    presentations !== undefined && environmentId !== undefined
-      ? (presentations.get(environmentId)?.serverConfig?.providers ?? providers)
-      : providers;
-  const provider = activeProviders.find((entry) => entry.instanceId === providerInstanceId);
+  const provider = providers.find((entry) => entry.instanceId === providerInstanceId);
   if (!provider) return null;
-  const report = collectProviderUsageLimits(
-    provider.instanceId,
-    activeProviders,
-    sources,
-    now,
-    model,
-  );
-  const newestAccountReading =
-    presentations === undefined || provider.driver === "codex"
-      ? undefined
-      : newestNativeUsageLimitReading(provider, presentations);
+  const report = collectProviderUsageLimits(provider.instanceId, providers, sources, now, model);
+  // Only this instance's data: the report keeps one instance per login, and any other entry may be
+  // a different login or workspace, so fall back to the instance's own snapshot.
   const fallbackOwn = provider.usageLimits;
   const fallbackWindows = fallbackOwn
     ? sortUsageWindows(provider.driver, fallbackOwn.windows)
     : undefined;
   const own =
-    newestAccountReading ??
     report?.accounts.find((entry) => entry.instanceId === provider.instanceId)?.limits ??
     (fallbackOwn && fallbackWindows !== fallbackOwn.windows
       ? { ...fallbackOwn, windows: fallbackWindows! }
       : fallbackOwn);
-  const driver = provider.usageLimits?.usageDriver ?? provider.driver;
-  const showInstance = (limits: ServerProviderUsageLimits): ThreadDetailsLimits | null => {
-    const windows = visibleLimitWindows(driver, limits.windows, visibility);
-    if (
-      limits.windows.length &&
-      windows.length === 0 &&
-      !limits.needsUsageAccess &&
-      !limitsNotice(limits)
-    )
-      return null;
-    return {
-      kind: "instance",
-      limits: windows === limits.windows ? limits : { ...limits, windows },
-    };
-  };
+  if (!own) return null;
   const hubs = instanceHubs(provider, sources);
-  if (own && (limitsNotice(own) === null || hubs.length === 0)) {
-    return showInstance(own);
-  }
+  if (limitsNotice(own) === null || hubs.length === 0) return { kind: "instance", limits: own };
   // An instance sent to a hub reads no limits of its own; its hub pools the accounts it spends.
-  const pooled = hubs.length > 0 ? hubPool(driver, model, activeProviders, hubs, now) : null;
-  if (!pooled) return own ? showInstance(own) : null;
-  const windows = visibleLimitWindows(driver, pooled.windows, visibility);
-  return windows.length ? { ...pooled, windows } : null;
+  return hubPool(provider.driver, model, providers, hubs, now) ?? { kind: "instance", limits: own };
 }
 
 export function resolveThreadHttpQuotas(
@@ -124,7 +85,7 @@ function hubPool(
   providers: readonly ServerProvider[],
   sources: UsageLimitSourceSnapshots,
   now: number,
-): Extract<ThreadDetailsLimits, { kind: "pool" }> | null {
+): ThreadDetailsLimits | null {
   const routes = hubRoutes(sources, driver, model);
   const routed = sources.map((source) => ({
     ...source,
@@ -157,7 +118,7 @@ function hubPool(
   return pools.length > 0 ? { kind: "pool", windows: pools.flatMap(displayLimitWindows) } : null;
 }
 
-export function poolSources(window: LimitPoolWindow) {
+export function poolSources(window: Pick<LimitPoolWindow, "members">) {
   const hubs = window.members.flatMap(({ account }) =>
     account.environments.length === 0 && account.sourceLabel ? [account.sourceLabel] : [],
   );

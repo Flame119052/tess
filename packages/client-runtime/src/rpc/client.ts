@@ -34,21 +34,20 @@ import type { RpcSession } from "../rpc/session.ts";
 export class EnvironmentRpcUnavailableError extends Schema.TaggedError<EnvironmentRpcUnavailableError>()(
   "EnvironmentRpcUnavailableError",
   {
-    /** Dispatch started, but there was no receipt. A retry must keep its command ID. */
-    outcomeUnknown: Schema.optionalKey(Schema.Literal(true)),
     environmentId: Schema.String,
     message: Schema.String,
     i18nMessage: Schema.optionalKey(MarkedText),
+    outcomeUnknown: Schema.optionalKey(Schema.Literal(true)),
   },
 ) {}
 
-export interface EnvironmentRpcRequestObservation {
+interface EnvironmentRpcRequestObservation {
   readonly environmentId: string;
   readonly environmentLabel: string;
   readonly method: string;
 }
 
-export class EnvironmentRpcRequestObserver extends Context.Reference<{
+class EnvironmentRpcRequestObserver extends Context.Reference<{
   readonly observe: (
     request: EnvironmentRpcRequestObservation,
   ) => Effect.Effect<Effect.Effect<void>>;
@@ -74,16 +73,13 @@ export type EnvironmentSubscriptionRpcTag =
   | typeof WS_METHODS.subscribeServerConfig
   | typeof WS_METHODS.subscribeServerLifecycle
   | typeof WS_METHODS.scheduledTasksSubscribe
+  | typeof WS_METHODS.homeWidgetsSubscribe
   | typeof WS_METHODS.workflowsSubscribe
   | typeof WS_METHODS.workflowsCounts
   | typeof WS_METHODS.serverGetStorageCleanupReport
   | typeof WS_METHODS.serverGetDatabaseStorage
   | typeof WS_METHODS.subscribeTerminalMetadata
   | typeof WS_METHODS.subscribePreviewEvents
-  | typeof WS_METHODS.subscribeBackgroundWorkspaceEvents
-  | typeof WS_METHODS.subscribeScreenControlEvents
-  | typeof WS_METHODS.subscribeBrowserExtensionEvents
-  | typeof WS_METHODS.subscribeComputerUseEvents
   | typeof WS_METHODS.subscribeHtmlPreviewTheme
   | typeof WS_METHODS.subscribeDiscoveredLocalServers
   | typeof WS_METHODS.subscribeDeviceState
@@ -94,13 +90,12 @@ export type EnvironmentSubscriptionRpcTag =
   | typeof WS_METHODS.subscribeVcsBranch
   | typeof WS_METHODS.subscribeWorktreeSetup
   | typeof WS_METHODS.subscribeProjectClones
-  | typeof WS_METHODS.identitySubscribe
-  | typeof WS_METHODS.identityEventsSubscribe
   | typeof WS_METHODS.terminalAttach
   | typeof WS_METHODS.terminalObserve;
 
 export type EnvironmentStreamCommandRpcTag =
   | typeof WS_METHODS.chatGptHandoffSubscribe
+  | typeof WS_METHODS.cloudInstallRelayClient
   | typeof WS_METHODS.serverUpdateServerWithProgress
   | typeof WS_METHODS.gitRunStackedAction;
 

@@ -1,5 +1,5 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import { m as resolveMessage } from "~/i18n/messages";
+
 import { useAtomValue } from "@effect/atom-react";
 import * as Option from "effect/Option";
 import { AuthProvidersManageScope } from "@t3tools/contracts";
@@ -46,6 +46,7 @@ import {
   settleHandoffAuthorizationPage,
   settleProviderInstall,
 } from "./CodexSetupSection.logic";
+import { useFormattingLocale } from "~/i18n/I18nProvider";
 
 const noop = () => undefined;
 
@@ -131,7 +132,12 @@ function ManagedCodexSetup({
   readonly onAutoStartConsumed: () => void;
   readonly allowExistingCli?: boolean;
 }) {
+  const resolveMessage = useMessages();
   const gt = useGT();
+  const megabytes = new Intl.NumberFormat(useFormattingLocale(), {
+    minimumFractionDigits: 1,
+    maximumFractionDigits: 1,
+  });
   const target = { environmentId, input: { instanceId } };
   const authQuery = useEnvironmentQuery(serverEnvironment.providerAuthState(target), useMessages());
   const installQuery = useEnvironmentQuery(
@@ -477,8 +483,8 @@ function ManagedCodexSetup({
   const runtimeDescription =
     installation?.phase === "downloading"
       ? installation.totalBytes === null
-        ? gt`Downloading ${{ downloaded: (installation.downloadedBytes / 1_000_000).toFixed(1) }} MB.`
-        : gt`Downloading ${{ downloaded: (installation.downloadedBytes / 1_000_000).toFixed(1) }} of ${{ total: (installation.totalBytes / 1_000_000).toFixed(1) }} MB.`
+        ? gt`Downloading ${{ downloaded: megabytes.format(installation.downloadedBytes / 1_000_000) }} MB.`
+        : gt`Downloading ${{ downloaded: megabytes.format(installation.downloadedBytes / 1_000_000) }} of ${{ total: megabytes.format(installation.totalBytes / 1_000_000) }} MB.`
       : installation?.phase === "extracting"
         ? gt`Installing Codex.`
         : installation?.phase === "verifying"
@@ -487,11 +493,11 @@ function ManagedCodexSetup({
             ? installation?.installedVersion
               ? installation?.source === "local"
                 ? gt`Using your installed Codex · v${{ version: installation.installedVersion }}.`
-                : gt`Managed by Tess · v${{ version: installation.installedVersion }}.`
+                : gt`Managed by T3 Code · v${{ version: installation.installedVersion }}.`
               : installation?.source === "local"
                 ? gt`Using your installed Codex.`
-                : gt`Managed by Tess.`
-            : (installation?.message ?? gt`Tess downloads and manages Codex for you.`);
+                : gt`Managed by T3 Code.`
+            : (installation?.message ?? gt`T3 Code downloads and manages Codex for you.`);
   const accountDescription = finishingSignIn ? (
     gt`Finishing sign-in...`
   ) : installActive ? (
@@ -568,7 +574,7 @@ function ManagedCodexSetup({
     !handoff && auth?.phase === "waiting" && url ? (
       <div className="flex w-full flex-col gap-3 text-xs leading-relaxed text-muted-foreground">
         <p>
-          <T>If sign-in doesn't return to Tess, paste the URL from the final localhost page.</T>
+          <T>If sign-in doesn't return to T3 Code, paste the URL from the final localhost page.</T>
         </p>
         <form
           className="flex flex-col gap-2 sm:flex-row sm:items-center"
@@ -627,7 +633,7 @@ function ManagedCodexSetup({
               <T>Other ways to connect</T>
             </summary>
             <Button className="mt-2" size="sm" variant="outline" render={<a href={handoffUrl} />}>
-              <T>Use Tess desktop for automatic return</T>
+              <T>Use T3 desktop for automatic return</T>
             </Button>
           </details>
         ) : null}
@@ -844,11 +850,12 @@ export function CodexManagedRuntimeFields({
     <>
       <SettingsRow
         title={gt`Binary path`}
-        description={gt`Selected by Tess.`}
+        description={gt`Selected by T3 Code.`}
         control={
           <div className="w-full sm:w-80">
             <Input
               aria-label={gt`Codex binary path`}
+              dir="ltr"
               value={executablePath}
               title={executablePath}
               placeholder={installation.error ? gt`Could not read runtime path` : gt`Not installed`}
@@ -864,6 +871,7 @@ export function CodexManagedRuntimeFields({
           <div className="w-full sm:w-80">
             <Input
               aria-label={gt`Codex home path`}
+              dir="ltr"
               value={provider?.runtimePaths?.homePath ?? ""}
               title={provider?.runtimePaths?.homePath}
               placeholder={gt({ context: "path cannot be read" })`Unavailable`}
@@ -883,6 +891,7 @@ export function CodexManagedRuntimeFields({
           <div className="w-full sm:w-80">
             <Input
               aria-label={gt`Codex shadow home path`}
+              dir="ltr"
               value={provider?.runtimePaths?.shadowHomePath ?? ""}
               title={provider?.runtimePaths?.shadowHomePath ?? undefined}
               placeholder={

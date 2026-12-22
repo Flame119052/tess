@@ -1,10 +1,10 @@
-import { type EnvironmentId, type UnifiedSettings, UsageLimitSourceId } from "@t3tools/contracts";
+import type { EnvironmentId, UnifiedSettings } from "@t3tools/contracts";
 import { T, useGT, Var } from "gt-react";
 import { PlusIcon } from "lucide-react";
-import { studio } from "../desk/experiment";
 import { useState } from "react";
 
 import { useUpdateEnvironmentSettings } from "../../hooks/useSettings";
+import { textDirection } from "../../textDirection";
 import {
   AlertDialog,
   AlertDialogClose,
@@ -16,7 +16,6 @@ import {
 } from "../ui/alert-dialog";
 import { Button } from "../ui/button";
 import { AddUsageLimitSourceDialog } from "./AddUsageLimitSourceDialog";
-import { HubAccounts } from "./HubAccounts";
 import { useSearchableSetting } from "./settingsSearch";
 import { SettingsRow, SettingsSection } from "./settingsLayout";
 
@@ -43,14 +42,9 @@ export function UsageProviderSettings({
     <>
       <SettingsSection
         {...searchableSetting("usage-providers")}
-        description={
-          studio && entries.length > 0
-            ? gt`Accounts from these sources appear in Usage limits.`
-            : undefined
-        }
         headerAction={
           !readOnly ? (
-            <div className="flex flex-wrap gap-2">
+            <div className="flex flex-wrap justify-end gap-2">
               <Button size="xs" variant="outline" onClick={() => setAdding("cliproxy")}>
                 <PlusIcon className="size-3" aria-hidden />
                 <T>Add hub</T>
@@ -64,48 +58,32 @@ export function UsageProviderSettings({
         }
       >
         {entries.length === 0 ? (
-          studio ? (
-            <p className="px-4 pb-2 text-sm text-muted-foreground">
-              <T>
-                Add limits from a CLIProxyAPI hub or an HTTP endpoint. Accounts that report their
-                own limits need no setup here.
-              </T>
-            </p>
-          ) : (
-            <SettingsRow title={gt`No usage sources configured.`} />
-          )
+          <SettingsRow title={gt`No usage sources configured.`} />
         ) : (
           entries.map(([id, source]) => {
             const kindLabel = source.kind === "http" ? gt`HTTP quota source` : CLI_PROXY_NAME;
             const label = source.label?.trim() || source.url;
             return (
-              <div key={id}>
-                <SettingsRow
-                  title={label}
-                  description={
-                    <span className="break-all">
-                      {source.enabled ? kindLabel : gt`${{ name: kindLabel }} · Disabled`}
-                      {label !== source.url ? ` · ${source.url}` : ""}
-                    </span>
-                  }
-                  control={
-                    !readOnly ? (
-                      <RemoveUsageProviderButton
-                        label={label}
-                        onConfirm={() => updateSettings({ usageLimitSources: { [id]: null } })}
-                      />
-                    ) : null
-                  }
-                />
-                {source.kind === "cliproxy" && source.enabled ? (
-                  <HubAccounts
-                    environmentId={environmentId}
-                    sourceId={UsageLimitSourceId.make(id)}
-                    hubLabel={label}
-                    readOnly={readOnly}
-                  />
-                ) : null}
-              </div>
+              <SettingsRow
+                key={id}
+                title={
+                  <span dir={label === source.url ? undefined : textDirection(label)}>{label}</span>
+                }
+                description={
+                  <span className="break-all">
+                    {source.enabled ? kindLabel : gt`${{ name: kindLabel }} · Disabled`}
+                    {label !== source.url ? ` · ${source.url}` : ""}
+                  </span>
+                }
+                control={
+                  !readOnly ? (
+                    <RemoveUsageProviderButton
+                      label={label}
+                      onConfirm={() => updateSettings({ usageLimitSources: { [id]: null } })}
+                    />
+                  ) : null
+                }
+              />
             );
           })
         )}

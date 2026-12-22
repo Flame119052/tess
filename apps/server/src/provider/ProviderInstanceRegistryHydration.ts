@@ -22,7 +22,6 @@ import * as Stream from "effect/Stream";
 import * as ManagedProviders from "../policy/managedProviders.ts";
 import * as Settings from "../serverSettings.ts";
 import * as SecretResolver from "../secrets/SecretResolver.ts";
-import * as AgentUsageLimitsReaders from "./agentUsageLimitsReaders.ts";
 import { BUILT_IN_DRIVERS, type BuiltInDriversEnv } from "./builtInDrivers.ts";
 import * as ProviderInstanceRegistry from "./ProviderInstanceRegistry.ts";
 import * as ProviderInstanceRegistryMutator from "./ProviderInstanceRegistryMutator.ts";
@@ -57,12 +56,11 @@ export const deriveProviderInstanceConfigMap = (
   settings: ServerSettings,
 ): ProviderInstanceConfigMap => {
   const merged: Record<string, ProviderInstanceConfig> = { ...settings.providerInstances };
-  const removed = new Set<string>(settings.removedProviderInstanceIds);
 
   for (const driver of BUILT_IN_DRIVERS) {
     if (driver.metadata.hasDefaultInstance === false) continue;
     const instanceId = defaultInstanceIdForDriver(driver.driverKind);
-    if (instanceId in merged || removed.has(instanceId)) continue;
+    if (instanceId in merged) continue;
     merged[instanceId] = { driver: driver.driverKind };
   }
 
@@ -73,7 +71,6 @@ export const deriveProviderInstanceConfigMap = (
     )) {
       if (projectOverride.enabled !== true) continue;
       const instanceId = rawInstanceId as ProviderInstanceId;
-      if (removed.has(instanceId)) continue;
       const existing = merged[instanceId];
       if (existing === undefined || resolveProviderInstanceEnabled(existing)) continue;
       merged[instanceId] = {
@@ -213,7 +210,6 @@ export const layer: Layer.Layer<
       Layer.provide(providerHostLayer),
       Layer.provide(Layer.succeed(HostProcess.Environment, hostEnvironment)),
       Layer.provide(SecretResolver.layer),
-      Layer.provide(AgentUsageLimitsReaders.layer),
     );
 
     return layerSettingsWatcher(settingsChanges, initialSettings).pipe(

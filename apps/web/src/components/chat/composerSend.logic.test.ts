@@ -1,13 +1,12 @@
 import { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
-import { mFallback } from "gt-react";
 import { describe, expect, it } from "vite-plus/test";
 import type { ComposerThreadDraftState } from "../../composerDraftStore";
 import { threadContextRecord } from "@t3tools/shared/composerContextReferences";
 import {
   composerDraftContentChanged,
+  environmentsReadingEveryThread,
   multipleModelSendBlock,
-  loadBalancingSendWarning,
 } from "./composerSend.logic";
 
 const local = EnvironmentId.make("local");
@@ -102,27 +101,28 @@ describe("multipleModelSendBlock", () => {
   });
 });
 
-it("explains an unconfirmed model separately from busy machines", () => {
-  const input = {
-    pending: false,
-    threadContexts: [],
-    candidateEnvironmentIds: [local],
-    noModelMatch: true,
-  };
-  const resolve = mFallback;
-  expect(loadBalancingSendWarning(input, resolve).description).toContain(
-    "ready for your model selection",
-  );
-  expect(
-    loadBalancingSendWarning({ ...input, noModelMatch: false }, resolve).description,
-  ).toContain("available resources");
-  expect(loadBalancingSendWarning({ ...input, pending: true }, resolve).title).toContain(
-    "Checking machine",
-  );
-  expect(
-    loadBalancingSendWarning(
-      { ...input, candidateEnvironmentIds: [], threadContexts: [localThread] },
-      resolve,
-    ).description,
-  ).toContain("attached thread");
+describe("environmentsReadingEveryThread", () => {
+  const remote = EnvironmentId.make("remote");
+  const remoteThread = threadContextRecord(scopeThreadRef(remote, ThreadId.make("b")), "Remote");
+  const readers = (
+    threadContexts: ReadonlyArray<typeof localThread>,
+    draftEnvironmentId: EnvironmentId,
+    linked: ReadonlyArray<EnvironmentId>,
+  ) =>
+    environmentsReadingEveryThread({
+      threadContexts,
+      candidateEnvironmentIds: [local, remote],
+      draftEnvironmentId,
+      linkedEnvironments: new Map(linked.map((id) => [id, id])),
+    });
+
+  it("keeps only a machine holding every thread, even when the draft's machine links to it", () => {
+    expect(readers([remoteThread], local, [remote])).toEqual([remote]);
+  });
+
+  it("counts the draft's machine through its links when the threads are split", () => {
+    expect(readers([localThread, remoteThread], local, [remote])).toEqual([local]);
+    expect(readers([localThread, remoteThread], local, [])).toEqual([]);
+    expect(readers([localThread, remoteThread], remote, [])).toEqual([]);
+  });
 });

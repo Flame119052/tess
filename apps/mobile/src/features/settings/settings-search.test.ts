@@ -6,7 +6,10 @@ const SECTIONS = [
   { rows: [{ id: "usage", label: "Usage" }] },
   {
     title: "Connections",
-    rows: [{ id: "SettingsEnvironments", label: "Environments" }],
+    rows: [
+      { id: "account", label: "T3 Account" },
+      { id: "SettingsEnvironments", label: "Environments" },
+    ],
   },
   {
     title: "Interface",
@@ -47,6 +50,7 @@ describe("filterSettingsSections", () => {
     { query: "dark mode", expected: [["Interface", ["Appearance"]]] },
     { query: "vibration", expected: [["Interface", ["Chat"]]] },
     { query: "haptics", expected: [["Interface", ["Chat"]]] },
+    { query: "opening threads", expected: [["Interface", ["Chat"]]] },
     { query: "read aloud", expected: [["Interface", ["Voice"]]] },
     {
       query: "server settings",

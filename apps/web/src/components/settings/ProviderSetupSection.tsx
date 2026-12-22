@@ -1,5 +1,5 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import { m } from "~/i18n/messages";
+
 import {
   isAtomCommandInterrupted,
   settlePromise,
@@ -24,8 +24,9 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { Button } from "../ui/button";
 import { SettingsRow } from "./settingsLayout";
 import { ProviderAuthenticationSection } from "./ProviderAuthenticationSection";
-import { providerSetupGuidance } from "./providerSetupGuidance";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { textDirection } from "~/textDirection";
+import { useFormattingLocale } from "~/i18n/I18nProvider";
 
 interface ProviderSetupSectionProps {
   readonly environmentId: EnvironmentId;
@@ -36,13 +37,11 @@ interface ProviderSetupSectionProps {
   readonly authMethod?: AntigravityAuthMethod | undefined;
   readonly enabled: boolean;
   readonly readOnly: boolean;
-  readonly onEnable?: () => void;
+  readonly onEnable: () => void;
   // The name the user sees, such as "Antigravity" or "Claude Code".
   readonly displayName: string;
   // Antigravity can also download a runtime T3 Code manages, next to a CLI on PATH.
   readonly managedRuntime?: boolean;
-  // Settings already name the machine and own the on/off switch; the wizard still needs both here.
-  readonly showEnvironmentRow?: boolean;
 }
 
 export function readAntigravityAuthMethod(config: unknown): AntigravityAuthMethod {
@@ -64,33 +63,29 @@ export function ProviderSetupSection(props: ProviderSetupSectionProps) {
       aria-label={gt`${{ name }} setup`}
       className="@container/setup divide-y divide-border/50 text-xs [&_[data-slot=settings-row]]:rounded-none"
     >
-      {props.showEnvironmentRow === false ? null : (
-        <SettingsRow
-          className="@max-lg/setup:[&>div:first-child]:flex @max-lg/setup:[&>div:first-child]:items-stretch @max-lg/setup:[&>div:first-child]:gap-3"
-          title={gt`Environment`}
-          description={gt`Device that runs this provider.`}
-          control={
-            <div className="flex min-w-0 flex-col gap-2 sm:items-end">
-              <span className="text-muted-foreground [overflow-wrap:anywhere]">
-                {props.environmentLabel}
-              </span>
-              {!props.enabled && !props.readOnly && props.onEnable ? (
-                <Button size="sm" variant="outline" onClick={props.onEnable}>
-                  {gt`Enable ${{ name }}`}
-                </Button>
-              ) : null}
-            </div>
-          }
-        />
-      )}
+      <SettingsRow
+        className="@max-lg/setup:[&>div:first-child]:flex @max-lg/setup:[&>div:first-child]:items-stretch @max-lg/setup:[&>div:first-child]:gap-3"
+        title={gt`Environment`}
+        description={gt`Device that runs this provider.`}
+        control={
+          <div className="flex min-w-0 flex-col gap-2 sm:items-end">
+            <span
+              className="text-muted-foreground [overflow-wrap:anywhere]"
+              dir={textDirection(props.environmentLabel)}
+            >
+              {props.environmentLabel}
+            </span>
+            {!props.enabled && !props.readOnly ? (
+              <Button size="sm" variant="outline" onClick={props.onEnable}>
+                {gt`Enable ${{ name }}`}
+              </Button>
+            ) : null}
+          </div>
+        }
+      />
       {props.readOnly ? (
         <SettingsRow title={gt`Setup unavailable`} description={gt`Provider setup is read-only.`} />
-      ) : props.provider === undefined ? (
-        <SettingsRow
-          title={gt`Checking setup`}
-          description={gt`Waiting for ${{ environment: props.environmentLabel }} to report ${{ name }}.`}
-        />
-      ) : props.provider.setup === undefined ? (
+      ) : props.provider?.setup === undefined ? (
         <SettingsRow
           title={gt`Update required`}
           description={gt`Update this environment to manage ${{ name }}.`}
@@ -107,48 +102,9 @@ export function ProviderSetupSection(props: ProviderSetupSectionProps) {
           enabled={props.enabled}
           name={name}
           managedRuntime={props.managedRuntime ?? false}
-          compact={props.showEnvironmentRow === false}
         />
       )}
     </section>
-  );
-}
-
-/** Honest next step for a provider with no in-app install or sign-in. */
-export function ProviderExternalSetupRow({
-  driver,
-  providerName,
-  environmentLabel,
-  installed,
-  documentationUrl,
-}: {
-  readonly driver: string;
-  readonly providerName: string;
-  readonly environmentLabel: string;
-  readonly installed: boolean;
-  readonly documentationUrl?: string | undefined;
-}) {
-  const gt = useGT();
-  const messages = useMessages();
-  return (
-    <SettingsRow
-      title={gt`Account`}
-      description={providerSetupGuidance(
-        { driver, providerName, machine: environmentLabel, installed },
-        messages,
-      )}
-      control={
-        documentationUrl ? (
-          <Button
-            size="sm"
-            variant="outline"
-            render={<a href={documentationUrl} target="_blank" rel="noreferrer" />}
-          >
-            <T>Open docs</T>
-          </Button>
-        ) : undefined
-      }
-    />
   );
 }
 
@@ -161,7 +117,6 @@ function ProviderSetupActions({
   binaryPath,
   name,
   managedRuntime,
-  compact,
 }: Pick<
   ProviderSetupSectionProps,
   "environmentId" | "environmentLabel" | "instanceId" | "enabled" | "binaryPath"
@@ -170,9 +125,13 @@ function ProviderSetupActions({
   readonly authMethod: AntigravityAuthMethod;
   readonly name: string;
   readonly managedRuntime: boolean;
-  readonly compact: boolean;
 }) {
+  const m = useMessages();
   const gt = useGT();
+  const megabytes = new Intl.NumberFormat(useFormattingLocale(), {
+    minimumFractionDigits: 1,
+    maximumFractionDigits: 1,
+  });
   const target = { environmentId, input: { instanceId } };
   const authQuery = useEnvironmentQuery(serverEnvironment.providerAuthState(target), useMessages());
   const installQuery = useEnvironmentQuery(
@@ -202,34 +161,13 @@ function ProviderSetupActions({
     provider.installed || (!usesCustomBinary && installation?.installedVersion != null);
   const queryError = authQuery.error ?? installQuery.error;
   const actionsDisabled = pendingLabel !== null || queryError !== null;
-  const offerInstall =
-    !installActive &&
-    provider.setup?.canInstall &&
-    !usesCustomBinary &&
-    (managedRuntime ||
-      !installed ||
-      // The vendor scripts (Claude Code, and Codex outside ChatGPT account mode)
-      // stop at an installed CLI, so they cannot reinstall it.
-      (installation?.installedVersion &&
-        provider.driver !== "claudeAgent" &&
-        provider.driver !== "codex"));
-  const showInstall =
-    !compact ||
-    !installed ||
-    usesCustomBinary ||
-    installActive ||
-    offerInstall ||
-    installation?.canRemove ||
-    installation?.message ||
-    installation?.phase === "failed" ||
-    installation?.phase === "cancelled";
   const installationStatusMessage =
     installation === null
       ? gt`Checking ${{ name }}.`
       : installation?.phase === "downloading"
         ? installation.totalBytes === null
-          ? gt`Downloading ${{ downloaded: (installation.downloadedBytes / 1_000_000).toFixed(1) }} MB.`
-          : gt`Downloading ${{ downloaded: (installation.downloadedBytes / 1_000_000).toFixed(1) }} MB of ${{ total: (installation.totalBytes / 1_000_000).toFixed(1) }} MB.`
+          ? gt`Downloading ${{ downloaded: megabytes.format(installation.downloadedBytes / 1_000_000) }} MB.`
+          : gt`Downloading ${{ downloaded: megabytes.format(installation.downloadedBytes / 1_000_000) }} MB of ${{ total: megabytes.format(installation.totalBytes / 1_000_000) }} MB.`
         : installation?.phase === "extracting"
           ? gt`Extracting ${{ name }}.`
           : installation?.phase === "verifying"
@@ -276,7 +214,7 @@ function ProviderSetupActions({
 
   async function removeRuntime() {
     const confirmed = await ensureLocalApi().dialogs.confirm(
-      gt`Remove the downloaded ${{ name }} runtime from ${{ environment: environmentLabel }}? Sign-in and thread history are kept.`,
+      gt`Remove the downloaded Antigravity runtime from ${{ environment: environmentLabel }}? Google sign-in and thread history are kept.`,
     );
     if (confirmed) {
       await runCommand(gt`Removing runtime`, () => removeInstall(target));
@@ -290,121 +228,127 @@ function ProviderSetupActions({
       <p className="sr-only" role="status">
         {pendingLabel ? `${pendingLabel}.` : null}
       </p>
-      {showInstall ? (
-        <SettingsRow
-          title={compact ? gt`Installation` : gt`Runtime`}
-          className="@max-lg/setup:[&>div:first-child]:flex @max-lg/setup:[&>div:first-child]:items-stretch @max-lg/setup:[&>div:first-child]:gap-3"
-          description={compact ? undefined : gt`Install and manage ${{ name }}.`}
-          status={
-            <div className="space-y-2">
-              {usesCustomBinary ? (
-                <p className="text-muted-foreground">
-                  <T>Uses the custom binary path below. Installation keeps that path.</T>
-                </p>
-              ) : null}
-              {!installed && !provider.setup?.canInstall && !usesCustomBinary ? (
-                <p className="text-muted-foreground">
-                  <T>
-                    Automatic installation unavailable. Set a binary path or use another
-                    environment.
-                  </T>
-                </p>
+      <SettingsRow
+        title={gt`Runtime`}
+        className="@max-lg/setup:[&>div:first-child]:flex @max-lg/setup:[&>div:first-child]:items-stretch @max-lg/setup:[&>div:first-child]:gap-3"
+        description={gt`Install and manage ${{ name }}.`}
+        status={
+          <div className="space-y-2">
+            {usesCustomBinary ? (
+              <p className="text-muted-foreground">
+                <T>Uses the custom binary path below. Installation keeps that path.</T>
+              </p>
+            ) : null}
+            {!installed && !provider.setup?.canInstall && !usesCustomBinary ? (
+              <p className="text-muted-foreground">
+                <T>
+                  Automatic installation unavailable. Set a binary path or use another environment.
+                </T>
+              </p>
+            ) : null}
+          </div>
+        }
+        control={
+          <div className="flex w-full min-w-0 flex-col gap-2 @min-[32rem]/settings-row:w-56 @min-[32rem]/settings-row:text-right">
+            <p role="status" className="min-h-4 text-muted-foreground tabular-nums">
+              {installationStatusMessage}
+            </p>
+            <div className="h-1">
+              {installation?.phase === "downloading" &&
+              installation.totalBytes !== null &&
+              installation.totalBytes > 0 ? (
+                <progress
+                  aria-label={gt`${{ name }} download`}
+                  // Forced-colors mode repaints the track and fill as Canvas, and
+                  // appearance:auto cannot bring the native widget back: the
+                  // preflight border reset marks every <progress> as author-styled,
+                  // so Chromium keeps its fallback paint. Use system colors instead.
+                  className="block h-1 w-full appearance-none overflow-hidden rounded-full bg-muted forced-colors:border [&::-moz-progress-bar]:rounded-full [&::-moz-progress-bar]:bg-primary forced-colors:[&::-moz-progress-bar]:bg-[Highlight] [&::-webkit-progress-bar]:rounded-full [&::-webkit-progress-bar]:bg-muted [&::-webkit-progress-value]:rounded-full [&::-webkit-progress-value]:bg-primary forced-colors:[&::-webkit-progress-value]:bg-[Highlight]"
+                  value={installation.downloadedBytes}
+                  max={installation.totalBytes}
+                />
               ) : null}
             </div>
-          }
-          control={
-            <div className="flex w-full min-w-0 flex-col gap-2 @min-[32rem]/settings-row:w-56 @min-[32rem]/settings-row:text-right">
-              <p role="status" className="min-h-4 text-muted-foreground tabular-nums">
-                {installationStatusMessage}
+            {!installActive &&
+            installation?.message &&
+            installation.message !== installationStatusMessage ? (
+              <p className="text-muted-foreground [overflow-wrap:anywhere]">
+                {installation.message}
               </p>
-              <div className="h-1">
-                {installation?.phase === "downloading" &&
-                installation.totalBytes !== null &&
-                installation.totalBytes > 0 ? (
-                  <progress
-                    aria-label={gt`${{ name }} download`}
-                    // Forced-colors mode repaints the track and fill as Canvas, and
-                    // appearance:auto cannot bring the native widget back: the
-                    // preflight border reset marks every <progress> as author-styled,
-                    // so Chromium keeps its fallback paint. Use system colors instead.
-                    className="block h-1 w-full appearance-none overflow-hidden rounded-full bg-muted forced-colors:border [&::-moz-progress-bar]:rounded-full [&::-moz-progress-bar]:bg-primary forced-colors:[&::-moz-progress-bar]:bg-[Highlight] [&::-webkit-progress-bar]:rounded-full [&::-webkit-progress-bar]:bg-muted [&::-webkit-progress-value]:rounded-full [&::-webkit-progress-value]:bg-primary forced-colors:[&::-webkit-progress-value]:bg-[Highlight]"
-                    value={installation.downloadedBytes}
-                    max={installation.totalBytes}
-                  />
-                ) : null}
-              </div>
-              {!installActive &&
-              installation?.message &&
-              installation.message !== installationStatusMessage ? (
-                <p className="text-muted-foreground [overflow-wrap:anywhere]">
-                  {installation.message}
-                </p>
-              ) : null}
-              <div className="grid min-h-7 grid-cols-[1.75rem_minmax(0,1fr)] gap-2">
-                <div className="col-start-2 row-start-1 grid">
-                  {installActive && installation.operationId ? (
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      disabled={actionsDisabled}
-                      onClick={() => {
-                        const operationId = installation.operationId;
-                        if (!operationId) return;
-                        void runCommand(gt`Cancelling installation`, () =>
-                          cancelInstall({ environmentId, input: { instanceId, operationId } }),
-                        );
-                      }}
-                    >
-                      <T>Cancel installation</T>
-                    </Button>
-                  ) : offerInstall ? (
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      disabled={actionsDisabled || authActive}
-                      onClick={() =>
-                        void runCommand(gt`Starting installation`, () => startInstall(target))
-                      }
-                    >
-                      {installation?.installedVersion
-                        ? installation.version &&
-                          installation.version !== installation.installedVersion
-                          ? gt`Update ${{ name }}`
-                          : gt`Reinstall ${{ name }}`
-                        : installation?.phase === "failed" || installation?.phase === "cancelled"
-                          ? gt`Retry installation`
-                          : installed
-                            ? gt`Install managed runtime`
-                            : gt`Install ${{ name }}`}
-                    </Button>
-                  ) : null}
-                </div>
-                {installation?.canRemove && !installActive ? (
-                  <SharedTooltipTrigger
-                    render={
-                      <Button
-                        size="icon-sm"
-                        variant="ghost"
-                        className="col-start-1 row-start-1"
-                        aria-label={gt`Remove downloaded runtime`}
-                        disabled={actionsDisabled || authActive}
-                        onClick={() => void removeRuntime()}
-                      />
-                    }
-                    label={
-                      <>
-                        <T>Remove downloaded runtime</T>
-                      </>
+            ) : null}
+            <div className="grid min-h-7 grid-cols-[1.75rem_minmax(0,1fr)] gap-2">
+              <div className="col-start-2 row-start-1 grid">
+                {installActive && installation.operationId ? (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={actionsDisabled}
+                    onClick={() => {
+                      const operationId = installation.operationId;
+                      if (!operationId) return;
+                      void runCommand(gt`Cancelling installation`, () =>
+                        cancelInstall({ environmentId, input: { instanceId, operationId } }),
+                      );
+                    }}
+                  >
+                    <T>Cancel installation</T>
+                  </Button>
+                ) : !installActive &&
+                  provider.setup?.canInstall &&
+                  !usesCustomBinary &&
+                  (managedRuntime ||
+                    !installed ||
+                    // The vendor scripts (Claude Code, and Codex outside ChatGPT account mode)
+                    // stop at an installed CLI, so they cannot reinstall it.
+                    (installation?.installedVersion &&
+                      provider.driver !== "claudeAgent" &&
+                      provider.driver !== "codex")) ? (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={actionsDisabled || authActive}
+                    onClick={() =>
+                      void runCommand(gt`Starting installation`, () => startInstall(target))
                     }
                   >
-                    <Trash2Icon className="size-3.5" />
-                  </SharedTooltipTrigger>
+                    {installation?.installedVersion
+                      ? installation.version &&
+                        installation.version !== installation.installedVersion
+                        ? gt`Update ${{ name }}`
+                        : gt`Reinstall ${{ name }}`
+                      : installation?.phase === "failed" || installation?.phase === "cancelled"
+                        ? gt`Retry installation`
+                        : installed
+                          ? gt`Install managed runtime`
+                          : gt`Install ${{ name }}`}
+                  </Button>
                 ) : null}
               </div>
+              {installation?.canRemove && !installActive ? (
+                <SharedTooltipTrigger
+                  render={
+                    <Button
+                      size="icon-sm"
+                      variant="ghost"
+                      className="col-start-1 row-start-1"
+                      aria-label={gt`Remove downloaded runtime`}
+                      disabled={actionsDisabled || authActive}
+                      onClick={() => void removeRuntime()}
+                    />
+                  }
+                  label={
+                    <>
+                      <T>Remove downloaded runtime</T>
+                    </>
+                  }
+                >
+                  <Trash2Icon className="size-3.5" />
+                </SharedTooltipTrigger>
+              ) : null}
             </div>
-          }
-        />
-      ) : null}
+          </div>
+        }
+      />
 
       <ProviderAuthenticationSection
         environmentId={environmentId}

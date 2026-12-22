@@ -1,4 +1,4 @@
-import { mFallback, msg } from "gt-i18n";
+import { mSource, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 
 import { resolveT3McpToolDefinition, type T3McpToolPresentation } from "./t3McpToolPresentation.ts";
@@ -41,15 +41,15 @@ const DISPLAY_NAMES: ReadonlyMap<string, string> = new Map([
   ["Update a scheduled task", msg("Update a scheduled task")],
   ["Delete a scheduled task", msg("Delete a scheduled task")],
   ["Ask for a secret", msg("Ask for a secret")],
-  ["Create Tess threads", msg("Create Tess threads")],
-  ["Start a Tess thread", msg("Start a Tess thread")],
-  ["List Tess threads", msg("List Tess threads")],
-  ["Read a Tess thread", msg("Read a Tess thread")],
-  ["Send to a Tess thread", msg("Send to a Tess thread")],
-  ["Wait for a Tess thread", msg("Wait for a Tess thread")],
+  ["Create T3 threads", msg("Create T3 threads")],
+  ["Start a T3 thread", msg("Start a T3 thread")],
+  ["List T3 threads", msg("List T3 threads")],
+  ["Read a T3 thread", msg("Read a T3 thread")],
+  ["Send to a T3 thread", msg("Send to a T3 thread")],
+  ["Wait for a T3 thread", msg("Wait for a T3 thread")],
   ["Stop a workflow", msg("Stop a workflow")],
   ["Update background waits", msg("Update background waits")],
-  ["Interrupt a Tess thread", msg("Interrupt a Tess thread")],
+  ["Interrupt a T3 thread", msg("Interrupt a T3 thread")],
   ["Hand off thread to a git worktree", msg("Hand off thread to a git worktree")],
   ["Get thread worktree status", msg("Get thread worktree status")],
   ["Get preview browser status", msg("Get preview browser status")],
@@ -96,7 +96,7 @@ const DISPLAY_NAMES: ReadonlyMap<string, string> = new Map([
   ["Search thread content", msg("Search thread content")],
   ["Read thread transfers", msg("Read thread transfers")],
   ["Organize a thread", msg("Organize a thread")],
-  ["Update Tess thread metadata", msg("Update Tess thread metadata")],
+  ["Update T3 thread metadata", msg("Update T3 thread metadata")],
   ["List workspace branches", msg("List workspace branches")],
   ["List preview tabs", msg("List preview tabs")],
   ["Close a preview tab", msg("Close a preview tab")],
@@ -129,7 +129,7 @@ const DISPLAY_NAMES: ReadonlyMap<string, string> = new Map([
 export function resolveT3McpToolPresentation(
   toolName: string | null | undefined,
   input?: unknown,
-  resolve: M = mFallback,
+  resolve: M = mSource,
 ): T3McpToolPresentation | null {
   const definition = resolveT3McpToolDefinition(toolName, input);
   if (definition === null) return null;

@@ -1,5 +1,6 @@
 import {
   PrimaryConnectionTarget,
+  RelayConnectionTarget,
   SshConnectionProfile,
   SshConnectionTarget,
 } from "@t3tools/client-runtime/connection";
@@ -8,7 +9,6 @@ import * as Option from "effect/Option";
 import { describe, expect, it } from "vite-plus/test";
 
 import { remoteFallbackEditors, resolveRemoteOpenState } from "./remoteOpen";
-import { BearerConnectionTarget } from "@t3tools/client-runtime/connection";
 
 const environmentId = EnvironmentId.make("environment-1");
 
@@ -58,56 +58,6 @@ describe("resolveRemoteOpenState", () => {
         isDesktopRenderer: false,
         remoteOpenTargets: TAILSCALE_TARGETS,
         hostEnvironmentId: null,
-      }),
-    ).toEqual({
-      mode: "remote-links",
-      host: { kind: "tailscale", host: "sol.tail1234.ts.net" },
-    });
-  });
-
-  it("keeps exec behavior for the desktop app's own primary even on a NAT URL", () => {
-    // wsl-only binds the desktop-owned primary to its WSL2 NAT address.
-    expect(
-      resolveRemoteOpenState({
-        target: primaryTarget("http://172.29.112.1:14369"),
-        routes: [],
-        isDesktopRenderer: true,
-        remoteOpenTargets: TAILSCALE_TARGETS,
-        hostEnvironmentId: null,
-      }),
-    ).toEqual({ mode: "local-exec" });
-  });
-
-  it("keeps exec behavior for the environment that owns the desktop's T3 home", () => {
-    // With Local environment off, a background service on this machine can own the
-    // desktop's home and still be reached remotely.
-    expect(
-      resolveRemoteOpenState({
-        target: new BearerConnectionTarget({
-          environmentId,
-          label: "sol",
-          connectionId: "remote-1",
-        }),
-        routes: [],
-        isDesktopRenderer: true,
-        remoteOpenTargets: TAILSCALE_TARGETS,
-        hostEnvironmentId: environmentId,
-      }),
-    ).toEqual({ mode: "local-exec" });
-  });
-
-  it("uses deep links for other environments when the desktop home has its own", () => {
-    expect(
-      resolveRemoteOpenState({
-        target: new BearerConnectionTarget({
-          environmentId,
-          label: "sol",
-          connectionId: "remote-1",
-        }),
-        routes: [],
-        isDesktopRenderer: true,
-        remoteOpenTargets: TAILSCALE_TARGETS,
-        hostEnvironmentId: EnvironmentId.make("environment-host"),
       }),
     ).toEqual({
       mode: "remote-links",
@@ -166,38 +116,11 @@ describe("resolveRemoteOpenState", () => {
     );
   });
 
-  it("uses the advertised login username in editor links over a remote route", () => {
-    const state = resolveRemoteOpenState({
-      target: new BearerConnectionTarget({
-        environmentId,
-        label: "server",
-        connectionId: "remote-1",
-      }),
-      routes: [],
-      isDesktopRenderer: false,
-      remoteOpenTargets: [
-        { kind: "tailscale", host: "server.tail1234.ts.net", username: "admin-user" },
-      ],
-      hostEnvironmentId: null,
-    });
-    expect(state.mode).toBe("remote-links");
-    if (state.mode !== "remote-links") throw new Error("Expected a remote link");
-    expect(
-      buildRemoteOpenUrl({ editor: "cursor", ...state.host, absolutePath: "/work/project" }),
-    ).toBe(
-      "cursor://vscode-remote/ssh-remote+admin-user%40server.tail1234.ts.net/work/project?windowId=_blank",
-    );
-  });
-
   it("reports unavailable when a remote environment advertises no hosts", () => {
     for (const remoteOpenTargets of [[], undefined] as const) {
       expect(
         resolveRemoteOpenState({
-          target: new BearerConnectionTarget({
-            environmentId,
-            label: "sol",
-            connectionId: "remote-1",
-          }),
+          target: new RelayConnectionTarget({ environmentId, label: "sol" }),
           routes: [],
           isDesktopRenderer: false,
           remoteOpenTargets,

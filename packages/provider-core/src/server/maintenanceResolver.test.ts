@@ -19,9 +19,7 @@ import * as HttpClientResponse from "effect/http/HttpClientResponse";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as ProviderLatestVersions from "./ProviderLatestVersions.ts";
 import {
-  CONFIGURED_PROVIDER_UPDATE_COMMAND_ENV,
   createProviderVersionAdvisory,
-  makeSelfUpdateProviderMaintenanceCapabilities,
   makeTargetedProviderUpdateAction,
   enrichProviderSnapshotWithVersionAdvisory,
   homebrewOwnershipFromCommandPath,
@@ -31,7 +29,6 @@ import {
   makeProviderMaintenanceCapabilities,
   normalizeCommandPath,
   npmGlobalPrefixFromCommandPath,
-  parseConfiguredProviderUpdateCommand,
   parseHomebrewLatestVersion,
   resolveLatestProviderVersion,
   resolvePackageManagedProviderMaintenance,
@@ -251,7 +248,7 @@ function miseFixture(
     binaryPath = NodePath.join(installPath, "bin", "package-tool");
     writeExecutable(binaryPath);
     if (symlinksSupported) {
-      NodeFS.rmSync(latestDir, { force: true, recursive: true });
+      NodeFS.rmSync(latestDir, { force: true });
       NodeFS.symlinkSync(installPath, latestDir);
     }
     return binaryPath;
@@ -423,32 +420,7 @@ it.layer(
       updateCommand: null,
       canUpdate: false,
       message:
-        "Version 2.1.117 is out. Tess runs /Applications/Tool.app/Contents/Resources/bin/package-tool; update it with the app or tool that installed it.",
-    });
-  });
-
-  it("offers the update for an install T3 Code replaces itself", () => {
-    const advisory = createProviderVersionAdvisory({
-      driver: driver("acpRegistry"),
-      currentVersion: "1.0.120",
-      latestVersion: "1.0.121",
-      maintenanceCapabilities: makeSelfUpdateProviderMaintenanceCapabilities({
-        provider: driver("acpRegistry"),
-        packageName: null,
-        selfUpdate: {
-          command: "acp-registry github-copilot-cli",
-          lockKey: "acp-registry\0github-copilot-cli",
-          run: Effect.succeed({ exitCode: 0, stdout: "", stderr: "" }),
-        },
-      }),
-    });
-
-    expect(advisory).toMatchObject({
-      status: "behind_latest",
-      // T3 Code installs this one, so nothing tells the user to run a command by hand.
-      canUpdate: true,
-      updateCommand: null,
-      message: "Install the update now or review provider settings.",
+        "Version 2.1.117 is out. T3 Code runs /Applications/Tool.app/Contents/Resources/bin/package-tool; update it with the app or tool that installed it.",
     });
   });
 
@@ -515,125 +487,70 @@ it.layer(
             lockKey: `npm-global:${normalizeCommandPath(tempDir)}`,
             env: providerEnv,
           },
+          commandPath: normalizeCommandPath(NodeFS.realpathSync(link)),
         });
-      }),
-  );
-
-  it.effect.skipIf(!symlinksSupported)(
-    "follows a deterministic exec wrapper to the npm-global install it runs",
-    () =>
-      Effect.gen(function* () {
-        const tempDir = yield* makeTempDir("t3-npm-exec-wrapper");
-        const link = linkIntoPackage(tempDir, "package-tool", [
+        // A global under another Node version's prefix is another installation.
+        const otherNode = NodePath.join(tempDir, "node", "v22.14.0");
+        const otherLink = linkIntoPackage(otherNode, "package-tool", [
           "lib",
           "node_modules",
           "@example",
           "package-tool",
         ]);
-        const wrapper = NodePath.join(tempDir, "wrapper-bin", "package-tool");
-        NodeFS.mkdirSync(NodePath.dirname(wrapper), { recursive: true });
-        NodeFS.writeFileSync(
-          wrapper,
-          [
-            "#!/bin/sh",
-            'if [ -z "${PACKAGE_TOOL_TOKEN:-}" ]; then',
-            "  export PACKAGE_TOOL_TOKEN=configured",
-            "fi",
-            `exec ${link} "$@"`,
-            "",
-          ].join("\n"),
-        );
-        NodeFS.chmodSync(wrapper, 0o755);
-        const providerEnv = { PATH: NodePath.join(tempDir, "bin") };
-
-        const capabilities = yield* resolveProviderMaintenanceCapabilitiesEffect(
-          packageToolUpdate,
-          {
-            binaryPath: wrapper,
-            env: providerEnv,
-          },
-        ).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, noSpawn));
-
-        expect(capabilities.update).toEqual({
-          command: `npm install -g --prefix ${tempDir} --allow-scripts=@example/package-tool @example/package-tool@latest`,
-          executable: "npm",
-          args: [
-            "install",
-            "-g",
-            "--prefix",
-            tempDir,
-            "--allow-scripts=@example/package-tool",
-            "@example/package-tool@latest",
-          ],
-          lockKey: `npm-global:${normalizeCommandPath(tempDir)}`,
+        const other = yield* resolveProviderMaintenanceCapabilitiesEffect(packageToolUpdate, {
+          binaryPath: otherLink,
+          env: { PATH: NodePath.join(otherNode, "bin") },
+        }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, noSpawn));
+        expect(other.commandPath).toBe(normalizeCommandPath(NodeFS.realpathSync(otherLink)));
+        // A server that runs the package's own script names the same installation.
+        const direct = yield* resolveProviderMaintenanceCapabilitiesEffect(packageToolUpdate, {
+          binaryPath: NodeFS.realpathSync(link),
           env: providerEnv,
-        });
-      }),
-  );
-
-  it.effect.skipIf(!symlinksSupported)(
-    "does not follow a wrapper with more than one exec target",
-    () =>
-      Effect.gen(function* () {
-        const tempDir = yield* makeTempDir("t3-ambiguous-exec-wrapper");
-        const link = linkIntoPackage(tempDir, "package-tool", [
-          "lib",
-          "node_modules",
-          "@example",
-          "package-tool",
-        ]);
-        const wrapper = NodePath.join(tempDir, "wrapper-bin", "package-tool");
-        NodeFS.mkdirSync(NodePath.dirname(wrapper), { recursive: true });
-        NodeFS.writeFileSync(
-          wrapper,
-          `#!/bin/sh\nif [ -n "\${USE_OTHER:-}" ]; then\n  exec /elsewhere/package-tool "$@"\nfi\nexec ${link} "$@"\n`,
-        );
-        NodeFS.chmodSync(wrapper, 0o755);
-
-        const capabilities = yield* resolveProviderMaintenanceCapabilitiesEffect(
-          packageToolUpdate,
-          {
-            binaryPath: wrapper,
-            env: { PATH: NodePath.join(tempDir, "bin") },
-          },
-        ).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, noSpawn));
-
-        expect(capabilities.update).toBeNull();
+        }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, noSpawn));
+        expect(direct.commandPath).toBe(capabilities.commandPath);
       }),
   );
 
   // Omarchy puts a plain-script dispatcher first on PATH; it drops its own folder from PATH and execs the next match.
-  it.effect.skipIf(!symlinksSupported)(
-    "sees past Omarchy's account dispatcher to the npm install it runs",
-    () =>
-      Effect.gen(function* () {
-        const tempDir = yield* makeTempDir("t3-omarchy-dispatcher");
-        linkIntoPackage(tempDir, "package-tool", [
-          "lib",
-          "node_modules",
-          "@example",
-          "package-tool",
-        ]);
-        const dispatcherDir = NodePath.join(tempDir, ".local/share/omarchy/agent-accounts/bin");
-        NodeFS.mkdirSync(dispatcherDir, { recursive: true });
-        NodeFS.writeFileSync(
-          NodePath.join(dispatcherDir, "package-tool"),
-          '#!/bin/bash\nexec omarchy-agent-account-exec package-tool "$@"\n',
-          { mode: 0o755 },
-        );
-        const env = {
-          HOME: tempDir,
-          PATH: [dispatcherDir, NodePath.join(tempDir, "bin")].join(NodePath.delimiter),
-        };
+  // Omarchy 4.6.1 moved the dispatchers to ~/.local/state; older sessions keep ~/.local/share.
+  for (const base of [".local/share", ".local/state"]) {
+    it.effect.skipIf(!symlinksSupported)(
+      `sees past Omarchy's account dispatcher in ~/${base}/omarchy to the npm install it runs`,
+      () =>
+        Effect.gen(function* () {
+          const tempDir = yield* makeTempDir("t3-omarchy-dispatcher");
+          linkIntoPackage(tempDir, "package-tool", [
+            "lib",
+            "node_modules",
+            "@example",
+            "package-tool",
+          ]);
+          const dispatcherDir = NodePath.join(tempDir, base, "omarchy/agent-accounts/bin");
+          NodeFS.mkdirSync(dispatcherDir, { recursive: true });
+          NodeFS.writeFileSync(
+            NodePath.join(dispatcherDir, "package-tool"),
+            '#!/bin/bash\nexec omarchy-agent-account-exec package-tool "$@"\n',
+            { mode: 0o755 },
+          );
+          const env = {
+            HOME: tempDir,
+            PATH: [dispatcherDir, NodePath.join(tempDir, "bin")].join(NodePath.delimiter),
+          };
 
-        const capabilities = yield* resolveProviderMaintenanceCapabilitiesEffect(
-          packageToolUpdate,
-          { binaryPath: "package-tool", env },
-        ).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, noSpawn));
+          const capabilities = yield* resolveProviderMaintenanceCapabilitiesEffect(
+            packageToolUpdate,
+            { binaryPath: "package-tool", env },
+          ).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, noSpawn));
 
-        expect(capabilities.update?.lockKey).toBe(`npm-global:${normalizeCommandPath(tempDir)}`);
-      }),
-  );
+          expect(capabilities.update?.lockKey).toBe(`npm-global:${normalizeCommandPath(tempDir)}`);
+          expect(capabilities.commandPath).toBe(
+            normalizeCommandPath(
+              NodeFS.realpathSync(NodePath.join(tempDir, "bin", "package-tool")),
+            ),
+          );
+        }),
+    );
+  }
 
   it("derives the npm prefix only from the global lib/node_modules layout", () => {
     expect(
@@ -1101,238 +1018,19 @@ it.layer(
       }),
   );
 
-  it.effect.skipIf(!symlinksSupported || windowsHost)(
-    "updates a bun global package reached through a symlink in another bin folder",
-    () =>
-      Effect.gen(function* () {
-        const tempDir = yield* makeTempDir("t3-bun-symlink");
-        const bunRoot = NodePath.join(tempDir, ".bun");
-        const realPackage = NodePath.join(
-          bunRoot,
-          "install",
-          "global",
-          "node_modules",
-          "@example",
-          "package-tool",
-          "bin",
-          "package-tool.js",
-        );
-        writeExecutable(realPackage);
-        const otherBinDir = NodePath.join(tempDir, "other-bin");
-        NodeFS.mkdirSync(otherBinDir, { recursive: true });
-        NodeFS.symlinkSync(realPackage, NodePath.join(otherBinDir, "package-tool"));
-
-        const capabilities = yield* resolveProviderMaintenanceCapabilitiesEffect(
-          packageToolUpdate,
-          { binaryPath: "package-tool", env: { PATH: otherBinDir } },
-        ).pipe(
-          Effect.provideService(HostProcess.Platform, "darwin"),
-          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, noSpawn),
-        );
-
-        expect(capabilities.update).toMatchObject({
-          command: "bun i -g @example/package-tool@latest",
-          lockKey: "bun-global",
-          env: { PATH: otherBinDir, BUN_INSTALL: bunRoot },
-        });
-      }),
-  );
-
-  it.effect.skipIf(windowsHost)(
-    "uses a configured BUN_INSTALL root for bun global packages outside ~/.bun",
-    () =>
-      Effect.gen(function* () {
-        const tempDir = yield* makeTempDir("t3-bun-custom-root");
-        const bunRoot = NodePath.join(tempDir, "tools-bun");
-        const bunBinDir = NodePath.join(bunRoot, "bin");
-        writeExecutable(NodePath.join(bunBinDir, "package-tool"));
-
-        const capabilities = yield* resolveProviderMaintenanceCapabilitiesEffect(
-          packageToolUpdate,
-          {
-            binaryPath: "package-tool",
-            env: { PATH: bunBinDir, BUN_INSTALL: bunRoot },
-          },
-        ).pipe(
-          Effect.provideService(HostProcess.Platform, "darwin"),
-          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, noSpawn),
-        );
-
-        expect(capabilities.update).toMatchObject({
-          command: "bun i -g @example/package-tool@latest",
-          lockKey: "bun-global",
-          env: { PATH: bunBinDir, BUN_INSTALL: bunRoot },
-        });
-      }),
-  );
-
-  it("parses an owner-configured provider updater into argv without a shell", () => {
-    expect(
-      parseConfiguredProviderUpdateCommand(
-        `/opt/tools/updater --provider "claude code" --channel 'stable'`,
-      ),
-    ).toEqual({
-      ok: true,
-      command: `/opt/tools/updater --provider "claude code" --channel 'stable'`,
-      executable: "/opt/tools/updater",
-      args: ["--provider", "claude code", "--channel", "stable"],
-    });
-  });
-
-  it.each([
-    ["empty", "   ", /is empty/],
-    ["a newline", "updater --flag\nrm -rf /", /control characters/],
-    ["a control character", "updater --flag\u0007", /control characters/],
-    ["an unquoted pipe", "updater --flag | tee log", /shell syntax/],
-    ["a quoted expansion", 'updater --flag "$(evil)"', /shell syntax/],
-    ["a quoted redirect", "updater '--flag > out'", /shell syntax/],
-    ["an unclosed quote", 'updater --flag "open', /unclosed quote/],
-    ["a leading tilde", "~/bin/updater --flag", /does not expand ~/],
-  ] as const)("refuses a configured updater with %s", (_name, input, reason) => {
-    const parsed = parseConfiguredProviderUpdateCommand(input);
-    expect(parsed.ok).toBe(false);
-    if (!parsed.ok) expect(parsed.reason).toMatch(reason);
-  });
-
-  it.effect("runs a configured provider updater instead of the detected package manager", () =>
-    Effect.gen(function* () {
-      const command = `/opt/tools/updater --provider "claude code"`;
-      const capabilities = yield* resolveInstall({
-        definition: claudeUpdate,
-        resolved: "/opt/custom/bin/claude",
-        real: "/opt/custom/bin/claude",
-        platform: "linux",
-        env: { [CONFIGURED_PROVIDER_UPDATE_COMMAND_ENV]: command },
-      });
-
-      expect(capabilities.update).toMatchObject({
-        command,
-        executable: "/opt/tools/updater",
-        args: ["--provider", "claude code"],
-        lockKey: "configured:claudeAgent",
-      });
-    }),
-  );
-
-  it.effect("keeps the legacy configured updater variable as a fallback", () =>
-    Effect.gen(function* () {
-      const legacy = yield* resolveInstall({
-        definition: claudeUpdate,
-        resolved: "/opt/custom/bin/claude",
-        real: "/opt/custom/bin/claude",
-        platform: "linux",
-        env: { T3CODE_PROVIDER_UPDATE_COMMAND: "/opt/tools/legacy --flag" },
-      });
-      expect(legacy.update).toMatchObject({
-        executable: "/opt/tools/legacy",
-        args: ["--flag"],
-      });
-
-      const preferred = yield* resolveInstall({
-        definition: claudeUpdate,
-        resolved: "/opt/custom/bin/claude",
-        real: "/opt/custom/bin/claude",
-        platform: "linux",
-        env: {
-          [CONFIGURED_PROVIDER_UPDATE_COMMAND_ENV]: "/opt/tools/new --flag",
-          T3CODE_PROVIDER_UPDATE_COMMAND: "/opt/tools/legacy --flag",
-        },
-      });
-      expect(preferred.update).toMatchObject({
-        executable: "/opt/tools/new",
-        args: ["--flag"],
-      });
-
-      const disabled = yield* resolveInstall({
-        definition: claudeUpdate,
-        resolved: "/opt/custom/lib/node_modules/@anthropic-ai/claude-code/cli.js",
-        real: "/opt/custom/lib/node_modules/@anthropic-ai/claude-code/cli.js",
-        platform: "linux",
-        env: {
-          [CONFIGURED_PROVIDER_UPDATE_COMMAND_ENV]: "   ",
-          T3CODE_PROVIDER_UPDATE_COMMAND: "/opt/tools/legacy --flag",
-        },
-      });
-      expect(disabled.update).toMatchObject({
-        executable: "npm",
-        lockKey: "npm-global:/opt/custom",
-      });
-      expect(disabled.configuredUpdateError).toBeUndefined();
-    }),
-  );
-
-  it.effect("refuses an invalid configured updater and explains why", () =>
-    Effect.gen(function* () {
-      const capabilities = yield* resolveInstall({
-        definition: claudeUpdate,
-        resolved: "/opt/custom/bin/claude",
-        real: "/opt/custom/bin/claude",
-        platform: "linux",
-        env: { [CONFIGURED_PROVIDER_UPDATE_COMMAND_ENV]: "updater --flag | tee log" },
-      });
-
-      expect(capabilities.update).toBeNull();
-      expect(capabilities.configuredUpdateError).toMatch(/cannot use shell syntax/);
-    }),
-  );
-
-  it("surfaces a configured updater error in the advisory at every version status", () => {
-    const capabilities: ProviderMaintenanceCapabilities = {
-      ...manualPackageTool,
-      configuredUpdateError: "TESS_PROVIDER_UPDATE_COMMAND cannot use shell syntax.",
-    };
-    for (const [currentVersion, latestVersion, status] of [
-      ["2.0.0", "2.0.0", "current"],
-      [null, "2.0.0", "unknown"],
-      ["1.9.0", null, "unknown"],
-      ["1.9.0", "2.0.0", "behind_latest"],
-    ] as const) {
-      expect(
-        createProviderVersionAdvisory({
-          driver: driver("packageTool"),
-          currentVersion,
-          latestVersion,
-          maintenanceCapabilities: capabilities,
-        }),
-      ).toMatchObject({
-        status,
-        canUpdate: false,
-        canInstallVersion: false,
-        message: "TESS_PROVIDER_UPDATE_COMMAND cannot use shell syntax.",
-      });
-    }
-  });
-
-  it("does not allow a configured updater to install an exact version", () => {
-    expect(
-      createProviderVersionAdvisory({
-        driver: driver("claudeAgent"),
-        currentVersion: "1.0.0",
-        latestVersion: "2.0.0",
-        maintenanceCapabilities: makeProviderMaintenanceCapabilities({
-          provider: driver("claudeAgent"),
-          packageName: "@anthropic-ai/claude-code",
-          updateExecutable: "/opt/tools/updater",
-          updateArgs: ["--flag"],
-          updateLockKey: "configured:claudeAgent",
-          updateCommand: "/opt/tools/updater --flag",
-        }),
-      }),
-    ).toMatchObject({
-      status: "behind_latest",
-      canUpdate: true,
-      canInstallVersion: false,
-      updateCommand: "/opt/tools/updater --flag",
-      message: "Install the update now or review provider settings.",
-    });
-  });
-
   it.effect.skipIf(windowsHost)("switches to native updates and runs the resolved executable", () =>
     Effect.gen(function* () {
       const tempDir = yield* makeTempDir("t3-native-capabilities");
       const nativeBinDir = NodePath.join(tempDir, ".local", "bin");
       const nativePath = NodePath.join(nativeBinDir, "native-package-tool");
-      writeExecutable(nativePath);
+      // An updater re-points the command's link to each version it installs.
+      const versionPath = NodePath.join(tempDir, "versions", "1.0.0", "native-package-tool");
+      writeExecutable(versionPath);
+      NodeFS.mkdirSync(nativeBinDir, { recursive: true });
+      NodeFS.symlinkSync(versionPath, nativePath);
+      const aliasPath = NodePath.join(tempDir, "alias", "native-package-tool");
+      NodeFS.mkdirSync(NodePath.dirname(aliasPath));
+      NodeFS.symlinkSync(nativePath, aliasPath);
 
       const capabilities = yield* resolveProviderMaintenanceCapabilitiesEffect(
         nativePackageToolUpdate,
@@ -1358,7 +1056,21 @@ it.layer(
           args: ["update"],
           lockKey: "nativePackageTool-native",
         },
+        // The version folder an update re-points the link to is masked.
+        commandPath: `${normalizeCommandPath(NodeFS.realpathSync(tempDir))}/versions/*/native-package-tool`,
       });
+      // A server launching through an alias of the link names the same installation.
+      const viaAlias = yield* resolveProviderMaintenanceCapabilitiesEffect(
+        nativePackageToolUpdate,
+        {
+          binaryPath: aliasPath,
+          env: { PATH: nativeBinDir },
+        },
+      ).pipe(
+        Effect.provideService(HostProcess.Platform, "darwin"),
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, noSpawn),
+      );
+      expect(viaAlias.commandPath).toBe(capabilities.commandPath);
     }),
   );
 
@@ -1403,6 +1115,7 @@ it.layer(
         expect(capabilities).toEqual({
           ...manualPackageTool,
           installPath: NodeFS.realpathSync(customPath),
+          commandPath: normalizeCommandPath(customPath),
         });
       }),
   );
@@ -1498,6 +1211,16 @@ it.layer(
           args: ["upgrade", upgradeTool],
         });
         expect(spawned).toContainEqual([mise.misePath, "which", "package-tool"]);
+        // The shim, the `latest` link and a server without mise name one installation.
+        const toolDir = NodeFS.realpathSync(NodePath.resolve(mise.latestBinaryPath, "../../.."));
+        expect(capabilities.commandPath).toBe(
+          `${normalizeCommandPath(toolDir)}/*/bin/package-tool`,
+        );
+        const withoutMise = yield* resolveProviderMaintenanceCapabilitiesEffect(miseToolUpdate, {
+          binaryPath: mise.latestBinaryPath,
+          env: { PATH: "" },
+        }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, noSpawn));
+        expect(withoutMise.commandPath).toBe(capabilities.commandPath);
         // Resolution proves ownership but never asks mise for releases.
         expect(spawned.some((args) => args[1] === "latest")).toBe(false);
       }),
@@ -1664,23 +1387,35 @@ it.layer(
       writeExecutable(brewPath);
       const kegBinary = NodePath.join(tempDir, "Cellar", "package-tool", "1.0.0", "bin", "tool");
       writeExecutable(kegBinary);
+      const kegDir = NodePath.join(tempDir, "Cellar", "package-tool", "1.0.0");
+      NodeFS.mkdirSync(NodePath.join(tempDir, "opt"));
+      NodeFS.symlinkSync(kegDir, NodePath.join(tempDir, "opt", "package-tool"));
+      NodeFS.symlinkSync(kegBinary, NodePath.join(tempDir, "bin", "tool"));
+      const resolve = (binaryPath: string) =>
+        resolveProviderMaintenanceCapabilitiesEffect(packageToolUpdate, {
+          binaryPath,
+          env: { PATH: "" },
+        }).pipe(
+          Effect.provideService(HostProcess.Platform, "darwin"),
+          Effect.provideService(
+            ChildProcessSpawner.ChildProcessSpawner,
+            stdoutSpawner((_command, args) => (args[0] === "--prefix" ? `${tempDir}\n` : "{}")),
+          ),
+        );
 
-      const capabilities = yield* resolveProviderMaintenanceCapabilitiesEffect(packageToolUpdate, {
-        binaryPath: kegBinary,
-        env: { PATH: "" },
-      }).pipe(
-        Effect.provideService(HostProcess.Platform, "darwin"),
-        Effect.provideService(
-          ChildProcessSpawner.ChildProcessSpawner,
-          stdoutSpawner((_command, args) => (args[0] === "--prefix" ? `${tempDir}\n` : "{}")),
-        ),
-      );
-
+      const capabilities = yield* resolve(kegBinary);
       expect(capabilities.update).toMatchObject({
         executable: brewPath,
         args: ["upgrade", "package-tool"],
         lockKey: "homebrew",
       });
+      // The keg's `opt` and `bin` links name one installation, whichever version is current.
+      for (const link of [
+        NodePath.join(tempDir, "opt", "package-tool", "bin", "tool"),
+        NodePath.join(tempDir, "bin", "tool"),
+      ]) {
+        expect((yield* resolve(link)).commandPath).toBe(capabilities.commandPath);
+      }
     }),
   );
 

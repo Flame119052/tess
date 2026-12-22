@@ -1,15 +1,18 @@
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Migrator from "effect/sql/Migrator";
 import * as Effect from "effect/Effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as SqlError from "effect/sql/SqlError";
 import * as Option from "effect/Option";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Ref from "effect/Ref";
 import * as DatabaseMigrationProgress from "./DatabaseMigrationProgress.ts";
 import {
-  DATABASE_MIGRATION_PROGRESS_MESSAGE,
   DATABASE_MIGRATIONS_FINISHED_MESSAGE,
   DATABASE_MIGRATIONS_STARTED_MESSAGE,
+  formatDatabaseMigrationProgress,
 } from "@t3tools/shared/databaseMigrationLog";
 import {
   reconciledV2PreviewHistory,
@@ -361,12 +364,12 @@ const migrationEntries = [
   [117, "WorkflowMailSender", () => import("./Migrations/117_WorkflowMailSender.ts")],
   [118, "WorkflowPools", () => import("./Migrations/118_WorkflowPools.ts")],
   [119, "WorkflowRunSubject", () => import("./Migrations/119_WorkflowRunSubject.ts")],
-  [120, "DropConnectAndRelayState", () => import("./Migrations/120_DropConnectAndRelayState.ts")],
   [
-    121,
+    120,
     "PeerLinkReachabilityErrors",
-    () => import("./Migrations/121_PeerLinkReachabilityErrors.ts"),
+    () => import("./Migrations/120_PeerLinkReachabilityErrors.ts"),
   ],
+  [121, "AgentFeedbackErrorCode", () => import("./Migrations/121_AgentFeedbackErrorCode.ts")],
   [122, "WorkflowOpenedRunReceipts", () => import("./Migrations/122_WorkflowOpenedRunReceipts.ts")],
   [123, "WorkflowRunTagIndex", () => import("./Migrations/123_WorkflowRunTagIndex.ts")],
   [124, "PullRequestThreadIndex", () => import("./Migrations/124_PullRequestThreadIndex.ts")],
@@ -399,63 +402,188 @@ const migrationEntries = [
     "StripStoredToolOutputImageBytes",
     () => import("./Migrations/133_StripStoredToolOutputImageBytes.ts"),
   ],
-  [134, "PeerAutoLink", () => import("./Migrations/134_PeerAutoLink.ts")],
-  [135, "PeerAutoLinkRevocation", () => import("./Migrations/135_PeerAutoLinkRevocation.ts")],
+  [
+    134,
+    "RefreshLinkLabelSearchText",
+    () => import("./Migrations/134_RefreshLinkLabelSearchText.ts"),
+  ],
+  [135, "ScheduledTaskGateScript", () => import("./Migrations/135_ScheduledTaskGateScript.ts")],
   [
     136,
-    "RefreshLinkLabelSearchText",
-    () => import("./Migrations/136_RefreshLinkLabelSearchText.ts"),
-  ],
-  [137, "ScheduledTaskGateScript", () => import("./Migrations/137_ScheduledTaskGateScript.ts")],
-  [138, "PeerLinkLoginSync", () => import("./Migrations/138_PeerLinkLoginSync.ts")],
-  [139, "RequireLoginSyncConsent", () => import("./Migrations/139_RequireLoginSyncConsent.ts")],
-  [
-    140,
     "DropUnusedNodeAndTurnItemIndexes",
-    () => import("./Migrations/140_DropUnusedNodeAndTurnItemIndexes.ts"),
+    () => import("./Migrations/136_DropUnusedNodeAndTurnItemIndexes.ts"),
   ],
-  [141, "SubagentRecoveryIndexes", () => import("./Migrations/141_SubagentRecoveryIndexes.ts")],
+  [137, "EffectClaimIndex", () => import("./Migrations/137_EffectClaimIndex.ts")],
+  [
+    138,
+    "ActiveShellIndexDelegatedFrom",
+    () => import("./Migrations/138_ActiveShellIndexDelegatedFrom.ts"),
+  ],
+  [
+    139,
+    "TurnItemFoldPlanningIndexes",
+    () => import("./Migrations/139_TurnItemFoldPlanningIndexes.ts"),
+  ],
+  [140, "LimitRecoveryWakeIndex", () => import("./Migrations/140_LimitRecoveryWakeIndex.ts")],
+  [141, "PendingHandoffIndex", () => import("./Migrations/141_PendingHandoffIndex.ts")],
+  [142, "ThreadWorktreeLookupIndex", () => import("./Migrations/142_ThreadWorktreeLookupIndex.ts")],
+  [143, "IssueThreadIndex", () => import("./Migrations/143_IssueThreadIndex.ts")],
+  [144, "ScheduledTaskSendMode", () => import("./Migrations/144_ScheduledTaskSendMode.ts")],
+  [
+    145,
+    "SubagentResultTransferIndex",
+    () => import("./Migrations/145_SubagentResultTransferIndex.ts"),
+  ],
+  [146, "EffectOutboxPruneIndex", () => import("./Migrations/146_EffectOutboxPruneIndex.ts")],
+  [147, "WorkflowStepThreadIndex", () => import("./Migrations/147_WorkflowStepThreadIndex.ts")],
+  [148, "HomeWidgets", () => import("./Migrations/148_HomeWidgets.ts")],
+  [
+    149,
+    "HomeWidgetInlineWorkOutput",
+    () => import("./Migrations/149_HomeWidgetInlineWorkOutput.ts"),
+  ],
+  [150, "ActiveThreadGroupIndex", () => import("./Migrations/150_ActiveThreadGroupIndex.ts")],
+  [151, "WebhookTaskDueIndex", () => import("./Migrations/151_WebhookTaskDueIndex.ts")],
+  [152, "GuestShareLookupIndex", () => import("./Migrations/152_GuestShareLookupIndex.ts")],
+  [153, "RunUpdatedEventIndex", () => import("./Migrations/153_RunUpdatedEventIndex.ts")],
+  [
+    154,
+    "WorkflowRunsByWorkflowIndex",
+    () => import("./Migrations/154_WorkflowRunsByWorkflowIndex.ts"),
+  ],
+  [155, "WorkflowExpiryIndexes", () => import("./Migrations/155_WorkflowExpiryIndexes.ts")],
+  [156, "WorkflowRunningStepIndex", () => import("./Migrations/156_WorkflowRunningStepIndex.ts")],
+  [157, "FreshContextRunIndex", () => import("./Migrations/157_FreshContextRunIndex.ts")],
+  [
+    158,
+    "WorkflowRunsParentWaitIndex",
+    () => import("./Migrations/158_WorkflowRunsParentWaitIndex.ts"),
+  ],
+  [159, "LiveRunForkIndex", () => import("./Migrations/159_LiveRunForkIndex.ts")],
+  [
+    160,
+    "ProjectSettledThreadsIndex",
+    () => import("./Migrations/160_ProjectSettledThreadsIndex.ts"),
+  ],
+  [
+    161,
+    "TimelineHistoryReadIndexes",
+    () => import("./Migrations/161_TimelineHistoryReadIndexes.ts"),
+  ],
+  [
+    162,
+    "LegacyCommandReceiptsIndex",
+    () => import("./Migrations/162_LegacyCommandReceiptsIndex.ts"),
+  ],
+  [163, "ThreadMessageCjkSearch", () => import("./Migrations/163_ThreadMessageCjkSearch.ts")],
+  [
+    164,
+    "ProviderThreadNativeIdIndex",
+    () => import("./Migrations/164_ProviderThreadNativeIdIndex.ts"),
+  ],
+  [165, "ProviderTurnUsageIndex", () => import("./Migrations/165_ProviderTurnUsageIndex.ts")],
+  [
+    166,
+    "PendingMergeBackTransferIndex",
+    () => import("./Migrations/166_PendingMergeBackTransferIndex.ts"),
+  ],
+  [167, "RemoteDelegatedTaskIndex", () => import("./Migrations/167_RemoteDelegatedTaskIndex.ts")],
+  [168, "TurnPlanningIndexes", () => import("./Migrations/168_TurnPlanningIndexes.ts")],
+  [169, "LiveWindowReadIndexes", () => import("./Migrations/169_LiveWindowReadIndexes.ts")],
+  [170, "TaskFolderBaseBranch", () => import("./Migrations/170_TaskFolderBaseBranch.ts")],
+  [
+    171,
+    "DeletedThreadWorktreeIndex",
+    () => import("./Migrations/171_DeletedThreadWorktreeIndex.ts"),
+  ],
+  [
+    172,
+    "PullRequestWatchCandidateIndex",
+    () => import("./Migrations/172_PullRequestWatchCandidateIndex.ts"),
+  ],
+  [173, "RemoteResultIndex", () => import("./Migrations/173_RemoteResultIndex.ts")],
 ] as const;
 
 export const migrationManifest = migrationEntries.map(([id, name]) => [id, name] as const);
 
-const makeMigrationLoader = (throughId?: number): Migrator.Loader =>
+// Startup screens warn before steps that scan or rewrite every turn item, event, or message.
+const LONG_MIGRATION_IDS: ReadonlySet<number> = new Set([
+  60, 62, 64, 66, 68, 69, 72, 73, 81, 82, 85, 86, 88, 92, 94, 95, 99, 130, 133, 134, 139, 149, 153,
+  161, 163, 165, 168,
+]);
+
+// The newest migration that can outlast the fixed 30-minute deadline of older service launchers on
+// a large database. Under one, a remote update refuses a large database with it pending. Move this
+// to a newer migration that rebuilds indexes over every turn item, event, or message.
+export const LATEST_DEADLINE_BREAKING_MIGRATION_ID = 139;
+
+// Node accounts for the process's cgroup limit. Leave room for the WAL and other allocations.
+export const migrationPrefetchBytes = (availableBytes: number) => Math.floor(availableBytes * 0.75);
+
+// SQLite skips overflow pages during index builds, defeating filesystem read-ahead.
+// Closing another descriptor here would drop SQLite's POSIX locks. Only a child opens the file.
+const migrationPrefetch = Effect.fn("migrationPrefetch")(
+  function* () {
+    const platform = yield* HostProcess.Platform;
+    if (platform !== "darwin" && platform !== "linux") return;
+    const spawner = yield* Effect.serviceOption(ChildProcessSpawner.ChildProcessSpawner);
+    if (Option.isNone(spawner)) return;
+    const sql = yield* SqlClient.SqlClient;
+    const [db] = yield* sql<{ file: string; bytes: number }>`
+      SELECT file, page_count * page_size AS bytes
+      FROM pragma_database_list, pragma_page_count, pragma_page_size
+      WHERE name = 'main'
+    `;
+    const MiB = 1024 * 1024;
+    if (!db?.file || db.bytes < 128 * MiB) return;
+    const readCommand = (skip: number, count: number) =>
+      ChildProcess.make(
+        "/bin/dd",
+        [`if=${db.file}`, "of=/dev/null", `bs=${MiB}`, `skip=${skip}`, `count=${count}`],
+        {
+          stdin: "ignore",
+          stdout: "ignore",
+          stderr: "ignore",
+          ...(platform === "linux" ? { forceKillAfter: "2 seconds" } : {}),
+        },
+      );
+
+    if (platform === "darwin") {
+      const totalMemory = yield* HostProcess.TotalMemoryBytes;
+      yield* spawner.value.spawn(readCommand(0, Math.floor(totalMemory() / 2 / MiB)));
+      return;
+    }
+
+    const available = yield* HostProcess.AvailableMemoryBytes;
+    const count = Math.min(
+      Math.ceil(db.bytes / (4 * MiB)),
+      Math.floor(migrationPrefetchBytes(available()) / (4 * MiB)),
+    );
+    if (count < 1) return;
+    // exitCode scopes each child to its read so a failure stops the other readers before migrations run.
+    const read = Effect.fn("Migrations.readRange")(function* (skip: number) {
+      const code = yield* spawner.value.exitCode(readCommand(skip, count));
+      if (code !== 0) return yield* Effect.fail(code);
+    });
+    return Effect.forEach([0, count, 2 * count, 3 * count], read, {
+      concurrency: "unbounded",
+      discard: true,
+    }).pipe(Effect.ignore);
+  },
+  Effect.catch(() => Effect.undefined),
+);
+
+const makeMigrationLoader = (throughId?: number): Migrator.Loader<never> =>
   Effect.succeed(
     migrationEntries
       .filter(([id]) => throughId === undefined || id <= throughId)
-      .map(([id, name, load]) => [id, name, Effect.promise(() => load())] as const),
+      .map(([id, name, load]) => [id, name, Effect.promise(load)] as const),
   );
 
 const FIRST_V2_MIGRATION_ID = 55;
 const manifestNames = new Map<number, string>(migrationManifest);
 export const BUILD_MIGRATION_HEAD = Math.max(...migrationManifest.map(([id]) => id));
 type MigrationRow = { readonly id: number; readonly name: string };
-
-// Some Tess previews appended the login-sync migrations after 135. Both read-only
-// preflights must recognize the same suffix and schema before a full upgrade can repair it.
-export function historyBeforeLoginSyncPreview(recorded: ReadonlyArray<MigrationRow>) {
-  const last = recorded.at(-1);
-  const consent = last?.id === 137 && last.name === "RequireLoginSyncConsent";
-  const index = recorded.length - (consent ? 2 : 1);
-  const sync = recorded[index];
-  const previous = recorded[index - 1];
-  if (
-    sync?.id !== 136 ||
-    sync.name !== "PeerLinkLoginSync" ||
-    previous?.id !== 135 ||
-    previous.name !== "PeerAutoLinkRevocation" ||
-    new Set(recorded.map(({ id }) => id)).size !== recorded.length
-  )
-    return undefined;
-  return recorded.slice(0, index);
-}
-
-export const loginSyncPreviewSchema = `
-  SELECT 1
-  WHERE EXISTS (SELECT 1 FROM pragma_table_info('peer_environment_links') WHERE name = 'provider_login_sync')
-    AND EXISTS (SELECT 1 FROM pragma_table_info('scheduled_tasks'))
-    AND NOT EXISTS (SELECT 1 FROM pragma_table_info('scheduled_tasks') WHERE name = 'gate_script')
-`;
 
 // A track switch is safe only when this build knows the recorded V2 history. Older
 // databases can have site-local migrations before V2, so those remain warnings.
@@ -468,7 +596,7 @@ export function checkMigrationHistory(
   );
   if (unknown) {
     return {
-      reason: `This Tess build does not support database migration ${unknown.id}_${unknown.name}. Its latest migration is ${BUILD_MIGRATION_HEAD}. Start the build that wrote the database or update to a release that includes this migration.`,
+      reason: `This T3 Code build does not support database migration ${unknown.id}_${unknown.name}. Its latest migration is ${BUILD_MIGRATION_HEAD}. Start the build that wrote the database or update to a release that includes this migration.`,
     };
   }
 
@@ -500,15 +628,11 @@ export const checkMigrations = Effect.fn("checkMigrations")(function* (throughId
   const tables = yield* sql`
     SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'effect_sql_migrations'
   `;
-  if (tables.length === 0) return { latest: 0, preview: false, loginSyncPreview: false };
+  if (tables.length === 0) return { latest: 0, preview: false };
   const recorded = yield* sql<MigrationRow>`
     SELECT migration_id AS id, name FROM effect_sql_migrations ORDER BY migration_id
   `;
-  const beforePreview =
-    throughId === undefined ? historyBeforeLoginSyncPreview(recorded) : undefined;
-  const loginSyncPreview =
-    beforePreview !== undefined && (yield* sql.unsafe(loginSyncPreviewSchema)).length > 0;
-  const result = checkMigrationHistory(loginSyncPreview ? beforePreview : recorded, throughId);
+  const result = checkMigrationHistory(recorded, throughId);
   if (result.reason !== undefined) {
     return yield* new Migrator.MigrationError({ kind: "BadState", message: result.reason });
   }
@@ -521,7 +645,7 @@ export const checkMigrations = Effect.fn("checkMigrations")(function* (throughId
       "Database migration history diverges from this build; recorded migration ids are skipped, not reconciled by name.",
     ).pipe(Effect.annotateLogs({ divergent }));
   }
-  return { latest: result.latest, preview: result.preview, loginSyncPreview };
+  return { latest: result.latest, preview: result.preview };
 });
 
 export const isDatabaseBusy = (cause: unknown) =>
@@ -530,10 +654,20 @@ export const isDatabaseBusy = (cause: unknown) =>
 // Closing a writer can checkpoint a WAL left by a crashed server, even without a single write.
 export const checkDatabaseFile = Effect.fn("checkDatabaseFile")(function* (
   filename: string,
-  options?: { readonly writerWorker: boolean },
+  options?: {
+    readonly writerWorker?: boolean;
+    readonly sqliteClientLayer?: typeof NodeSqliteClient.layer;
+  },
 ) {
+  const clientLayer = options?.sqliteClientLayer ?? NodeSqliteClient.layer;
   yield* checkMigrations().pipe(
-    Effect.provide(NodeSqliteClient.layer({ ...options, filename, readonly: true })),
+    Effect.provide(
+      clientLayer({
+        ...(options?.writerWorker === undefined ? {} : { writerWorker: options.writerWorker }),
+        filename,
+        readonly: true,
+      }),
+    ),
   );
 });
 
@@ -547,34 +681,12 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
   toMigrationInclusive,
 }: RunMigrationsOptions = {}) {
   const progress = yield* Effect.serviceOption(DatabaseMigrationProgress.DatabaseMigrationProgress);
-  const {
-    latest: latestRecordedId,
-    preview,
-    loginSyncPreview,
-  } = yield* checkMigrations(toMigrationInclusive);
+  const { latest: latestRecordedId, preview } = yield* checkMigrations(toMigrationInclusive);
   // The desktop waits past its readiness budget until the finished line follows this one.
   if (preview || latestRecordedId < (toMigrationInclusive ?? BUILD_MIGRATION_HEAD)) {
     yield* Effect.log(DATABASE_MIGRATIONS_STARTED_MESSAGE);
   }
   const previewMigrations = preview ? yield* reconcileV2PreviewMigration() : [];
-  if (loginSyncPreview) {
-    const sql = yield* SqlClient.SqlClient;
-    yield* sql.withTransaction(
-      Effect.gen(function* () {
-        if (!(yield* checkMigrations()).loginSyncPreview) {
-          return yield* new Migrator.MigrationError({
-            kind: "BadState",
-            message: "Database migration history changed during the login sync upgrade.",
-          });
-        }
-        yield* sql`
-        DELETE FROM effect_sql_migrations
-        WHERE (migration_id = 136 AND name = 'PeerLinkLoginSync')
-           OR (migration_id = 137 AND name = 'RequireLoginSyncConsent')
-      `;
-      }),
-    );
-  }
   const pending = migrationEntries.filter(
     ([id]) =>
       id > latestRecordedId && (toMigrationInclusive === undefined || id <= toMigrationInclusive),
@@ -583,23 +695,32 @@ export const runMigrations = Effect.fn("runMigrations")(function* ({
   // restart then resumes after the last finished migration instead of rolling all of them back.
   const executedMigrations: Array<readonly [id: number, name: string]> = [...previewMigrations];
   yield* Effect.gen(function* () {
+    const prefetch =
+      latestRecordedId > 0 && pending.some(([id]) => id === 139 || id === 149 || id === 153)
+        ? yield* migrationPrefetch()
+        : undefined;
     for (const [index, [id, name]] of pending.entries()) {
+      const step = {
+        current: index + 1,
+        total: pending.length,
+        ...(LONG_MIGRATION_IDS.has(id) || (index === 0 && prefetch) ? { long: true } : {}),
+      };
       if (Option.isSome(progress)) {
-        yield* Ref.set(progress.value.current, { current: index + 1, total: pending.length });
+        yield* Ref.set(progress.value.current, step);
       }
       if (latestRecordedId > 0) {
-        yield* Effect.log(
-          `${DATABASE_MIGRATION_PROGRESS_MESSAGE} (${index + 1} of ${pending.length})`,
-        ).pipe(
+        yield* Effect.log(formatDatabaseMigrationProgress(step)).pipe(
           Effect.annotateLogs({
             migration: `${id}_${name}`,
             progress: `${index + 1} of ${pending.length}`,
           }),
         );
       }
+      if (index === 0 && prefetch) yield* prefetch;
       executedMigrations.push(...(yield* run({ loader: makeMigrationLoader(id) })));
     }
   }).pipe(
+    Effect.scoped,
     Effect.ensuring(Option.isSome(progress) ? Ref.set(progress.value.current, null) : Effect.void),
   );
   const migrations = executedMigrations.map(([id, name]) => `${id}_${name}`);

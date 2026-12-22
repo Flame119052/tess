@@ -1,13 +1,6 @@
-import {
-  TESS_INK_THEME,
-  TESS_JADE_THEME,
-  TESS_CLAY_THEME,
-  BUILT_IN_THEMES,
-} from "@t3tools/shared/themePalettes";
 import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
-  getThemeDefinition,
   getThemeColorsForMode,
   getThemeModes,
   getCustomThemes,
@@ -28,6 +21,7 @@ import {
   toCanonicalThemeColor,
   THEME_FILE_VERSION,
   themeIdFromName,
+  withInstalledThemeId,
 } from "./themePalette";
 
 function asHex(value: string): string {
@@ -58,85 +52,47 @@ function contrastRatio(first: string, second: string): number {
   return (lighter + 0.05) / (darker + 0.05);
 }
 
-describe("Tess built-in palettes", () => {
-  it("keeps a stored custom palette that predates a new built-in ID", () => {
-    const save = vi.fn();
-    vi.stubGlobal("window", {
-      localStorage: {
-        setItem: save,
-        getItem: (key: string) =>
-          key === CUSTOM_THEMES_STORAGE_KEY
-            ? JSON.stringify([
-                {
-                  id: "tess-ink",
-                  label: "My ink",
-                  appearance: "light",
-                  colors: { canvas: "#abcdef" },
-                },
-              ])
-            : null,
-      },
-    });
-    invalidateCustomThemes();
-    try {
-      expect(getThemeDefinition("tess-ink")?.label).toBe("My ink");
-      const existing = getCustomThemes()[0]!;
-      const edit = parseThemeFile({
-        version: THEME_FILE_VERSION,
-        id: existing.id,
-        name: "Night shift",
-        appearance: existing.appearance,
-        colors: { canvas: "#010203" },
-      });
-      expect(updateCustomTheme(edit).label).toBe("Night shift");
-      expect(save).toHaveBeenCalledOnce();
-      expect(getThemeDefinition("tess-ink")?.label).toBe("Night shift");
-      expect(() => installCustomTheme({ ...existing, id: "tess-jade" })).toThrow(/reserved/);
-      expect(() => updateCustomTheme({ ...existing, id: "tess-clay" })).toThrow();
-      expect(() =>
-        parseThemeFile({
-          version: THEME_FILE_VERSION,
-          id: "tess-clay",
-          name: "Other ink",
-          appearance: existing.appearance,
-          colors: { canvas: "#010203" },
-        }),
-      ).toThrow(/reserved/);
-    } finally {
-      vi.unstubAllGlobals();
-      invalidateCustomThemes();
-    }
-  });
-  it("puts the three paired palettes first and keeps text readable on their surfaces", () => {
-    const themes = [TESS_INK_THEME, TESS_JADE_THEME, TESS_CLAY_THEME];
-    expect(BUILT_IN_THEMES.slice(0, 3)).toEqual(themes);
-    for (const theme of themes) {
-      for (const mode of ["light", "dark"] as const) {
-        const colors = getThemeColorsForMode(theme, mode)!;
-        for (const background of [
-          colors.canvas,
-          colors.surface,
-          colors.surfaceRaised,
-          colors.sidebar,
-          colors.sidebarRowSelected,
-          colors.messageSurface,
-        ]) {
-          expect(contrastRatio(colors.text, background)).toBeGreaterThanOrEqual(4.5);
-        }
-        expect(contrastRatio(colors.textMuted, colors.canvas)).toBeGreaterThanOrEqual(4.5);
-        expect(contrastRatio(colors.sidebarMutedForeground, colors.sidebar)).toBeGreaterThanOrEqual(
-          4.5,
-        );
-        expect(contrastRatio(colors.accentForeground, colors.accent)).toBeGreaterThanOrEqual(4.5);
-      }
-    }
-  });
-});
-
 describe("theme files", () => {
   it("gives canonically equivalent names the same id", () => {
     expect(themeIdFromName("Cafe\u0301 Noir")).toBe(themeIdFromName("Caf\u00e9 Noir"));
     expect(themeIdFromName("\u30c6\u3099\u30de")).toBe(themeIdFromName("\u30c7\u30de"));
+  });
+
+  it("keeps names that differ only outside Latin script apart", () => {
+    expect(themeIdFromName("Caf\u00e9 Noir")).toBe("caf-noir");
+    expect(themeIdFromName("Tokyo \u591c")).toMatch(/^theme-[a-z0-9]+-tokyo$/);
+    expect(themeIdFromName("Tokyo \u591c")).not.toBe(themeIdFromName("Tokyo \u671d"));
+    expect(themeIdFromName("Tokyo Modern High Contrast Midnight Blue \u591c (1)")).toMatch(
+      /^[a-z0-9-]{1,48}(?<=-1)$/,
+    );
+  });
+
+  it("matches a renumbered id to the installed theme only by old id and name", () => {
+    const theme = (name: string, id?: string) =>
+      parseThemeFile({
+        version: THEME_FILE_VERSION,
+        ...(id ? { id } : {}),
+        name,
+        appearance: "dark",
+        colors: { accent: "#3366ff" },
+      });
+    const imported = theme("Tokyo \u591c");
+    const installed = theme("Tokyo \u591c", "tokyo");
+
+    expect(withInstalledThemeId(imported, [installed]).id).toBe("tokyo");
+    expect(withInstalledThemeId(imported, [theme("Tokyo \u671d", "tokyo")])).toBe(imported);
+    expect(withInstalledThemeId(imported, [theme("Tokyo \u591c", "studio")])).toBe(imported);
+    expect(withInstalledThemeId(imported, [installed, imported])).toBe(imported);
+
+    const explicit = theme("Tokyo \u591c", "nightfall");
+    expect(withInstalledThemeId(explicit, [installed])).toBe(explicit);
+    const latin = theme("Nightfall");
+    expect(withInstalledThemeId(latin, [theme("Nightfall", "studio-night"), latin])).toBe(latin);
+
+    const reserved = theme("Dark \u591c");
+    expect(withInstalledThemeId(reserved, [theme("Dark \u591c", "dark-vscode")]).id).toBe(
+      "dark-vscode",
+    );
   });
 
   it("derives readable, distinctive vivid palettes from exact seeds", () => {

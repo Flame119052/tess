@@ -4,23 +4,28 @@ import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
-import type { HttpClientError } from "effect/http";
 import { HttpClient, HttpClientRequest } from "effect/http";
+import * as HttpClientError from "effect/http/HttpClientError";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
-import type { PlatformError } from "effect/PlatformError";
+import * as PlatformError from "effect/PlatformError";
+import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
 import * as ServerConfig from "../config.ts";
+import { UNTRUSTED_CERTIFICATE_CODES } from "../httpClientErrors.ts";
 import { expandHomePath } from "../os-jank.ts";
 import type { SpeechModel } from "./model.ts";
 
 /** `filename` is the path inside the Hugging Face repository; `url` replaces that source. */
-export type ModelFile = Pick<SpeechModel, "id" | "filename" | "revision" | "size" | "sha256"> & {
+export type ModelFile = Pick<
+  SpeechModel,
+  "id" | "filename" | "revision" | "size" | "sha256" | "superseded"
+> & {
   readonly url?: string;
 };
 
@@ -35,6 +40,73 @@ class SpeechModelDownloadError extends Schema.TaggedError<SpeechModelDownloadErr
   override get message(): string {
     return `Speech model download failed: ${this.reason}${this.status === undefined ? "" : ` ${this.status}`}.`;
   }
+}
+
+const isSpeechModelDownloadError = Schema.is(SpeechModelDownloadError);
+
+// Node's fetch wraps TLS and socket error codes inside generic TypeErrors.
+function nodeErrorCode(cause: unknown): string | undefined {
+  let current = cause;
+  for (let depth = 0; depth < 4 && current !== undefined && current !== null; depth += 1) {
+    if (
+      Predicate.hasProperty(current, "code") &&
+      typeof current.code === "string" &&
+      /^[A-Z0-9_]{1,64}$/.test(current.code)
+    ) {
+      return current.code;
+    }
+    current = Predicate.hasProperty(current, "cause") ? current.cause : undefined;
+  }
+  return undefined;
+}
+
+/**
+ * Bounded user-facing detail for a model download failure. Keeps URLs, headers,
+ * paths, and raw defect text out of HTTP error responses.
+ */
+export function describeSpeechModelDownloadFailure(error: unknown): string | undefined {
+  if (isSpeechModelDownloadError(error)) {
+    switch (error.reason) {
+      case "status":
+        return error.status === undefined
+          ? "The model download server rejected the request."
+          : `The model download server answered with HTTP ${error.status}.`;
+      case "verification":
+        return "The downloaded model failed integrity verification. Try downloading it again.";
+      case "size":
+      case "range":
+        return "The model download returned unexpected data. Try downloading it again.";
+    }
+  }
+  if (HttpClientError.isHttpClientError(error)) {
+    const reason = error.reason;
+    if (reason._tag === "StatusCodeError") {
+      return `The model download server answered with HTTP ${reason.response.status}.`;
+    }
+    if (reason._tag === "TransportError") {
+      const code = nodeErrorCode(reason.cause);
+      if (code !== undefined && UNTRUSTED_CERTIFICATE_CODES.has(code)) {
+        return `The model download's TLS certificate is not trusted (${code}). If this environment uses a proxy or private CA, set NODE_USE_SYSTEM_CA=1 or add the CA to NODE_EXTRA_CA_CERTS and restart.`;
+      }
+      if (code !== undefined) return `Could not reach the model download server (${code}).`;
+      return "Could not reach the model download server. Check this environment's connection and try again.";
+    }
+    if (reason._tag === "DecodeError") {
+      const code = nodeErrorCode(reason.cause);
+      return code === undefined
+        ? "The model download connection was interrupted. Try downloading it again."
+        : `The model download connection was interrupted (${code}). Try downloading it again.`;
+    }
+  }
+  if (PlatformError.isPlatformError(error) && error.reason.module === "FileSystem") {
+    const code = nodeErrorCode(error.reason.cause);
+    if (code === "ENOSPC") return "Not enough disk space on this environment to save the model.";
+    if (code === "EROFS") return "The model directory on this environment is read-only.";
+    if (code === "EACCES" || code === "EPERM" || error.reason._tag === "PermissionDenied") {
+      return "This environment does not have permission to write the model file.";
+    }
+  }
+  return undefined;
 }
 
 type SpeechModelDownloadProgress = {
@@ -55,7 +127,7 @@ export class SpeechModelStore extends Context.Service<
       progress?: SpeechModelDownloadProgress,
     ) => Effect.Effect<
       string,
-      SpeechModelDownloadError | PlatformError | HttpClientError.HttpClientError
+      SpeechModelDownloadError | PlatformError.PlatformError | HttpClientError.HttpClientError
     >;
     /**
      * Installs catalog files already on this machine as symlinks, never copies.
@@ -64,11 +136,11 @@ export class SpeechModelStore extends Context.Service<
     readonly link: (
       models: ReadonlyArray<ModelFile>,
       source: string,
-    ) => Effect.Effect<ReadonlyArray<ModelFile>, PlatformError>;
+    ) => Effect.Effect<ReadonlyArray<ModelFile>, PlatformError.PlatformError>;
     /** The outside file a linked model points at. */
     readonly linkedFrom: (model: ModelFile) => Effect.Effect<string | undefined>;
     /** Removes T3 Code's file or link; a linked file itself is left in place. */
-    readonly remove: (model: ModelFile) => Effect.Effect<void, PlatformError>;
+    readonly remove: (model: ModelFile) => Effect.Effect<void, PlatformError.PlatformError>;
   }
 >()("t3/speech/SpeechModelStore") {}
 
@@ -101,7 +173,7 @@ const make = Effect.gen(function* () {
       : platform === "win32"
         ? [path.join(home, "AppData", "Roaming")]
         : [path.join(home, ".local", "share"), path.join(home, ".config")];
-  // Where the Hugging Face cache, Handy, and Hex keep these same pinned files.
+  // Where the Hugging Face cache and Handy keep these same pinned files.
   const knownCopies = (model: ModelFile) => [
     path.join(
       home,
@@ -113,19 +185,20 @@ const make = Effect.gen(function* () {
       model.revision,
       model.filename,
     ),
-    ...appDataDirectories.map((appData) => path.join(appData, "hex", "models", model.filename)),
     ...appDataDirectories.map((appData) =>
       path.join(appData, "com.pais.handy", "models", path.basename(model.filename)),
     ),
   ];
   // Files whose digest failed, by identity, so status polls stop calling them ready.
   const corrupt = new Map<string, string>();
-  // Models the user explicitly unlinked/removed in this session stay unlinked until downloaded/linked again.
-  const suppressedAutoLink = new Set<string>();
+
+  // An installed file may be the current one or one an earlier catalog shipped; its size tells which.
+  const fileVersion = (model: ModelFile, size: number) =>
+    [model, ...(model.superseded ?? [])].find((version) => version.size === size);
 
   const identity = (model: ModelFile, info: FileSystem.File.Info) =>
     [
-      model.sha256,
+      fileVersion(model, Number(info.size))?.sha256,
       info.size,
       Option.getOrUndefined(info.mtime)?.getTime(),
       info.dev,
@@ -137,17 +210,17 @@ const make = Effect.gen(function* () {
   const expectedFile = (model: ModelFile, file: string) =>
     statFile(file).pipe(
       Effect.map((info) =>
-        info?.type === "File" && Number(info.size) === model.size ? info : undefined,
+        info?.type === "File" && fileVersion(model, Number(info.size)) ? info : undefined,
       ),
     );
 
   const digestMatches = Effect.fn("SpeechModelStore.digest")(
-    function* (model: ModelFile, file: string) {
+    function* (sha256: string, file: string) {
       const hash = NodeCrypto.createHash("sha256");
       yield* fs
         .stream(file)
         .pipe(Stream.runForEach((chunk) => Effect.sync(() => void hash.update(chunk))));
-      return hash.digest("hex") === model.sha256;
+      return hash.digest("hex") === sha256;
     },
     Effect.orElseSucceed(() => false),
   );
@@ -167,7 +240,7 @@ const make = Effect.gen(function* () {
       .pipe(Effect.orElseSucceed(() => undefined));
     if (recorded === marker) return file;
     onVerificationStart?.();
-    const valid = yield* digestMatches(model, file);
+    const valid = yield* digestMatches(fileVersion(model, Number(info.size))!.sha256, file);
     if (!valid) corrupt.set(file, marker);
     const current = yield* expectedFile(model, file);
     if (!valid || !current || identity(model, current) !== marker) return undefined;
@@ -244,12 +317,18 @@ const make = Effect.gen(function* () {
 
   const link: SpeechModelStore["Service"]["link"] = Effect.fn("SpeechModelStore.link")(
     function* (models, source) {
-      const root = path.resolve(
-        yield* expandHomePath(source.trim()).pipe(
+      const resolve = (input: string) =>
+        expandHomePath(input).pipe(
+          Effect.map((expanded) => path.resolve(expanded)),
           Effect.provideService(Path.Path, path),
           Effect.provideService(HostProcess.HomeDirectory, home),
-        ),
-      );
+        );
+      const literal = yield* resolve(source);
+      // A pasted path often carries stray edge whitespace; a name that really has it wins.
+      const root =
+        (yield* statFile(literal)) || source.trim() === source
+          ? literal
+          : yield* resolve(source.trim());
       yield* fs.makeDirectory(directory, { recursive: true });
       // By file, since several files can come from one repository.
       const linked = new Set<ModelFile>();
@@ -261,7 +340,7 @@ const make = Effect.gen(function* () {
           if ((yield* realPath(file)) === (yield* realPath(finalPath))) continue;
           if (yield* verifiedPath(model, finalPath)) continue;
           const hashed = yield* expectedFile(model, file);
-          if (!hashed || !(yield* digestMatches(model, file))) continue;
+          if (!hashed || !(yield* digestMatches(model.sha256, file))) continue;
           // Staged then renamed, so a failed link never removes the file already installed.
           const staged = `${finalPath}.${yield* random.uuidV4()}.part`;
           // Windows grants symlinks only to privileged accounts; a hard link also shares the bytes.
@@ -286,35 +365,15 @@ const make = Effect.gen(function* () {
             .writeFileString(`${finalPath}.verified`, marker, { mode: 0o600 })
             .pipe(Effect.ignore);
           linked.add(model);
-          suppressedAutoLink.delete(model.id);
         }
       }
       return [...linked];
     },
   );
 
-  // Auto-links a verified local copy (e.g. from Hex, Handy, or HF cache) when nothing is installed yet.
-  const autoLinkKnownCopy = Effect.fn("SpeechModelStore.autoLinkKnownCopy")(function* (
-    model: ModelFile,
-  ) {
-    if (suppressedAutoLink.has(model.id)) return;
-    const finalPath = modelPath(model);
-    if (yield* statFile(finalPath)) return;
-    for (const copy of knownCopies(model)) {
-      const info = yield* expectedFile(model, copy);
-      if (!info) continue;
-      const marker = identity(model, info);
-      if (corrupt.get(copy) === marker) continue;
-      const linked = yield* link([model], copy).pipe(Effect.orElseSucceed(() => []));
-      if (linked.length > 0) return;
-      corrupt.set(copy, marker);
-    }
-  });
-
   const download: SpeechModelStore["Service"]["download"] = Effect.fn("SpeechModelStore.download")(
     function* (model, progress = {}) {
       yield* Effect.annotateCurrentSpan({ modelId: model.id });
-      suppressedAutoLink.delete(model.id);
       const finalPath = modelPath(model);
       yield* fs.makeDirectory(directory, { recursive: true });
       if (yield* verifiedPath(model, finalPath, progress.onVerificationStart)) return finalPath;
@@ -328,10 +387,15 @@ const make = Effect.gen(function* () {
         model.url ??
         `https://huggingface.co/${model.id}/resolve/${model.revision}/${model.filename}`;
       return yield* Effect.gen(function* () {
-        for (let attempt = 1; attempt <= DOWNLOAD_ATTEMPTS; attempt += 1) {
+        // Transport and disk failures resume from the partial file; a bad response does not.
+        // Only attempts that receive nothing count against the budget.
+        for (let failures = 0; ;) {
           const offset = Number((yield* statFile(partialPath))?.size ?? 0);
           if (offset === model.size) break;
-          // Transport and disk failures resume from the partial file; a bad response does not.
+          if (offset > model.size) {
+            yield* fs.remove(partialPath, { force: true });
+            continue;
+          }
           const downloaded = yield* fetchInto(
             model,
             url,
@@ -340,15 +404,20 @@ const make = Effect.gen(function* () {
             progress.onProgress,
           ).pipe(
             Effect.catchIf(
-              (error) => attempt < DOWNLOAD_ATTEMPTS && error._tag !== "SpeechModelDownloadError",
-              () => Effect.succeed(-1),
+              (error) => error._tag !== "SpeechModelDownloadError",
+              (error) => Effect.succeed(error),
             ),
           );
           if (downloaded === model.size) break;
+          const received = Number((yield* statFile(partialPath))?.size ?? 0);
+          failures = received > offset ? 0 : failures + 1;
+          if (failures < DOWNLOAD_ATTEMPTS) continue;
+          if (typeof downloaded === "number") break;
+          return yield* downloaded;
         }
         progress.onVerificationStart?.();
         const complete = yield* expectedFile(model, partialPath);
-        if (!complete || !(yield* digestMatches(model, partialPath)))
+        if (!complete || !(yield* digestMatches(model.sha256, partialPath)))
           return yield* new SpeechModelDownloadError({ modelId: model.id, reason: "verification" });
         yield* fs.rename(partialPath, finalPath);
         yield* fs.remove(`${finalPath}.source`, { force: true }).pipe(Effect.ignore);
@@ -358,7 +427,14 @@ const make = Effect.gen(function* () {
           .writeFileString(`${finalPath}.verified`, identity(model, info), { mode: 0o600 })
           .pipe(Effect.ignore);
         return finalPath;
-      }).pipe(Effect.onError(() => fs.remove(partialPath, { force: true }).pipe(Effect.ignore)));
+      }).pipe(
+        // Bytes that do not match the catalog are discarded; an error status keeps them.
+        Effect.tapError((error) =>
+          error._tag === "SpeechModelDownloadError" && error.reason !== "status"
+            ? fs.remove(partialPath, { force: true }).pipe(Effect.ignore)
+            : Effect.void,
+        ),
+      );
     },
   );
 
@@ -370,22 +446,23 @@ const make = Effect.gen(function* () {
         Effect.orElseSucceed(() => undefined),
       ),
     ),
-    isReady: Effect.fn("SpeechModelStore.isReady")(function* (model) {
-      yield* autoLinkKnownCopy(model);
-      const info = yield* expectedFile(model, modelPath(model));
-      return info !== undefined && corrupt.get(modelPath(model)) !== identity(model, info);
-    }),
-    installedPath: Effect.fn("SpeechModelStore.installedPath")(function* (model) {
-      yield* autoLinkKnownCopy(model);
-      return yield* verifiedPath(model, modelPath(model));
-    }),
+    isReady: Effect.fn("SpeechModelStore.isReady")((model) =>
+      expectedFile(model, modelPath(model)).pipe(
+        Effect.map(
+          (info) => info !== undefined && corrupt.get(modelPath(model)) !== identity(model, info),
+        ),
+      ),
+    ),
+    installedPath: Effect.fn("SpeechModelStore.installedPath")((model) =>
+      verifiedPath(model, modelPath(model)),
+    ),
     download,
     remove: Effect.fn("SpeechModelStore.remove")(function* (model) {
-      suppressedAutoLink.add(model.id);
       const file = modelPath(model);
       yield* fs.remove(file, { force: true });
       yield* fs.remove(`${file}.verified`, { force: true });
       yield* fs.remove(`${file}.source`, { force: true });
+      yield* fs.remove(`${file}.part`, { force: true });
     }),
   });
 });

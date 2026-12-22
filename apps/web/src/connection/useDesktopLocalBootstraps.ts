@@ -12,23 +12,12 @@ const DESKTOP_LOCAL_BOOTSTRAP_POLL_MS = 2_000;
  * a successful empty read clears it. The reader returns the same array while
  * nothing changed, so an unchanged poll notifies no one.
  */
-const EMPTY_BOOTSTRAPS: ReadonlyArray<DesktopEnvironmentBootstrap> = Object.freeze([]);
-
-export const desktopLocalBootstrapsAtom = Atom.make((get) => {
-  if (typeof window === "undefined" || window.desktopBridge === undefined) return EMPTY_BOOTSTRAPS;
-  const read = () => get.setSelf(readDesktopSecondaryBootstraps());
-  const interval = setInterval(() => {
-    if (typeof document !== "undefined" && document.hidden) return;
-    read();
-  }, DESKTOP_LOCAL_BOOTSTRAP_POLL_MS);
-  const onVisibilityChange = () => {
-    if (typeof document === "undefined" || !document.hidden) read();
-  };
-  document.addEventListener("visibilitychange", onVisibilityChange);
-  get.addFinalizer(() => {
-    clearInterval(interval);
-    document.removeEventListener("visibilitychange", onVisibilityChange);
-  });
+const desktopLocalBootstrapsAtom = Atom.make((get) => {
+  const interval = setInterval(
+    () => get.setSelf(readDesktopSecondaryBootstraps()),
+    DESKTOP_LOCAL_BOOTSTRAP_POLL_MS,
+  );
+  get.addFinalizer(() => clearInterval(interval));
   return readDesktopSecondaryBootstraps();
 }).pipe(Atom.withLabel("desktop-local-bootstraps"));
 

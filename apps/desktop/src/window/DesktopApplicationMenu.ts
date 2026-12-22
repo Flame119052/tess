@@ -4,6 +4,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
+import { desktopDownloadPage } from "@t3tools/shared/cliRelease";
 import type { DesktopUpdateChannel } from "@t3tools/contracts";
 import * as Electron from "electron";
 import { msg } from "gt-i18n";
@@ -85,27 +86,64 @@ const trackLabel = (channel: DesktopUpdateChannel) =>
 const checkForUpdatesFromMenu = Effect.gen(function* () {
   const updates = yield* DesktopUpdates.DesktopUpdates;
   const electronDialog = yield* ElectronDialog.ElectronDialog;
-  const result = yield* updates.check("menu");
-  const updateState = result.state;
+  let updateState = (yield* updates.check("menu")).state;
+  while (updateState.status === "downloaded") {
+    const version = updateState.downloadedVersion ?? updateState.availableVersion;
+    const { response } = yield* electronDialog.showMessageBox({
+      type: "info",
+      title: m(msg("Update ready")),
+      message:
+        version === null
+          ? m(msg("A new version of T3 Code is ready to install."))
+          : m(msg`T3 Code ${{ version }} is ready to install.`),
+      detail: m(msg("T3 Code will restart to install it. Any running tasks will be interrupted.")),
+      buttons: [m(msg({ context: "button, restarts the app" })`Restart`), m(msg("Later"))],
+      defaultId: 0,
+      cancelId: 1,
+    });
+    if (response !== 0) return;
+    if (version === null) return yield* updates.install.pipe(Effect.asVoid);
+    const result = yield* updates.installPrepared(version);
+    if (result.accepted || result.state.downloadedVersion === version) return;
+    updateState = result.state;
+  }
 
   if (updateState.status === "up-to-date") {
     yield* electronDialog.showMessageBox({
       type: "info",
       title: m(msg("You're up to date!")),
       message: m(
-        msg`Tess ${{ version: updateState.currentVersion }} is currently the newest version available.`,
+        msg`T3 Code ${{ version: updateState.currentVersion }} is currently the newest version available.`,
       ),
       buttons: [m(msg("OK"))],
     });
+  } else if (updateState.status === "manual" && updateState.availableVersion) {
+    const { response } = yield* electronDialog.showMessageBox({
+      type: "info",
+      title: m(msg("Manual update required")),
+      message: m(msg`T3 Code ${{ version: updateState.availableVersion }} is available.`),
+      detail: m(
+        msg(
+          "This copy can’t install updates. Run the AppImage directly or install the .deb on Ubuntu or Debian.",
+        ),
+      ),
+      buttons: [m(msg("Open downloads")), m(msg("Later"))],
+      defaultId: 0,
+      cancelId: 1,
+    });
+    if (response === 0) {
+      const shell = yield* ElectronShell.ElectronShell;
+      yield* shell.openExternal(desktopDownloadPage(updateState.channel));
+    }
   } else if (updateState.status === "available") {
     const { response } = yield* electronDialog.showMessageBox({
       type: "info",
       title: m(msg("Update available")),
       message:
         updateState.availableVersion === null
-          ? m(msg("A new version of Tess is available."))
-          : m(msg`Tess ${{ version: updateState.availableVersion }} is available.`),
-      detail: m(msg`You're running Tess ${{ version: updateState.currentVersion }}.`),
+          ? m(msg("A new version of T3 Code is available."))
+          : m(msg`T3 Code ${{ version: updateState.availableVersion }} is available.`),
+      detail: m(msg`You're running T3 Code ${{ version: updateState.currentVersion }}.`),
       buttons: [m(msg({ context: "button, downloads an app update" })`Download`), m(msg("Later"))],
       defaultId: 0,
       cancelId: 1,
@@ -117,25 +155,10 @@ const checkForUpdatesFromMenu = Effect.gen(function* () {
       title: m(msg("Update downloading")),
       message:
         updateState.availableVersion === null
-          ? m(msg("A new version of Tess is already downloading."))
-          : m(msg`Tess ${{ version: updateState.availableVersion }} is already downloading.`),
+          ? m(msg("A new version of T3 Code is already downloading."))
+          : m(msg`T3 Code ${{ version: updateState.availableVersion }} is already downloading.`),
       buttons: [m(msg("OK"))],
     });
-  } else if (updateState.status === "downloaded") {
-    const version = updateState.downloadedVersion ?? updateState.availableVersion;
-    const { response } = yield* electronDialog.showMessageBox({
-      type: "info",
-      title: m(msg("Update ready")),
-      message:
-        version === null
-          ? m(msg("A new version of Tess is ready to install."))
-          : m(msg`Tess ${{ version }} is ready to install.`),
-      detail: m(msg("Tess will restart to install it. Any running tasks will be interrupted.")),
-      buttons: [m(msg({ context: "button, restarts the app" })`Restart`), m(msg("Later"))],
-      defaultId: 0,
-      cancelId: 1,
-    });
-    if (response === 0) yield* updates.install;
   } else if (updateState.status === "error") {
     yield* electronDialog.showMessageBox({
       type: "warning",
@@ -206,12 +229,9 @@ export const make = Effect.gen(function* () {
   };
 
   const configure = Effect.gen(function* () {
-    const currentSettings = yield* settings.get;
-    const saved = currentSettings.customFrontend;
+    const saved = (yield* settings.get).customFrontend;
     const active = frontend.current() !== undefined;
     const source = saved && ("server" in saved ? saved.server : saved.directory);
-    const sourceLabel =
-      source && saved?.commitSha ? `${source} · ${saved.commitSha.slice(0, 7)}` : source;
     const chooseFrontend = pickCustomFrontend(
       settings.get.pipe(Effect.map((current) => current.customFrontend)),
       frontend.choose,
@@ -243,18 +263,6 @@ export const make = Effect.gen(function* () {
     };
     const mainContentsClick = (command: DesktopWindow.MainWindowContentsCommand) => () => {
       runMenuEffect(command, runMainContentsCommand(command));
-    };
-    const toggleVerboseServerLogsClick = () => {
-      runMenuEffect(
-        "toggle-verbose-server-logs",
-        Effect.gen(function* () {
-          const enabled = !(yield* settings.get).verboseServerLogs;
-          yield* settings.setVerboseServerLogs(enabled);
-          // Rebuild so the checkbox reflects the saved value. The level itself applies
-          // when the backend next starts.
-          yield* Effect.sync(() => runFork(configure));
-        }),
-      );
     };
     const template: Electron.MenuItemConstructorOptions[] = [];
 
@@ -379,9 +387,9 @@ export const make = Effect.gen(function* () {
             label: m(msg("Use Custom Frontend…")),
             click: () => runMenuEffect("use-custom-frontend", chooseFrontend),
           },
-          ...(sourceLabel
+          ...(source
             ? [
-                { label: sourceLabel.replaceAll("&", "&&"), enabled: false },
+                { label: source.replaceAll("&", "&&"), enabled: false },
                 ...(!active
                   ? [{ label: m(msg("Saved frontend unavailable")), enabled: false }]
                   : []),
@@ -393,12 +401,6 @@ export const make = Effect.gen(function* () {
                 },
               ]
             : []),
-          {
-            label: m(msg("Verbose server logs (applies on restart)")),
-            type: "checkbox",
-            checked: currentSettings.verboseServerLogs,
-            click: toggleVerboseServerLogsClick,
-          },
           { type: "separator" },
           { label: m(msg("Actual Size")), accelerator: "CmdOrCtrl+0", click: zoomClick("reset") },
           { label: m(msg("Zoom In")), accelerator: "CmdOrCtrl+=", click: zoomClick("in") },
@@ -447,13 +449,20 @@ export const make = Effect.gen(function* () {
         role: "windowMenu",
         label: m(msg({ context: "menu bar title" })`Window`),
         submenu: [
-          { role: "minimize", label: m(msg({ context: "Window menu item" })`Minimize`) },
-          {
-            role: "zoom",
-            label: m(msg({ context: "Window menu item, resizes the window" })`Zoom`),
-          },
+          // The minimize role registers Ctrl+M off macOS, taking it from user keybindings.
+          environment.platform === "darwin"
+            ? { role: "minimize", label: m(msg({ context: "Window menu item" })`Minimize`) }
+            : {
+                label: m(msg({ context: "Window menu item" })`Minimize`),
+                click: (_item, window) => window?.minimize(),
+              },
+          // Electron's zoom role does nothing off macOS.
           ...(environment.platform === "darwin"
             ? [
+                {
+                  role: "zoom" as const,
+                  label: m(msg({ context: "Window menu item, resizes the window" })`Zoom`),
+                },
                 { type: "separator" as const },
                 { role: "front" as const, label: m(msg("Bring All to Front")) },
               ]

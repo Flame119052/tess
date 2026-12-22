@@ -8,11 +8,6 @@ import * as NetService from "@t3tools/shared/Net";
 import { resolveGitWorktreePath, resolveWorktreeT3Home } from "@t3tools/shared/devHome";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { resolveSpawnCommand } from "@t3tools/shared/shell";
-import {
-  deleteTessEnvAliases,
-  readTessEnv,
-  withTessEnvAliases,
-} from "@t3tools/shared/tessEnvironment";
 import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -80,7 +75,7 @@ function backendLoopbackHost(host: string | undefined): string {
 }
 
 export const DEFAULT_T3_HOME = Effect.map(Effect.service(Path.Path), (path) =>
-  path.join(NodeOS.homedir(), ".tess"),
+  path.join(NodeOS.homedir(), ".t3"),
 );
 
 const MODE_ARGS = {
@@ -345,23 +340,21 @@ export const createDevRunnerEnv = Effect.fn("dev-runner.createDevRunnerEnv")(fun
   const path = yield* Path.Path;
   // The server stores an explicit home's state in userdata, which for ~/.t3 is the live
   // install. Left implicit, dev state goes to ~/.t3/dev.
-  const homeDirectory = yield* HostProcess.HomeDirectory;
-  const isLiveHome = [".tess", ".t3"].some(
-    (homeName) => resolvedBaseDir === path.join(homeDirectory, homeName),
-  );
+  const isLiveHome = resolvedBaseDir === path.join(yield* HostProcess.HomeDirectory, ".t3");
   if (configuredBaseDir !== undefined && !isLiveHome) {
     output.T3CODE_HOME = resolvedBaseDir;
   } else {
-    deleteTessEnvAliases(output, "T3CODE_HOME");
+    delete output.T3CODE_HOME;
   }
 
   // Managed T3 service shells leak launcher variables that make dev servers fail version checks.
   // Dev-runner servers are never launcher-managed (serviceLauncherClient.ts resolveStartup).
   delete output.T3_SERVICE_LAUNCHER_CONTEXT;
-  deleteTessEnvAliases(output, "T3_BOOT_SERVICE_UNIT");
+  delete output.T3_BOOT_SERVICE_UNIT;
 
   // Each worktree has its own state, so a dev server would count as a new
   // install of the developer's real accounts. Set it explicitly to opt in.
+  output.T3CODE_TELEMETRY_ENABLED = baseEnv.T3CODE_TELEMETRY_ENABLED ?? "false";
 
   if (!isDesktopMode) {
     output.T3CODE_PORT = String(serverPort);
@@ -380,9 +373,9 @@ export const createDevRunnerEnv = Effect.fn("dev-runner.createDevRunnerEnv")(fun
       // single-origin mode.
       output.T3CODE_SINGLE_ORIGIN_DEV = "1";
     } else {
-      output.VITE_HTTP_URL = `http://localhost:${serverPort}`;
-      output.VITE_WS_URL = `ws://localhost:${serverPort}`;
-      deleteTessEnvAliases(output, "T3CODE_SINGLE_ORIGIN_DEV");
+      output.VITE_HTTP_URL = `http://${backendLoopbackHost(host)}:${serverPort}`;
+      output.VITE_WS_URL = `ws://${backendLoopbackHost(host)}:${serverPort}`;
+      delete output.T3CODE_SINGLE_ORIGIN_DEV;
     }
   } else {
     output.T3CODE_PORT = String(serverPort);
@@ -390,18 +383,18 @@ export const createDevRunnerEnv = Effect.fn("dev-runner.createDevRunnerEnv")(fun
     output.VITE_WS_URL = `ws://${DESKTOP_DEV_LOOPBACK_HOST}:${serverPort}`;
     // Desktop pins the renderer to loopback on purpose; an ambient marker
     // must not make Vite drop those URLs.
-    deleteTessEnvAliases(output, "T3CODE_SINGLE_ORIGIN_DEV");
-    deleteTessEnvAliases(output, "T3CODE_MODE");
-    deleteTessEnvAliases(output, "T3CODE_NO_BROWSER");
-    deleteTessEnvAliases(output, "T3CODE_DEV_AUTH_TOKEN");
+    delete output.T3CODE_SINGLE_ORIGIN_DEV;
+    delete output.T3CODE_MODE;
+    delete output.T3CODE_NO_BROWSER;
+    delete output.T3CODE_DEV_AUTH_TOKEN;
   }
 
   // Agent shells inherit the parent T3 server's bind settings; only --host widens the dev server.
-  deleteTessEnvAliases(output, "T3CODE_LAN");
+  delete output.T3CODE_LAN;
   if (!isDesktopMode && host !== undefined) {
     output.T3CODE_HOST = host;
   } else {
-    deleteTessEnvAliases(output, "T3CODE_HOST");
+    delete output.T3CODE_HOST;
   }
 
   if (!isDesktopMode) {
@@ -411,31 +404,31 @@ export const createDevRunnerEnv = Effect.fn("dev-runner.createDevRunnerEnv")(fun
   if (autoBootstrapProjectFromCwd !== undefined) {
     output.T3CODE_AUTO_BOOTSTRAP_PROJECT_FROM_CWD = autoBootstrapProjectFromCwd ? "1" : "0";
   } else {
-    deleteTessEnvAliases(output, "T3CODE_AUTO_BOOTSTRAP_PROJECT_FROM_CWD");
+    delete output.T3CODE_AUTO_BOOTSTRAP_PROJECT_FROM_CWD;
   }
 
   if (logWebSocketEvents !== undefined) {
     output.T3CODE_LOG_WS_EVENTS = logWebSocketEvents ? "1" : "0";
   } else {
-    deleteTessEnvAliases(output, "T3CODE_LOG_WS_EVENTS");
+    delete output.T3CODE_LOG_WS_EVENTS;
   }
 
   if (mode === "dev") {
     output.T3CODE_MODE = "web";
-    deleteTessEnvAliases(output, "T3CODE_DESKTOP_WS_URL");
+    delete output.T3CODE_DESKTOP_WS_URL;
   }
 
   if (mode === "dev:server" || mode === "dev:web") {
     output.T3CODE_MODE = "web";
-    deleteTessEnvAliases(output, "T3CODE_DESKTOP_WS_URL");
+    delete output.T3CODE_DESKTOP_WS_URL;
   }
 
   if (isDesktopMode) {
     output.HOST = DESKTOP_DEV_LOOPBACK_HOST;
-    deleteTessEnvAliases(output, "T3CODE_DESKTOP_WS_URL");
+    delete output.T3CODE_DESKTOP_WS_URL;
   }
 
-  return withTessEnvAliases(output) as NodeJS.ProcessEnv;
+  return output;
 });
 
 function portPairForOffset(offset: number): {
@@ -574,7 +567,7 @@ export const findFirstAvailableOffset = Effect.fn("dev-runner.findFirstAvailable
 interface ResolveModePortOffsetsInput<R = NetService.NetService> {
   readonly mode: DevMode;
   readonly startOffset: number;
-  readonly hasExplicitServerPort: boolean;
+  readonly explicitServerPort: number | undefined;
   readonly hasExplicitDevUrl: boolean;
   readonly checkPortAvailability?: PortAvailabilityCheck<R>;
 }
@@ -584,7 +577,7 @@ export const resolveModePortOffsets = Effect.fn("dev-runner.resolveModePortOffse
 >({
   mode,
   startOffset,
-  hasExplicitServerPort,
+  explicitServerPort,
   hasExplicitDevUrl,
   checkPortAvailability,
 }: ResolveModePortOffsetsInput<R>): Effect.fn.Return<
@@ -610,7 +603,7 @@ export const resolveModePortOffsets = Effect.fn("dev-runner.resolveModePortOffse
   }
 
   if (mode === "dev:server") {
-    if (hasExplicitServerPort) {
+    if (explicitServerPort !== undefined) {
       return { serverOffset: startOffset, webOffset: startOffset };
     }
 
@@ -625,9 +618,11 @@ export const resolveModePortOffsets = Effect.fn("dev-runner.resolveModePortOffse
 
   const sharedOffset = yield* findFirstAvailableOffset({
     startOffset,
-    requireServerPort: !hasExplicitServerPort,
+    requireServerPort: explicitServerPort === undefined,
     requireWebPort: !hasExplicitDevUrl,
-    checkPortAvailability: checkPort,
+    // Both ports can still be free while probing, before the backend binds.
+    checkPortAvailability: (port, role) =>
+      role === "web" && port === explicitServerPort ? Effect.succeed(false) : checkPort(port, role),
   });
 
   return { serverOffset: sharedOffset, webOffset: sharedOffset };
@@ -681,10 +676,7 @@ const prepareFirstStart = Effect.fn("dev-runner.prepareFirstStart")(function* (i
         );
       }
     }
-    const homeDirectory = yield* HostProcess.HomeDirectory;
-    const tessSource = path.join(homeDirectory, ".tess", "userdata", "statev2.sqlite");
-    const legacySource = path.join(homeDirectory, ".t3", "userdata", "statev2.sqlite");
-    const source = (yield* exists(tessSource)) ? tessSource : legacySource;
+    const source = path.join(yield* HostProcess.HomeDirectory, ".t3", "userdata", "statev2.sqlite");
     // A V1 state.sqlite counts as data too: the server imports it only while
     // statev2.sqlite is missing, so seeding would hide it.
     if (
@@ -809,7 +801,7 @@ export const runDevRunnerWithInput = Effect.fn("dev-runner.runDevRunnerWithInput
   const { serverOffset, webOffset } = yield* resolveModePortOffsets({
     mode: input.mode,
     startOffset: offset,
-    hasExplicitServerPort: input.port !== undefined,
+    explicitServerPort: input.port,
     hasExplicitDevUrl: input.devUrl !== undefined,
     checkPortAvailability: makeDefaultCheckPortAvailability(input.host),
   });
@@ -825,7 +817,7 @@ export const runDevRunnerWithInput = Effect.fn("dev-runner.runDevRunnerWithInput
   const resolvedT3Home =
     (input.t3Home?.trim() || undefined) ??
     worktreeHome ??
-    (readTessEnv(hostEnvironment, "T3CODE_HOME")?.trim() || undefined);
+    (hostEnvironment.T3CODE_HOME?.trim() || undefined);
   const env = yield* createDevRunnerEnv({
     mode: input.mode,
     baseEnv: hostEnvironment,
@@ -844,7 +836,7 @@ export const runDevRunnerWithInput = Effect.fn("dev-runner.runDevRunnerWithInput
     serverOffset !== offset || webOffset !== offset
       ? ` selectedOffset(server=${serverOffset},web=${webOffset})`
       : "";
-  const baseDir = readTessEnv(env, "T3CODE_HOME") ?? (yield* DEFAULT_T3_HOME);
+  const baseDir = env.T3CODE_HOME ?? (yield* DEFAULT_T3_HOME);
 
   yield* Effect.logInfo(
     `[dev-runner] mode=${input.mode} source=${source}${selectionSuffix} serverPort=${String(env.T3CODE_PORT)} webPort=${String(env.PORT)} baseDir=${baseDir}`,

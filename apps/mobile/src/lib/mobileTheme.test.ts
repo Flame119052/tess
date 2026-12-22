@@ -42,13 +42,6 @@ function contrastRatio(first: string, second: string): number {
 }
 
 describe("mobile themes", () => {
-  it("defaults fresh preferences to Tess Ink while keeping explicit stock selections", () => {
-    expect(resolveMobileThemeIds({})).toEqual({ light: "tess-ink", dark: "tess-ink" });
-    expect(resolveMobileThemeIds({ themeId: "t3-code" })).toEqual({
-      light: "t3-code",
-      dark: "t3-code",
-    });
-  });
   it("declares every runtime theme variable in the static stylesheet", () => {
     const generatedVariables = createMobileThemeVariables(T3_CHAT_THEME.colors, "light");
     expect(Object.keys(readDefaultMobileThemeVariables("light")).sort()).toEqual(

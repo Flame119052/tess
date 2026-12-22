@@ -3,7 +3,6 @@ import {
   MessageId,
   NodeId,
   ProviderDriverKind,
-  ProviderInstanceId,
   ProviderThreadId,
   RunId,
   RuntimeRequestId,
@@ -15,13 +14,12 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   formatWorkingDurationLabel,
   presentThreadShell,
-  resolveThreadProviderStack,
   resolveThreadWorkingStartedAt,
   workingDurationShownMs,
 } from "./models.ts";
 import { v2Projection, v2ThreadShell } from "./orchestrationV2TestFixtures.ts";
 import { deriveLatestThreadRun, deriveThreadRuntime } from "./threadExecution.ts";
-import { asLaunchingThread, isThreadWorking } from "./threadInbox.ts";
+import { isThreadWorking } from "./threadInbox.ts";
 import { derivePendingThreadRequests } from "./threadRequests.ts";
 
 const environmentId = EnvironmentId.make("environment-v2");
@@ -38,38 +36,6 @@ describe("V2 client presentation", () => {
     }
     // Each second up to 59s, then each minute up to 2h 0m.
     expect(changes).toBe(59 + 120);
-  });
-
-  it("shows a running thread's row with the provider it is set to, not one a payload left behind", () => {
-    const configured = ProviderInstanceId.make("opendesign");
-    const earlier = ProviderInstanceId.make("muse");
-    const shell = presentThreadShell(environmentId, {
-      ...v2ThreadShell,
-      // An older machine's payload can keep the provider it ran on while naming the new one here.
-      providerInstanceId: earlier,
-      modelSelection: { instanceId: configured, model: "deepseek-v4.1-flash" },
-      providerInstanceHistory: [earlier],
-      latestRunId: RunId.make("run-configured"),
-      activeRunId: RunId.make("run-configured"),
-      activityRunStatus: "running",
-      status: "running",
-    });
-    expect(shell.runtime?.providerInstanceId).toBe(configured);
-    expect(shell.providerInstanceId).toBe(configured);
-    // Earlier providers stay in the row's stack; the last one is the provider it is set to.
-    expect(resolveThreadProviderStack(shell).at(-1)).toBe(configured);
-
-    const launching = presentThreadShell(environmentId, {
-      ...v2ThreadShell,
-      providerInstanceId: earlier,
-      modelSelection: { instanceId: configured, model: "deepseek-v4.1-flash" },
-      latestRunId: null,
-      activeRunId: null,
-      activityRunStatus: null,
-      status: "idle",
-    });
-    expect(launching.runtime).toBeNull();
-    expect(asLaunchingThread(launching).runtime?.providerInstanceId).toBe(configured);
   });
 
   it("moves a running thread with any question out of Working", () => {

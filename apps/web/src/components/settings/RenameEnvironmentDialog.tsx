@@ -45,7 +45,7 @@ function RenameEnvironmentForm({
     serverConfig === null
       ? gt`Connect to this environment to rename it.`
       : serverConfig.environment.capabilities.environmentName !== true
-        ? gt`Update Tess on this environment to rename it.`
+        ? gt`Update T3 Code on this environment to rename it.`
         : !canWriteSettings
           ? gt`Your session on this environment cannot change its settings.`
           : null;
@@ -96,7 +96,6 @@ function RenameEnvironmentForm({
           </Label>
           <Input
             id="environment-label"
-            dir="auto"
             value={name}
             onChange={(event) =>
               setDraft(event.target.value === target.label ? null : event.target.value)

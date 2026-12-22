@@ -8,7 +8,6 @@ import type {
   OrchestrationV2DomainEvent,
   OrchestrationV2Run,
   OrchestrationV2ThreadProjection,
-  OrchestrationV2ProjectedTurnItem,
   OrchestrationV2ThreadTextDelta,
   OrchestrationV2TurnItem,
   PlanId,
@@ -45,55 +44,18 @@ export function getProjectionArrayReplacementIndex(
   return arrayReplacements.get(previous)?.get(next);
 }
 
-export interface StreamedTextDeltaLink {
-  readonly previous: OrchestrationV2ThreadProjection;
-  readonly itemId: TurnItemId;
-  readonly itemType: "assistant_message" | "reasoning";
-  readonly visibleRowIndex: number;
-  readonly emptinessUnchanged: boolean;
-  readonly nextText: string;
-}
-
-// Streaming links are exact object-to-object edges; weak keys keep old chunks collectable.
-const streamedTextDeltaLinks = new WeakMap<
-  OrchestrationV2ThreadProjection,
-  StreamedTextDeltaLink
->();
-
-export function getStreamedTextDeltaLink(
-  projection: OrchestrationV2ThreadProjection,
-): StreamedTextDeltaLink | undefined {
-  return streamedTextDeltaLinks.get(projection);
-}
-
-export interface StreamedVisibleRowLink {
-  readonly previous: ReadonlyArray<OrchestrationV2ProjectedTurnItem>;
-  readonly itemType: "assistant_message" | "reasoning";
-  readonly index: number;
-  readonly emptinessUnchanged: boolean;
-}
-
-const streamedVisibleRowLinks = new WeakMap<
-  ReadonlyArray<OrchestrationV2ProjectedTurnItem>,
-  StreamedVisibleRowLink
->();
-
-export function recordStreamedVisibleRowLink(
-  previous: ReadonlyArray<object>,
-  next: ReadonlyArray<object>,
-  link: Omit<StreamedVisibleRowLink, "previous">,
+export function recordProjectionArrayReplacement(
+  previous: ReadonlyArray<unknown>,
+  next: ReadonlyArray<unknown>,
+  index: number,
 ): void {
   if (previous === next) return;
-  streamedVisibleRowLinks.set(next as ReadonlyArray<OrchestrationV2ProjectedTurnItem>, {
-    ...link,
-    previous: previous as ReadonlyArray<OrchestrationV2ProjectedTurnItem>,
-  });
-}
-
-export function getStreamedVisibleRowLink(
-  rows: ReadonlyArray<object>,
-): StreamedVisibleRowLink | undefined {
-  return streamedVisibleRowLinks.get(rows as ReadonlyArray<OrchestrationV2ProjectedTurnItem>);
+  let replacements = arrayReplacements.get(previous);
+  if (replacements === undefined) {
+    replacements = new WeakMap();
+    arrayReplacements.set(previous, replacements);
+  }
+  replacements.set(next, index);
 }
 
 export function replaceProjectionArrayItem<T>(
@@ -103,24 +65,99 @@ export function replaceProjectionArrayItem<T>(
 ): ReadonlyArray<T> {
   const next = items.slice();
   next[index] = item;
-  let replacements = arrayReplacements.get(items);
-  if (replacements === undefined) {
-    replacements = new WeakMap();
-    arrayReplacements.set(items, replacements);
-  }
-  replacements.set(next, index);
+  recordProjectionArrayReplacement(items, next, index);
   return next;
 }
 
-function upsertEntity<T extends { readonly id: unknown }>(
+type Identified = { readonly id: unknown };
+// Ids of an array prefix mapped to their first or last index. Arrays derived by
+// append or same-id replacement share their source's prefix, so a long thread
+// finds a new id without rereading its history. Shared maps are never mutated.
+type IdPrefix = { readonly indexes: ReadonlyMap<unknown, number>; readonly length: number };
+
+const MIN_INDEXED_LENGTH = 256;
+const MAX_UNINDEXED_SUFFIX = 128;
+const STREAMED_TAIL = 16;
+const firstIdPrefixes = new WeakMap<ReadonlyArray<Identified>, IdPrefix>();
+const lastIdPrefixes = new WeakMap<ReadonlyArray<Identified>, IdPrefix>();
+
+function idPrefix(
+  prefixes: WeakMap<ReadonlyArray<Identified>, IdPrefix>,
+  items: ReadonlyArray<Identified>,
+  keepLast: boolean,
+): IdPrefix | undefined {
+  if (items.length < MIN_INDEXED_LENGTH) return undefined;
+  const cached = prefixes.get(items);
+  if (cached !== undefined && items.length - cached.length <= MAX_UNINDEXED_SUFFIX) return cached;
+  const indexes = new Map<unknown, number>();
+  for (let index = 0; index < items.length; index += 1) {
+    const id = items[index]!.id;
+    if (keepLast || !indexes.has(id)) indexes.set(id, index);
+  }
+  const prefix = { indexes, length: items.length };
+  prefixes.set(items, prefix);
+  return prefix;
+}
+
+function findEntityIndex(items: ReadonlyArray<Identified>, id: unknown): number {
+  const prefix = idPrefix(firstIdPrefixes, items, false);
+  if (prefix === undefined) return items.findIndex((candidate) => candidate.id === id);
+  const index = prefix.indexes.get(id);
+  if (index !== undefined) return index;
+  for (let candidate = prefix.length; candidate < items.length; candidate += 1) {
+    if (items[candidate]!.id === id) return candidate;
+  }
+  return -1;
+}
+
+function findLastIdIndex(items: ReadonlyArray<Identified>, id: unknown): number {
+  // Streamed updates land on the newest items, so check those before any index.
+  let index = items.length - 1;
+  const tailEnd = Math.max(0, items.length - STREAMED_TAIL);
+  for (; index >= tailEnd; index -= 1) {
+    if (items[index]!.id === id) return index;
+  }
+  const prefix = idPrefix(lastIdPrefixes, items, true);
+  const end = prefix?.length ?? 0;
+  for (; index >= end; index -= 1) {
+    if (items[index]!.id === id) return index;
+  }
+  return prefix?.indexes.get(id) ?? -1;
+}
+
+// Every id of `items` keeps its index in `next`.
+function shareIdPrefixes(items: ReadonlyArray<Identified>, next: ReadonlyArray<Identified>): void {
+  const first = firstIdPrefixes.get(items);
+  if (first !== undefined) firstIdPrefixes.set(next, first);
+  const last = lastIdPrefixes.get(items);
+  if (last !== undefined) lastIdPrefixes.set(next, last);
+}
+
+function appendById<T extends Identified>(items: ReadonlyArray<T>, item: T): ReadonlyArray<T> {
+  const next = [...items, item];
+  shareIdPrefixes(items, next);
+  return next;
+}
+
+function replaceById<T extends Identified>(
   items: ReadonlyArray<T>,
+  index: number,
   item: T,
 ): ReadonlyArray<T> {
-  const index = items.findIndex((candidate) => candidate.id === item.id);
-  if (index === -1) return [...items, item];
-  const next = [...items];
-  next[index] = item;
+  const next = replaceProjectionArrayItem(items, index, item);
+  shareIdPrefixes(items, next);
   return next;
+}
+
+function findEntity<T extends Identified>(items: ReadonlyArray<T>, id: unknown): T | undefined {
+  const index = findEntityIndex(items, id);
+  return index === -1 ? undefined : items[index];
+}
+
+function upsertEntity<T extends Identified>(items: ReadonlyArray<T>, item: T): ReadonlyArray<T> {
+  const index = findEntityIndex(items, item.id);
+  if (index === -1) return appendById(items, item);
+  return replaceById(items, index, item);
 }
 
 // The server's reasoning preview is the settled text with whitespace collapsed, cut with `…`.
@@ -217,20 +254,21 @@ function shouldDropMissingPartialTurnItem(
   item: OrchestrationV2TurnItem,
   latestLocalTurnOrdinal: number | null | undefined,
 ): boolean {
-  if (projection.visibleTurnItems.some((row) => row.sourceItemId === item.id)) {
-    return false;
-  }
-  if (item.runId === null) {
-    return isBelowPartialWindow(projection, item, latestLocalTurnOrdinal);
-  }
   // A queued run keeps the ordinal it got when queued, so a steer sent later
   // can raise the watermark past it. Items of a run that has not finished are
   // new, not unloaded history: the first lands while the run is still queued,
   // and a bounded window can start after the ones before it.
   if (
+    item.runId !== null &&
     projection.runs.some((run) => run.id === item.runId && UNFINISHED_RUN_STATUSES.has(run.status))
   ) {
     return false;
+  }
+  if (projection.visibleTurnItems.some((row) => row.sourceItemId === item.id)) {
+    return false;
+  }
+  if (item.runId === null) {
+    return isBelowPartialWindow(projection, item, latestLocalTurnOrdinal);
   }
   if (
     projection.visibleTurnItems.some(
@@ -271,7 +309,20 @@ function upsertVisibleTurnItem(
   // Streamed updates land on the newest rows. Item ids are unique, so the
   // search can start there.
   let index = rows.length - 1;
-  while (index >= 0 && rows[index]!.sourceItemId !== item.id) index -= 1;
+  // The same scan checks whether a new item can append without the ordering
+  // pass: it is later than every local row and no position needs renumbering.
+  let canAppend = true;
+  while (index >= 0) {
+    const row = rows[index]!;
+    if (row.sourceItemId === item.id) break;
+    if (
+      row.position !== index ||
+      (row.visibility === "local" && row.item.ordinal >= item.ordinal)
+    ) {
+      canAppend = false;
+    }
+    index -= 1;
+  }
   const next = {
     position: 0,
     visibility: "local" as const,
@@ -297,6 +348,7 @@ function upsertVisibleTurnItem(
   ) {
     return rows;
   }
+  if (index === -1 && canAppend) return [...rows, { ...next, position: rows.length }];
   // The item goes before the first later local row, as if its old row were
   // removed first. Inserts, reorders, and inherited-to-local changes need
   // this ordering pass; replacements above preserve every other row.
@@ -393,7 +445,6 @@ export function applyOrchestrationV2ProjectionEvent(
     case "thread.snoozed":
     case "thread.unsnoozed":
     case "thread.auto-settle-set":
-    case "thread.resource-bypass-set":
     case "thread.pinned":
     case "thread.unpinned":
     case "thread.pin-reordered":
@@ -424,7 +475,7 @@ export function applyOrchestrationV2ProjectionEvent(
     case "run.updated": {
       // Lifecycle updates carry the run as it was when the turn started. What the run returned
       // is written by its own event, and an update without it must not take it away.
-      const known = base.runs.find((run) => run.id === event.payload.id);
+      const known = findEntity(base.runs, event.payload.id);
       const run =
         event.payload.output === undefined && known?.output !== undefined
           ? { ...event.payload, output: known.output }
@@ -467,10 +518,7 @@ export function applyOrchestrationV2ProjectionEvent(
         ...base,
         subagents: upsertEntity(
           base.subagents,
-          restoreSubagentBodies(
-            event.payload,
-            base.subagents.find((subagent) => subagent.id === event.payload.id),
-          ),
+          restoreSubagentBodies(event.payload, findEntity(base.subagents, event.payload.id)),
         ),
       };
     // Session lifecycle is not activity, as on the server.
@@ -513,11 +561,7 @@ export function applyOrchestrationV2ProjectionEvent(
       return { ...base, plans: upsertEntity(base.plans, event.payload) };
     case "turn-item.updated": {
       let payload = restoreTurnItemBodies(event.payload, latestBodies(projection));
-      // Streamed updates land on the newest items, so search from the end.
-      let itemIndex = projection.turnItems.length - 1;
-      while (itemIndex >= 0 && projection.turnItems[itemIndex]!.id !== payload.id) {
-        itemIndex -= 1;
-      }
+      const itemIndex = findLastIdIndex(projection.turnItems, payload.id);
       const previous = itemIndex === -1 ? undefined : projection.turnItems[itemIndex];
       const deferredWork = previous?.deferredWork;
       if (deferredWork !== undefined) payload = { ...payload, deferredWork };
@@ -541,8 +585,8 @@ export function applyOrchestrationV2ProjectionEvent(
       }
       const turnItems =
         itemIndex === -1
-          ? [...projection.turnItems, payload]
-          : replaceProjectionArrayItem(projection.turnItems, itemIndex, payload);
+          ? appendById(projection.turnItems, payload)
+          : replaceById(projection.turnItems, itemIndex, payload);
       const next = { ...base, turnItems };
       // Only interrupt requests can change another item's visibility. Streaming
       // text/tool updates must not recheck every row against every run.
@@ -584,7 +628,6 @@ function applyTurnItemTextDelta(
     readonly done?: true;
   },
   options?: ApplyOrchestrationV2ProjectionEventOptions,
-  sourceProjection?: OrchestrationV2ThreadProjection,
 ): OrchestrationV2ThreadProjection | null {
   let itemIndex = projection.turnItems.length - 1;
   while (itemIndex >= 0 && projection.turnItems[itemIndex]!.id !== input.id) {
@@ -646,51 +689,27 @@ function applyTurnItemTextDelta(
 
   const partialTimeline = options?.partialTimeline === true;
   const latestLocalTurnOrdinal = options?.latestLocalTurnOrdinal;
-  const turnItems = replaceProjectionArrayItem(projection.turnItems, itemIndex, nextItem);
+  const turnItems = replaceById(projection.turnItems, itemIndex, nextItem);
   const next = { ...projection, updatedAt: input.occurredAt, turnItems };
-  // Streamed text deltas only mutate content on assistant_message/reasoning/proposed_plan;
-  // an already-visible local row with the same ordinal stays visible without rescanning runs.
   const rows = projection.visibleTurnItems;
-  let visibleIndex = rows.length - 1;
-  while (visibleIndex >= 0 && rows[visibleIndex]!.sourceItemId !== nextItem.id) {
-    visibleIndex -= 1;
-  }
-  const existingRow = visibleIndex === -1 ? undefined : rows[visibleIndex]!;
-  if (
-    existingRow !== undefined &&
-    existingRow.visibility === "local" &&
-    existingRow.sourceThreadId === nextItem.threadId &&
-    existingRow.item.ordinal === nextItem.ordinal
-  ) {
-    const visibleTurnItems = replaceProjectionArrayItem(rows, visibleIndex, {
-      ...existingRow,
-      item: nextItem,
-    });
-    const result = {
-      ...next,
-      visibleTurnItems,
-    };
-    if (
-      input.done !== true &&
-      (existing.type === "assistant_message" || existing.type === "reasoning")
-    ) {
-      const emptinessUnchanged =
-        (previousText.trim().length === 0) === (nextText.trim().length === 0);
-      streamedTextDeltaLinks.set(result, {
-        previous: sourceProjection ?? projection,
-        itemId: nextItem.id,
-        itemType: existing.type,
-        visibleRowIndex: visibleIndex,
-        emptinessUnchanged,
-        nextText,
-      });
-      recordStreamedVisibleRowLink(rows, visibleTurnItems, {
-        itemType: existing.type,
-        index: visibleIndex,
-        emptinessUnchanged,
-      });
+  for (let visibleIndex = rows.length - 1; visibleIndex >= 0; visibleIndex -= 1) {
+    const row = rows[visibleIndex]!;
+    if (row.sourceItemId === nextItem.id) {
+      if (
+        row.visibility === "local" &&
+        row.sourceThreadId === nextItem.threadId &&
+        row.item.ordinal === nextItem.ordinal
+      ) {
+        return {
+          ...next,
+          visibleTurnItems: replaceProjectionArrayItem(rows, visibleIndex, {
+            ...row,
+            item: nextItem,
+          }),
+        };
+      }
+      break;
     }
-    return result;
   }
   return {
     ...next,
@@ -723,7 +742,7 @@ export function applyOrchestrationV2ThreadTextDelta(
         updatedAt: messageUpdatedAt,
         streaming: delta.done === true ? false : existing.streaming,
       };
-      const messages = replaceProjectionArrayItem(projection.messages, messageIndex, nextMessage);
+      const messages = replaceById(projection.messages, messageIndex, nextMessage);
       const nextProjection: OrchestrationV2ThreadProjection = {
         ...projection,
         updatedAt: delta.occurredAt,
@@ -743,7 +762,6 @@ export function applyOrchestrationV2ThreadTextDelta(
           ...(delta.done === true ? { done: true as const } : {}),
         },
         options,
-        delta.done === true ? undefined : projection,
       );
     }
     case "turn-item":
@@ -778,7 +796,7 @@ export function applyOrchestrationV2ThreadTextDelta(
         ...existing,
         markdown: `${existing.markdown}${delta.chunk}`,
       };
-      const plans = replaceProjectionArrayItem(projection.plans, planIndex, nextPlan);
+      const plans = replaceById(projection.plans, planIndex, nextPlan);
       const nextProjection: OrchestrationV2ThreadProjection = {
         ...projection,
         updatedAt: delta.occurredAt,

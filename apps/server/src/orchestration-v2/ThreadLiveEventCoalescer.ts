@@ -1,6 +1,5 @@
 import type { OrchestrationV2ThreadStreamItem } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
-import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -16,8 +15,7 @@ import {
   type RetainedLiveItem,
 } from "./LiveStreamBudget.ts";
 
-const COALESCE_WINDOW_MS = 50;
-const COALESCE_WINDOW = Duration.millis(COALESCE_WINDOW_MS);
+const COALESCE_WINDOW = Duration.millis(50);
 const MAX_PENDING_UPDATES = 512;
 
 type ThreadLiveEvent = Extract<OrchestrationV2ThreadStreamItem, { readonly kind: "event" }>;
@@ -83,7 +81,6 @@ export const makeThreadLiveEventCoalescer = Effect.fn(
 )(function* <E = never>(options?: {
   readonly maxItems?: number;
   readonly maxSerializedBytes?: number;
-  readonly leadingFlush?: boolean;
 }) {
   const coalescerScope = yield* Effect.scope;
   const budget = yield* makeLiveStreamBudget(options);
@@ -99,8 +96,6 @@ export const makeThreadLiveEventCoalescer = Effect.fn(
   let windowGeneration = 0;
   let windowFiber: Fiber.Fiber<void, never> | null = null;
   let closed = false;
-  let lastLeadingFlushAtMs: number | null = null;
-  const leadingFlush = options?.leadingFlush === true;
 
   // cancelWindow/flushPending/offerAll run per live event or batch; sub-ms spans here would flood the rotating trace.
   const cancelWindow = Effect.fnUntraced(function* () {
@@ -127,11 +122,7 @@ export const makeThreadLiveEventCoalescer = Effect.fn(
     Effect.sleep(COALESCE_WINDOW).pipe(
       Effect.andThen(
         mutex.withPermits(1)(
-          Effect.gen(function* () {
-            if (generation !== windowGeneration) return;
-            yield* flushPending();
-            if (leadingFlush) lastLeadingFlushAtMs = yield* Clock.currentTimeMillis;
-          }),
+          Effect.suspend(() => (generation === windowGeneration ? flushPending() : Effect.void)),
         ),
       ),
       Effect.ensuring(
@@ -200,21 +191,6 @@ export const makeThreadLiveEventCoalescer = Effect.fn(
         { discard: true },
       ),
     );
-    if (leadingFlush && pendingUpdates.size > 0) {
-      const now = yield* Clock.currentTimeMillis;
-      const due = lastLeadingFlushAtMs === null || now - lastLeadingFlushAtMs >= COALESCE_WINDOW_MS;
-      if (due) {
-        yield* mutex.withPermits(1)(
-          Effect.gen(function* () {
-            if (pendingUpdates.size === 0) return;
-            yield* cancelWindow();
-            windowGeneration += 1;
-            yield* flushPending();
-            lastLeadingFlushAtMs = now;
-          }),
-        );
-      }
-    }
   });
 
   const close = (cause?: Cause.Cause<E | LiveStreamBufferError>) =>
@@ -267,7 +243,7 @@ export const makeThreadLiveEventCoalescer = Effect.fn(
 export const coalesceThreadLiveStream = <E, R>(source: Stream.Stream<ThreadLiveEvent, E, R>) =>
   Stream.unwrap(
     Effect.gen(function* () {
-      const coalescer = yield* makeThreadLiveEventCoalescer<E>({ leadingFlush: true });
+      const coalescer = yield* makeThreadLiveEventCoalescer<E>();
       yield* source.pipe(
         Stream.runForEachArray(coalescer.offerAll),
         Effect.andThen(coalescer.end),

@@ -11,8 +11,6 @@ import {
   displayLimitWindows,
   paceRemainingPercent,
   remainingPercent,
-  setUsageLimitWindowShown,
-  shownUsageLimitWindowKeys,
   usageLimitDisplayPercent,
   type LimitAccount,
   type LimitPoolWindow,
@@ -37,8 +35,6 @@ import { ProviderIcon } from "../../components/ProviderIcon";
 import type { MessageResolver } from "../../i18n/messages";
 import { SettingsScreen } from "../settings/components/SettingsScreen";
 import { environmentPresentations } from "../../state/presentation";
-import { serverEnvironment } from "../../state/server";
-import { useAtomCommand } from "../../state/use-atom-command";
 import { NativeWorkspaceTabActivityContext } from "../../native/v5-workspace-context";
 import { useAtomValueWhileVisible } from "../home/home-route-visibility";
 import { refillLabel, ResetCredits, resetLabels } from "./UsageLimitsSection";
@@ -567,17 +563,6 @@ export function UsageLimitsSection({
   const externalLinks = collectExternalUsageLinks(selected, m);
   const colors = useProviderColors();
   const gt = useGT();
-  const visibility = [...selected.values()].find(
-    (presentation) => presentation.serverConfig !== null,
-  )?.serverConfig?.settings.usageLimitWindowVisibility;
-  const [expandedPools, setExpandedPools] = useState<ReadonlySet<string>>(new Set());
-  const togglePool = (driver: string) =>
-    setExpandedPools((previous) => {
-      const next = new Set(previous);
-      if (next.has(driver)) next.delete(driver);
-      else next.add(driver);
-      return next;
-    });
   return (
     <View className="gap-4">
       {pools.length === 0 &&
@@ -653,51 +638,29 @@ export function UsageLimitsSection({
           details:
             pool.driver === "cursor" ? cursorUsageWindowDetails(window.id, pool, m) : undefined,
         }));
-        const rowKey = (window: LimitPoolWindow) => `${window.kind}:${window.id}`;
-        const shownKeys = shownUsageLimitWindowKeys(pool.driver, windows, visibility);
-        const shownRows = rows.filter(({ window }) => shownKeys.has(rowKey(window)));
-        const hiddenRows = rows.filter(({ window }) => !shownKeys.has(rowKey(window)));
         const inlineHeading = rows.length === 1 && rows[0]?.details?.label === null;
-        const expanded = expandedPools.has(pool.driver);
-        const renderRow = ({ window, details }: (typeof rows)[number]) => (
-          <PoolWindowRow
-            key={rowKey(window)}
-            pool={window}
-            color={colors[usageProviderKind(pool.driver) ?? "codex"]}
-            now={now}
-            environmentIds={selectedEnvironmentIds === null ? null : [...selectedEnvironmentIds]}
-            heading={inlineHeading ? heading : null}
-            accountLabel={accountLabel}
-            label={details?.label}
-            description={details?.description}
-            wide={wide}
-          />
-        );
         return (
           <View
             key={pool.driver}
             className="gap-4 rounded-[24px] border-continuous bg-grouped-card p-4"
           >
             {inlineHeading ? null : heading}
-            {shownRows.map(renderRow)}
-            {hiddenRows.length > 0 ? (
-              <Pressable
-                accessibilityRole="button"
-                className="min-h-11 justify-center"
-                onPress={() => togglePool(pool.driver)}
-              >
-                <Text className="text-sm font-t3-medium text-primary">
-                  {expanded ? (
-                    <T>Show less</T>
-                  ) : (
-                    <T>
-                      Show all limits (<Var>{hiddenRows.length}</Var>)
-                    </T>
-                  )}
-                </Text>
-              </Pressable>
-            ) : null}
-            {expanded ? hiddenRows.map(renderRow) : null}
+            {rows.map(({ window, details }) => (
+              <PoolWindowRow
+                key={`${window.kind}:${window.id}`}
+                pool={window}
+                color={colors[usageProviderKind(pool.driver) ?? "codex"]}
+                now={now}
+                environmentIds={
+                  selectedEnvironmentIds === null ? null : [...selectedEnvironmentIds]
+                }
+                heading={inlineHeading ? heading : null}
+                accountLabel={accountLabel}
+                label={details?.label}
+                description={details?.description}
+                wide={wide}
+              />
+            ))}
           </View>
         );
       })}
@@ -776,39 +739,13 @@ export function UsageLimitAccountScreen({ route }: AccountScreenProps) {
       : new Map([...presentations].filter(([id]) => selectedIds.has(id)));
   const accounts = collectLimitAccounts(selected);
   const account = accounts.find((candidate) => candidate.key === accountKey);
-  const providerPool = collectLimitPools(accounts, now).find(
-    (candidate) => candidate.driver === account?.driver,
-  );
-  const pool = providerPool?.windows.find(
-    (candidate) => candidate.id === windowId && candidate.kind === windowKind,
-  );
+  const pool = collectLimitPools(accounts, now)
+    .find((candidate) => candidate.driver === account?.driver)
+    ?.windows.find((candidate) => candidate.id === windowId && candidate.kind === windowKind);
   const window = pool?.members.find((member) => member.account.key === accountKey)?.window;
   const evenPace = window ? paceRemainingPercent(window, now) : null;
   const reset = pool?.resets.find((candidate) => candidate.member.account.key === accountKey);
   const [revealed, setRevealed] = useState(false);
-  const updateSettings = useAtomCommand(serverEnvironment.updateSettings);
-  const visibility = [...selected.values()].find(
-    (presentation) => presentation.serverConfig !== null,
-  )?.serverConfig?.settings.usageLimitWindowVisibility;
-  const shown =
-    providerPool === undefined || pool === undefined
-      ? true
-      : shownUsageLimitWindowKeys(
-          providerPool.driver,
-          displayLimitWindows(providerPool),
-          visibility,
-        ).has(`${pool.kind}:${pool.id}`);
-  const visibilityTarget = [...selected.entries()].find(([, p]) => p.serverConfig !== null)?.[0];
-  const toggleShown = () => {
-    if (!providerPool || !pool) return;
-    const next = setUsageLimitWindowShown(visibility, providerPool.driver, pool, !shown);
-    if (visibilityTarget) {
-      void updateSettings({
-        environmentId: visibilityTarget,
-        input: { patch: { usageLimitWindowVisibility: next } },
-      });
-    }
-  };
   const gt = useGT();
   return (
     <SettingsScreen title={gt({ context: "screen title" })`Account`}>
@@ -863,13 +800,6 @@ export function UsageLimitAccountScreen({ route }: AccountScreenProps) {
                   </T>
                 )}
               </Text>
-              {window.credits?.remaining !== undefined ? (
-                <Text className="text-sm tabular-nums text-foreground-muted">
-                  {window.credits.total !== undefined
-                    ? gt`${{ remaining: window.credits.remaining.toLocaleString() }} of ${{ total: window.credits.total.toLocaleString() }} credits left`
-                    : gt`${{ remaining: window.credits.remaining.toLocaleString() }} credits left`}
-                </Text>
-              ) : null}
               {window.resetsAt ? (
                 <Text selectable className="text-sm text-foreground-muted">
                   <T>
@@ -902,17 +832,6 @@ export function UsageLimitAccountScreen({ route }: AccountScreenProps) {
                     Restores <Var>{reset.restoresPercent}</Var>% of the pool
                   </T>
                 </Text>
-              ) : null}
-              {visibilityTarget !== undefined ? (
-                <Pressable
-                  accessibilityRole="button"
-                  className="min-h-11 justify-center"
-                  onPress={toggleShown}
-                >
-                  <Text className="text-sm font-t3-medium text-primary">
-                    {shown ? <T>Hide this limit</T> : <T>Show this limit</T>}
-                  </Text>
-                </Pressable>
               ) : null}
             </View>
             <View className="gap-2 rounded-[24px] border-continuous bg-grouped-card p-4">

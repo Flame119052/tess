@@ -2,7 +2,6 @@ import { RegistryContext } from "@effect/atom-react";
 import { EnvironmentId, ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
-import { page, userEvent } from "vite-plus/test/browser";
 
 import "~/index.css";
 import { render } from "../../../test/render";
@@ -29,11 +28,7 @@ vi.mock(import("../../state/use-atom-command"), async (original) => ({
 }));
 
 import { appAtomRegistry } from "../../rpc/atomRegistry";
-import {
-  UsageAccessNotice,
-  UsageAccessQuestion,
-  type UsageAccessPrompt,
-} from "./UsageAccessDialog";
+import { UsageAccessQuestion, type UsageAccessPrompt } from "./UsageAccessDialog";
 
 const environmentId = EnvironmentId.make("primary");
 const prompt = (driver: string): UsageAccessPrompt => ({
@@ -65,21 +60,4 @@ it("says what each agent's access reads and saves only the agents left on", asyn
     { driver: "claudeAgent", usageAccess: "allowed" },
     { driver: "codex", usageAccess: "denied" },
   ]);
-});
-
-it("keeps known totals visible while usage access is undecided and allows closing without a save", async () => {
-  state.config = Atom.make({ settings: { providerInstances: {} } });
-  state.mutateProviderInstance.mockReset();
-  await using screen = await render(
-    <RegistryContext.Provider value={appAtomRegistry}>
-      <UsageAccessNotice prompts={[prompt("codex")]} />
-      <p>83 credits</p>
-    </RegistryContext.Provider>,
-  );
-  await expect.element(screen.getByText("83 credits")).toBeVisible();
-  await screen.getByRole("button", { name: "Review usage access" }).click();
-  await expect.element(page.getByRole("dialog")).toBeVisible();
-  await userEvent.keyboard("{Escape}");
-  await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
-  expect(state.mutateProviderInstance).not.toHaveBeenCalled();
 });

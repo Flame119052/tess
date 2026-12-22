@@ -13,11 +13,31 @@ import {
   type SupervisorConnectionState,
 } from "./model.ts";
 import {
-  environmentMcpUrl,
   connectionStatusText,
   connectionStatusTitle,
+  environmentMcpUrl,
   presentConnectionState,
 } from "./presentation.ts";
+
+const TARGET = new BearerConnectionTarget({
+  environmentId: EnvironmentId.make("environment-1"),
+  label: "Remote environment",
+  connectionId: "connection-1",
+});
+
+const ENTRY: ConnectionCatalogEntry = {
+  target: TARGET,
+  profile: Option.some(
+    new BearerConnectionProfile({
+      connectionId: TARGET.connectionId,
+      environmentId: TARGET.environmentId,
+      label: TARGET.label,
+      httpBaseUrl: "https://environment.example.test",
+      wsBaseUrl: "wss://environment.example.test",
+    }),
+  ),
+  enabled: true,
+};
 
 function supervisorState(overrides: Partial<SupervisorConnectionState>): SupervisorConnectionState {
   return {
@@ -35,12 +55,7 @@ function supervisorState(overrides: Partial<SupervisorConnectionState>): Supervi
 }
 
 describe("connection presentation", () => {
-  it("copies the MCP address for the route this device is connected over", () => {
-    const TARGET = new BearerConnectionTarget({
-      environmentId: EnvironmentId.make("environment-1"),
-      label: "Remote environment",
-      connectionId: "lan",
-    });
+  it("copies the T3 Connect MCP address first, then the route this device is connected over", () => {
     const route = (connectionId: string, httpBaseUrl: string): ConnectionRoute => {
       const target = new BearerConnectionTarget({ ...TARGET, connectionId });
       return {
@@ -60,7 +75,7 @@ describe("connection presentation", () => {
     const tailnet = route("tailnet", "http://100.115.1.44:3773/");
     const serve = route("serve", "https://machine.tailnet.ts.net/");
     const entry: ConnectionCatalogEntry = {
-      enabled: true,
+      ...ENTRY,
       target: lan.target,
       profile: lan.profile,
       alternateRoutes: [tailnet, serve],
@@ -70,6 +85,13 @@ describe("connection presentation", () => {
       "http://100.115.1.44:3773/mcp",
     );
     expect(environmentMcpUrl({ entry })).toBe("http://192.168.4.53:3773/mcp");
+    expect(
+      environmentMcpUrl({
+        entry,
+        connectedTarget: lan.target,
+        relayHttpBaseUrl: "https://tunnel.example.test",
+      }),
+    ).toBe("https://tunnel.example.test/mcp");
   });
 
   it("distinguishes initial connection, reconnect, and retry errors", () => {

@@ -22,10 +22,6 @@ export const UsageProviderKind = Schema.Literals([
   "antigravity",
   "pi",
   "muse",
-  "devin",
-  "qoder",
-  "mistral",
-  "minimax",
 ]);
 export type UsageProviderKind = typeof UsageProviderKind.Type;
 
@@ -68,9 +64,9 @@ export const UsageBucket = Schema.Struct({
   sourcePath: Schema.optional(NonBlankString),
   totals: UsageTokenTotals,
   costUsd: Schema.Number,
-  reportedCredits: Schema.optional(Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0))),
-  creditRecords: Schema.optional(NonNegativeInt),
   cacheSavingsUsd: Schema.Number,
+  /** Cached input with a known rate, even when the provider supplies the total. Absent on older servers. */
+  pricedCachedInputTokens: Schema.optional(NonNegativeInt),
   categoryCostUsd: Schema.optional(UsageCategoryCost),
   fastCostUsd: Schema.optional(Schema.Number),
   ultrafastCostUsd: Schema.optional(Schema.Number),

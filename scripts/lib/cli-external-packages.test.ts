@@ -30,25 +30,6 @@ type PackageManifest = typeof PackageManifest.Type;
 const decodeManifest = Schema.decodeUnknownSync(Schema.fromJsonString(PackageManifest));
 
 describe("shouldBundleCliDependency", () => {
-  it("bundles Qoder's Zod imports while still staging Zod for the Cursor SDK", () => {
-    for (const id of ["zod", "zod/v3", "zod/v4", "zod/v4-mini"]) {
-      assert.strictEqual(shouldBundleCliDependency(id), true, id);
-    }
-    assert.strictEqual(shouldBundleCliDependency("@cursor/sdk"), false);
-    assert.strictEqual(shouldBundleCliDependency("zod-to-json-schema"), true);
-    assert.deepStrictEqual(
-      findInlinedExternalPackages([
-        "node_modules/zod/v4/core/index.js",
-        "node_modules/@cursor/sdk/index.js",
-      ]).inlined,
-      ["@cursor/sdk"],
-    );
-    assert.deepStrictEqual(
-      selectCliRuntimeExternalDependencies({ zod: "4", "zod-to-json-schema": "3" }),
-      { zod: "4" },
-    );
-  });
-
   it("leaves native addons and their dlopen wrappers external", () => {
     for (const id of [
       "node-pty",
@@ -60,33 +41,13 @@ describe("shouldBundleCliDependency", () => {
       "@transcribe-cpp/win32-x64-cpu-vulkan",
       "koffi",
       "onnxruntime-node",
-      "onnxruntime-common",
+      "@clerk/electron-passkeys",
       "node-addon-api",
     ]) {
       assert.strictEqual(shouldBundleCliDependency(id), false, id);
     }
   });
 });
-
-it.effect("stages the packages the speech worker resolves from the installed archive", () =>
-  Effect.gen(function* () {
-    const fileSystem = yield* FileSystem.FileSystem;
-    const path = yield* Path.Path;
-    const server = decodeManifest(
-      yield* fileSystem.readFileString(
-        path.resolve(
-          path.dirname(NodeURL.fileURLToPath(import.meta.url)),
-          "../../apps/server/package.json",
-        ),
-      ),
-    );
-
-    assert.containsAllKeys(selectCliRuntimeExternalDependencies(server.dependencies ?? {}), [
-      "onnxruntime-node",
-      "phonemizer",
-    ]);
-  }).pipe(Effect.provide(NodeServices.layer)),
-);
 
 it.layer(NodeServices.layer)("external package dependency closure", (it) => {
   // Read the pnpm store directly: isolation hides transitive names and exports maps can block package.json.

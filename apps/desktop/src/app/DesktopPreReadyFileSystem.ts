@@ -1,4 +1,4 @@
-// oxlint-disable effecttsgo/node-builtin-import -- Effect's Node FileSystem is async, and pre-ready startup must not yield during desktop protocol registration.
+// oxlint-disable effecttsgo/node-builtin-import -- Effect's Node FileSystem is async, and pre-ready startup must not yield before the Clerk bridge registers its privileged scheme.
 import * as NodeFS from "node:fs";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -14,12 +14,6 @@ const systemErrorTag = (cause: unknown): PlatformError.SystemErrorTag => {
     case "EACCES":
     case "EPERM":
       return "PermissionDenied";
-    case "EISDIR":
-    case "ENOTDIR":
-    case "ELOOP":
-      return "BadResource";
-    case "EBUSY":
-      return "Busy";
     default:
       return "Unknown";
   }
@@ -62,14 +56,6 @@ export const make = FileSystem.makeNoop({
         force: options?.force ?? false,
       }),
     ),
-  readDirectory: (path, options) =>
-    syncFs("readDirectory", path, () =>
-      NodeFS.readdirSync(path, { recursive: options?.recursive ?? false, encoding: "utf8" }),
-    ),
-  realPath: (path) => syncFs("realPath", path, () => NodeFS.realpathSync(path)),
-  rename: (oldPath, newPath) =>
-    syncFs("rename", oldPath, () => NodeFS.renameSync(oldPath, newPath)),
-  symlink: (target, path) => syncFs("symlink", path, () => NodeFS.symlinkSync(target, path)),
   writeFileString: (path, data, options) =>
     syncFs("writeFileString", path, () =>
       NodeFS.writeFileSync(path, data, { flag: options?.flag ?? "w" }),

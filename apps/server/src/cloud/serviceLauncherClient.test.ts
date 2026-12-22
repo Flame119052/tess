@@ -9,8 +9,12 @@ import * as Effect from "effect/Effect";
 import * as Deferred from "effect/Deferred";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Ref from "effect/Ref";
+import { TestClock } from "effect/testing";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
+import packageJson from "../../package.json" with { type: "json" };
+import * as DatabaseMigrationProgress from "../persistence/DatabaseMigrationProgress.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import { SERVICE_LOG_MAX_BYTES } from "../serviceLauncher.ts";
 import { BOOT_SERVICE_PLIST_FILE } from "./bootService.ts";
@@ -193,6 +197,38 @@ it.effect("returns the launcher-generated ID only after update acceptance", () =
   }),
 );
 
+it.effect("tells the launcher a trial is still migrating, and only then", () =>
+  Effect.gen(function* () {
+    const host = new FakeLauncherProcess({
+      protocol: SERVICE_LAUNCHER_PROTOCOL,
+      childVersion: packageJson.version,
+      update: {
+        id: "update-id",
+        fromVersion: "1.0.0",
+        targetVersion: packageJson.version,
+        dbPath: "/tmp/state.sqlite",
+        status: "pending",
+      },
+    });
+    const progress = yield* DatabaseMigrationProgress.DatabaseMigrationProgress;
+    yield* Layer.build(ServiceLauncherClient.layerReportTrialMigrations).pipe(
+      Effect.provideService(ServiceLauncherClient.ServiceLauncherHostProcess, host),
+      Effect.provideService(HostProcess.Environment, host.env),
+    );
+    yield* TestClock.adjust("1 minute");
+    expect(host.sent).toEqual([]);
+    yield* Ref.set(progress.current, { current: 1, total: 2, long: true });
+    yield* TestClock.adjust("2 minutes");
+    expect(host.sent).toEqual([
+      { type: "migrating", updateId: "update-id" },
+      { type: "migrating", updateId: "update-id" },
+    ]);
+    yield* Ref.set(progress.current, null);
+    yield* TestClock.adjust("2 minutes");
+    expect(host.sent).toHaveLength(2);
+  }).pipe(Effect.provide(DatabaseMigrationProgress.layer)),
+);
+
 it.effect("preserves a launcher rejection as a distinct error", () =>
   Effect.gen(function* () {
     const host = new FakeLauncherProcess({
@@ -248,22 +284,20 @@ it.effect("ignores launcher context inherited without an IPC channel", () =>
 );
 
 it.layer(NodeServices.layer)("self-update launchers", (it) => {
-  it.effect.each(["tess", "t3"] as const)(
-    "updates custom and PATH launchers when the new runtime is %s",
-    (targetName) =>
+  it.effect(
+    "updates custom install and PATH launchers, including versions older than fromVersion",
+    () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
         const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-update-" });
         const baseDir = path.join(root, ".t3");
         const exe = (version: string) => path.join(baseDir, "runtime/versions", version, "t3");
-        const installed = path.join(root, "custom/bin/tess");
-        const target = path.join(path.dirname(exe("2.0.0")), targetName);
+        const installed = path.join(root, "custom/bin/t3");
         const onPath = path.join(root, "bin/t3");
-        // A real runtime payload is executable, which is how `tess` is preferred over `t3`.
-        for (const file of [exe("1.0.0"), exe("1.5.0"), target]) {
+        for (const file of [exe("1.0.0"), exe("1.5.0"), exe("2.0.0")]) {
           yield* fs.makeDirectory(path.dirname(file), { recursive: true });
-          yield* fs.writeFileString(file, "", { mode: 0o755 });
+          yield* fs.writeFileString(file, "");
         }
         yield* fs.makeDirectory(path.dirname(installed), { recursive: true });
         yield* fs.writeFileString(installed, posixLauncherScript(exe("1.5.0")), { mode: 0o755 });
@@ -279,8 +313,8 @@ it.layer(NodeServices.layer)("self-update launchers", (it) => {
         );
 
         // The script is rewritten and the legacy symlink becomes one.
-        assert.equal(yield* fs.readFileString(installed), posixLauncherScript(target));
-        assert.equal(yield* fs.readFileString(onPath), posixLauncherScript(target));
+        assert.equal(yield* fs.readFileString(installed), posixLauncherScript(exe("2.0.0")));
+        assert.equal(yield* fs.readFileString(onPath), posixLauncherScript(exe("2.0.0")));
       }).pipe(Effect.provideService(HostProcess.Platform, "linux")),
   );
 

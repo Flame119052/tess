@@ -14,6 +14,7 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import type * as PlatformError from "effect/PlatformError";
@@ -21,7 +22,7 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as SqlClient from "effect/sql/SqlClient";
 
-import type { NexusSettings } from "../settings.ts";
+import type { OpenCodeSettings } from "../settings.ts";
 
 function object(value: unknown): Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
@@ -40,22 +41,20 @@ function text(value: unknown): string {
 // OpenCode provider IDs whose bare model IDs LiteLLM prices under its own prefix.
 const LITELLM_PREFIXES = new Map([["opencode-go", "opencode_go"]]);
 const OPENCODE_GATEWAYS = new Set(["opencode", "opencode-go"]);
+// Free gateway models whose IDs lack the usual `-free` suffix.
+const FREE_GATEWAY_MODELS = new Set(["opencode/big-pickle", "opencode-go/beam-contributor"]);
+// LiteLLM lists NVIDIA's vendor-namespaced IDs (z-ai/glm-5.3-flash) unpriced, so they take the
+// model maker's own rate; bare names are ambiguous across resellers.
+const NVIDIA_MAKER_PREFIXES = new Map([
+  ["minimaxai", "minimax"],
+  ["moonshotai", "moonshot"],
+  ["z-ai", "zai"],
+]);
 
-// A bare id can also belong to another provider. Preserve Nexus names only for matching history.
-const NEXUS_FIREWORKS_PROVIDER_ID = "nexus-fireworks";
-const NEXUS_FIREWORKS_MODEL_PREFIX = "nexus-fireworks/";
-
-function qualifyNexusModel(providerId: string, modelId: string): string {
-  if (modelId.length === 0) return modelId;
-  if (!modelId.startsWith(NEXUS_FIREWORKS_MODEL_PREFIX)) {
-    return providerId === NEXUS_FIREWORKS_PROVIDER_ID
-      ? `${NEXUS_FIREWORKS_MODEL_PREFIX}${modelId}`
-      : modelId;
-  }
-  if (modelId.length === NEXUS_FIREWORKS_MODEL_PREFIX.length) return "";
-  return providerId === NEXUS_FIREWORKS_PROVIDER_ID
-    ? modelId
-    : modelId.slice(NEXUS_FIREWORKS_MODEL_PREFIX.length);
+function nvidiaRateModel(model: string): string | undefined {
+  const slash = model.indexOf("/");
+  const maker = NVIDIA_MAKER_PREFIXES.get(model.slice(0, slash));
+  return slash === -1 || maker === undefined ? undefined : `${maker}${model.slice(slash)}`;
 }
 
 function parseOpenCodeMessage(
@@ -77,13 +76,8 @@ function parseOpenCodeMessage(
   const usage = object(message.tokens);
   const cache = object(usage.cache);
   const modelReference = object(message.model);
-  const modelId = (
-    text(modelReference.id) ||
-    text(modelReference.modelID) ||
-    text(message.modelID)
-  ).trim();
-  const providerId = (text(modelReference.providerID) || text(message.providerID)).trim();
-  const model = qualifyNexusModel(providerId, modelId);
+  const model = text(modelReference.id) || text(modelReference.modelID) || text(message.modelID);
+  const providerId = text(modelReference.providerID) || text(message.providerID);
   const timestampMs = object(message.time).created ?? fallback.timestampMs;
   if (!model || typeof timestampMs !== "number" || !Number.isFinite(timestampMs)) return null;
   const reasoningTokens = tokens(usage.reasoning);
@@ -94,24 +88,30 @@ function parseOpenCodeMessage(
     outputTokens: tokens(usage.output) + reasoningTokens,
     reasoningTokens,
   };
-  if (totalTokens(totals) === 0) return null;
   const id = fallback.id || text(message.id);
   const cost = message.cost;
+  const paid = typeof cost === "number" && Number.isFinite(cost) && cost > 0;
+  if (totalTokens(totals) === 0 && !paid) return null;
   const prefix = LITELLM_PREFIXES.get(providerId);
-  const free = OPENCODE_GATEWAYS.has(providerId) && model.endsWith("-free");
+  const rateModel =
+    prefix !== undefined && !model.includes("/")
+      ? `${prefix}/${model}`
+      : providerId === "nvidia"
+        ? nvidiaRateModel(model)
+        : undefined;
+  const free =
+    OPENCODE_GATEWAYS.has(providerId) &&
+    (model.endsWith("-free") || FREE_GATEWAY_MODELS.has(`${providerId}/${model}`));
   return {
     provider: "opencode",
     timestampMs,
     model,
-    ...(prefix !== undefined && !model.includes("/") ? { rateModel: `${prefix}/${model}` } : {}),
+    ...(rateModel ? { rateModel } : {}),
     sessionId: fallback.sessionId || text(message.sessionID),
     totals,
     // OpenCode records zero for unknown rates and paid subscriptions alike, so only its own
     // gateways' free models report zero; shared pricing estimates every other zero.
-    reportedCostUsd:
-      typeof cost === "number" && Number.isFinite(cost) && (cost > 0 || (free && cost === 0))
-        ? cost
-        : null,
+    reportedCostUsd: paid || (free && cost === 0) ? cost : null,
     speed: "standard",
     dedupeKey: id ? `opencode:${id}` : null,
   };
@@ -147,9 +147,7 @@ interface CachedRootScan {
 }
 
 const OPENCODE_CACHE_FILE_NAME = "usage-opencode-cache-v1.json";
-// Version 3: Nexus rows are stored under their full nexus-fireworks/<id> slug;
-// version 2 snapshots kept bare ids and must be reparsed, never served.
-const OPENCODE_CACHE_VERSION = 3 as const;
+const OPENCODE_CACHE_VERSION = 4 as const;
 const OPENCODE_DB_NAME_PATTERN = /^opencode(?:-[a-zA-Z0-9_-]+)?\.db$/;
 const PERSIST_DEBOUNCE_MS = 2_000;
 
@@ -427,18 +425,6 @@ const preciseStat = (target: string) =>
 const isNotFound = (cause: PlatformError.PlatformError) => cause.reason._tag === "NotFound";
 const MESSAGE_PAGE_SIZE = 64;
 
-const isSymbolicLink = Effect.fnUntraced(function* (path: string) {
-  const fileSystem = yield* FileSystem.FileSystem;
-  return yield* Effect.isSuccess(fileSystem.readLink(path));
-});
-
-const entryInfo = Effect.fn("entryInfo")(function* (path: string) {
-  const fileSystem = yield* FileSystem.FileSystem;
-  if (yield* isSymbolicLink(path))
-    return { type: "SymbolicLink" as const, mtime: Option.none<Date>() };
-  return yield* fileSystem.stat(path);
-});
-
 const LEGACY_STAT_CONCURRENCY = 4;
 
 // Batch stats so huge directories do not stay in memory.
@@ -476,7 +462,7 @@ export const readOpenCodeUsage = Effect.fn("readOpenCodeUsage")(function* (
       Effect.filter(
         names.filter((name) => OPENCODE_DB_NAME_PATTERN.test(name)),
         (name) =>
-          entryInfo(path.join(root, name)).pipe(
+          fileSystem.lstat(path.join(root, name)).pipe(
             Effect.map((info) => info.type === "File"),
             Effect.catchTags({
               PlatformError: (cause) =>
@@ -611,8 +597,7 @@ export const readOpenCodeUsage = Effect.fn("readOpenCodeUsage")(function* (
         const lineage =
           table === "session_message" && forks.size > 0 && columns.has("seq") ? "seq" : "NULL";
         // Without time_updated an in-place edit can keep the length, so any database write counts.
-        // The cache version keeps rows parsed by older model-naming rules from being reused.
-        const version = `${OPENCODE_CACHE_VERSION}:${updated === "NULL" ? fullStamp : identity}`;
+        const version = updated === "NULL" ? fullStamp : identity;
         // OpenCode 2 records a compaction request's spend on its compaction message.
         const predicates =
           table === "session_message" ? ["type IN ('assistant', 'compaction')"] : [];
@@ -715,10 +700,12 @@ export const readOpenCodeUsage = Effect.fn("readOpenCodeUsage")(function* (
       }
     }).pipe(
       (read) => Effect.flatMap(SqlClient.SqlClient, (sql) => sql.withTransaction(read)),
-      // Run the scan on a reader worker so large databases do not block the server's event loop.
       NodeSqliteClient.readOnly,
       Effect.provide(
-        NodeSqliteClient.layer({ filename: file.path, readonly: true, readerWorker: true }),
+        // This scan needs one connection. Open it and run its transaction on the same worker.
+        NodeSqliteClient.layer({ filename: file.path, readonly: true, writerWorker: true }).pipe(
+          Layer.catch(() => NodeSqliteClient.layer({ filename: file.path, readonly: true })),
+        ),
       ),
       Effect.catchTags({
         SqlError: () => {
@@ -743,34 +730,35 @@ export const readOpenCodeUsage = Effect.fn("readOpenCodeUsage")(function* (
   while (directories.length > 0) {
     const directory = directories.pop()!;
     yield* Effect.gen(function* () {
-      const names = yield* fileSystem.readDirectory(directory);
-      for (let start = 0; start < names.length; start += LEGACY_STAT_BATCH) {
-        const batch = names.slice(start, start + LEGACY_STAT_BATCH);
-        const entries = batch.map((name) => path.join(directory, name));
-        // stat follows symlinks; avoid expensive readLink failures unless link identity matters.
+      const entries = yield* fileSystem.readDirectoryEntries(directory);
+      for (let start = 0; start < entries.length; start += LEGACY_STAT_BATCH) {
+        const batch = entries.slice(start, start + LEGACY_STAT_BATCH).filter(({ name, type }) => {
+          if (type === "Directory") {
+            directories.push(path.join(directory, name));
+            return false;
+          }
+          if (type === "Unknown") return true;
+          if (type !== "File" || !name.endsWith(".json")) return false;
+          return !found || !seen.has(`opencode:${name.slice(0, -5)}`);
+        });
+        // Only message files need a modification time. Never follow links in the legacy tree.
         const infos = yield* Effect.forEach(
-          entries,
-          (entry) =>
-            fileSystem.stat(entry).pipe(
+          batch,
+          ({ name }) =>
+            fileSystem.lstat(path.join(directory, name)).pipe(
               Effect.catchTags({
                 PlatformError: (cause) =>
-                  isNotFound(cause)
-                    ? Effect.succeed(null)
-                    : isSymbolicLink(entry).pipe(
-                        Effect.flatMap((link) =>
-                          link ? Effect.succeed(null) : Effect.fail(cause),
-                        ),
-                      ),
+                  isNotFound(cause) ? Effect.succeed(null) : Effect.fail(cause),
               }),
               Effect.exit,
             ),
           { concurrency: LEGACY_STAT_CONCURRENCY },
         );
-        for (const [index, name] of batch.entries()) {
-          const entry = entries[index]!;
+        for (const [index, { name }] of batch.entries()) {
+          const entry = path.join(directory, name);
           const info = yield* infos[index]!;
           if (info?.type === "Directory") {
-            if (!(yield* isSymbolicLink(entry))) directories.push(entry);
+            directories.push(entry);
           } else if (info?.type === "File" && name.endsWith(".json")) {
             const id = name.slice(0, -5);
             // Messages cannot postdate file mtime; older files hold no in-window usage.
@@ -778,7 +766,6 @@ export const readOpenCodeUsage = Effect.fn("readOpenCodeUsage")(function* (
               seen.has(`opencode:${id}`) ||
               Option.exists(info.mtime, (mtime) => mtime.getTime() < sinceMs);
             if (found && skip) continue;
-            if (yield* isSymbolicLink(entry)) continue;
             found = true;
             if (skip) continue;
             const file = { path: entry, records: [] as UsageRecord[] };
@@ -855,10 +842,7 @@ const resolveOpenCodeDataDirs = Effect.fn("resolveOpenCodeDataDirs")(function* (
 ) {
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const homeDirectory =
-    environment["HOME"]?.trim() ||
-    environment["USERPROFILE"]?.trim() ||
-    (yield* HostProcess.HomeDirectory);
+  const homeDirectory = yield* HostProcess.HomeDirectory;
   const roots = environment["OPENCODE_DATA_DIR"]
     ?.split(",")
     .map((value) => value.trim())
@@ -882,7 +866,7 @@ const resolveOpenCodeDataDirs = Effect.fn("resolveOpenCodeDataDirs")(function* (
 
 export type OpenCodeUsageReaderEnv = FileSystem.FileSystem | Path.Path;
 
-export const openCodeUsageReader: ProviderUsageReader<unknown, OpenCodeUsageReaderEnv> = {
+export const openCodeUsageReader: ProviderUsageReader<OpenCodeSettings, OpenCodeUsageReaderEnv> = {
   kind: "scan",
   provider: "opencode",
   awaitPersisted: awaitOpenCodeUsageCachePersisted,
@@ -1011,28 +995,5 @@ export const openCodeUsageReader: ProviderUsageReader<unknown, OpenCodeUsageRead
         }),
       { concurrency: "unbounded" },
     );
-  }),
-};
-
-// Nexus shares OpenCode storage. Only attested nexus-fireworks/* rows belong
-// to a Nexus-only grant; the ordinary OpenCode reader keeps every row. Retain
-// OpenCode message IDs so overlapping grants count each turn once.
-export const nexusUsageReader: ProviderUsageReader<NexusSettings, OpenCodeUsageReaderEnv> = {
-  kind: "scan",
-  provider: "opencode",
-  scan: Effect.fn("NexusUsage.scan")(function* (input) {
-    if (openCodeUsageReader.kind !== "scan" || !input.instances.length) return [];
-    const { stateDir: _stateDir, ...query } = input;
-    const sources = yield* openCodeUsageReader.scan(query);
-    return sources.map((source) => ({
-      ...source,
-      files:
-        source.files?.map((file) => ({
-          ...file,
-          records: file.records.filter((record) =>
-            record.model.startsWith(NEXUS_FIREWORKS_MODEL_PREFIX),
-          ),
-        })) ?? null,
-    }));
   }),
 };

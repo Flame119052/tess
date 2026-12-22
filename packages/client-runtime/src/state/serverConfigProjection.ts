@@ -1,5 +1,4 @@
 import {
-  isIdleLoadGuardState,
   applyServerProviderCheckStamps,
   applyServerProviderDeltas,
   applyServerSettingsWirePatch,
@@ -28,8 +27,7 @@ export function withoutEnvironmentThemes(config: ServerConfig): ServerConfig {
   if (
     config.environmentThemes === undefined &&
     config.usageLimitSources === undefined &&
-    config.hostPressure === undefined &&
-    config.loadGuard === undefined
+    config.hostPressure === undefined
   ) {
     return config;
   }
@@ -37,7 +35,6 @@ export function withoutEnvironmentThemes(config: ServerConfig): ServerConfig {
     environmentThemes: _themes,
     usageLimitSources: _sources,
     hostPressure: _pressure,
-    loadGuard: _loadGuard,
     ...rest
   } = config;
   return rest;
@@ -60,28 +57,63 @@ export function reuseUnchanged<T>(previous: unknown, next: T): T {
   }
   if (Array.isArray(next)) {
     const before = previous as ReadonlyArray<unknown>;
-    let same = before.length === next.length;
-    const merged = next.map((item, index) => {
-      const reused = reuseUnchanged(before[index], item);
-      if (reused !== before[index]) same = false;
-      return reused;
-    });
-    return (same ? previous : merged) as T;
+    let merged: Array<unknown> | undefined;
+    const sameLength = before.length === next.length;
+    for (let index = 0; index < next.length; index += 1) {
+      const reused = reuseUnchanged(before[index], next[index]);
+      if (merged !== undefined) {
+        merged[index] = reused;
+      } else if (!sameLength || !Object.is(reused, before[index])) {
+        merged = next.slice();
+        for (let copy = 0; copy < index; copy += 1) {
+          merged[copy] = before[copy];
+        }
+        merged[index] = reused;
+      }
+    }
+    return (merged === undefined ? (sameLength ? previous : next) : merged) as T;
   }
   // Decoded settings carry Durations, which are fresh instances on every push.
   if (Equal.isEqual(next)) return (Equal.equals(previous, next) ? previous : next) as T;
-  if (Object.getPrototypeOf(next) !== Object.prototype) return next;
+  if (
+    Object.getPrototypeOf(previous) !== Object.prototype ||
+    Object.getPrototypeOf(next) !== Object.prototype
+  ) {
+    return next;
+  }
   const before = previous as Record<string, unknown>;
   const after = next as Record<string, unknown>;
-  const keys = Object.keys(after);
-  let same = keys.length === Object.keys(before).length;
-  const merged: Record<string, unknown> = {};
-  for (const key of keys) {
-    const reused = reuseUnchanged(before[key], after[key]);
-    if (reused !== before[key] || !(key in before)) same = false;
-    merged[key] = reused;
+  let beforeCount = 0;
+  for (const key in before) {
+    if (Object.hasOwn(before, key)) beforeCount += 1;
   }
-  return (same ? previous : merged) as T;
+  let afterCount = 0;
+  let merged: Record<string, unknown> | undefined;
+  for (const key in after) {
+    if (!Object.hasOwn(after, key)) continue;
+    afterCount += 1;
+    const hasKey = Object.hasOwn(before, key);
+    const reused = hasKey ? reuseUnchanged(before[key], after[key]) : after[key];
+    if (merged !== undefined) {
+      merged[key] = reused;
+    } else if (!hasKey || !Object.is(reused, before[key])) {
+      merged = {};
+      for (const priorKey in after) {
+        if (priorKey === key) break;
+        if (Object.hasOwn(after, priorKey)) merged[priorKey] = before[priorKey];
+      }
+      merged[key] = reused;
+    }
+  }
+  if (merged !== undefined) return merged as T;
+  if (afterCount !== beforeCount) {
+    const pruned: Record<string, unknown> = {};
+    for (const key in after) {
+      if (Object.hasOwn(after, key)) pruned[key] = before[key];
+    }
+    return pruned as T;
+  }
+  return previous as T;
 }
 
 type ServerProviders = ServerConfig["providers"];
@@ -194,11 +226,6 @@ export function applyServerConfigProjection(
         heldPressure !== undefined && event.config.environment.capabilities.hostPressure === true
           ? heldPressure
           : undefined;
-      const heldLoadGuard = Option.isSome(current) ? current.value.config.loadGuard : undefined;
-      const carriedLoadGuard =
-        heldLoadGuard !== undefined && event.config.environment.capabilities.loadGuard === true
-          ? heldLoadGuard
-          : undefined;
       const config: ServerConfig = {
         ...event.config,
         providers: withHeldProviderCatalogs(
@@ -208,7 +235,6 @@ export function applyServerConfigProjection(
         ...(carriedThemes === undefined ? {} : { environmentThemes: carriedThemes }),
         ...(carriedSources === undefined ? {} : { usageLimitSources: carriedSources }),
         ...(carriedPressure === undefined ? {} : { hostPressure: carriedPressure }),
-        ...(carriedLoadGuard === undefined ? {} : { loadGuard: carriedLoadGuard }),
       };
       return Option.some({
         // Every reconnect re-sends the whole config, usually unchanged apart from timestamps.
@@ -284,30 +310,26 @@ export function applyServerConfigProjection(
           source: "live",
         });
       });
-    case "loadGuardUpdated":
+    case "usageLimitSourcesUpdated":
       return Option.flatMap(current, (projection) => {
-        const idle = isIdleLoadGuardState(event.payload);
-        if (idle && projection.config.loadGuard === undefined) return current;
-        const { loadGuard: _previous, ...config } = projection.config;
+        const previous = projection.config.usageLimitSources;
+        if (event.payload.sources.length === 0) {
+          // Omit rather than set undefined, so a reconnect snapshot still reuses this config.
+          if (!Object.hasOwn(projection.config, "usageLimitSources")) return current;
+          const { usageLimitSources: _previous, ...config } = projection.config;
+          return Option.some({ config, latestEvent: event, source: "live" });
+        }
+        const usageLimitSources = reuseUnchanged(previous, event.payload.sources);
+        if (usageLimitSources === previous) return current;
         return Option.some({
-          config: idle
-            ? config
-            : { ...config, loadGuard: reuseUnchanged(projection.config.loadGuard, event.payload) },
+          config: { ...projection.config, usageLimitSources },
           latestEvent: event,
           source: "live",
         });
       });
-    case "usageLimitSourcesUpdated":
-      return Option.map(current, (projection) => ({
-        config: {
-          ...projection.config,
-          usageLimitSources: event.payload.sources.length > 0 ? event.payload.sources : undefined,
-        },
-        latestEvent: event,
-        source: "live",
-      }));
-    // Callers expand compact wire events first.
+    // Callers expand compact and unchanged wire events first.
     case "compactSnapshot":
+    case "snapshotUnchanged":
     case "settingsPatched":
       return current;
     case "discoveryUpdated":
@@ -343,9 +365,6 @@ export function applyServerConfigProjection(
               payload.remoteOpenTargets,
             ),
           };
-        }
-        if (payload.peerLinksRevision !== undefined) {
-          next = { ...next, peerLinksRevision: payload.peerLinksRevision };
         }
         if (payload.directEndpoints !== undefined) {
           next = {

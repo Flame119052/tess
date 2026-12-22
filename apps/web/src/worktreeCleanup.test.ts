@@ -96,22 +96,6 @@ describe("getOrphanedWorktreePathForThread", () => {
     expect(getOrphanedWorktreePathForThread(threads, ThreadId.make("thread-2"))).toBeNull();
   });
 
-  it("keeps case-sensitive POSIX worktrees apart", () => {
-    const threads = [
-      makeThread({ id: ThreadId.make("thread-1"), worktreePath: "/tmp/repo/worktrees/Feature" }),
-      makeThread({ id: ThreadId.make("thread-2"), worktreePath: "/tmp/repo/worktrees/feature" }),
-    ];
-    expect(getOrphanedWorktreePathForThread(threads, ThreadId.make("thread-1"))).toBe(
-      "/tmp/repo/worktrees/Feature",
-    );
-  });
-
-  it("returns the exact path to remove when the worktree name ends in a space", () => {
-    const worktreePath = "/tmp/repo/worktrees/feature ";
-    const thread = makeThread({ worktreePath });
-    expect(getOrphanedWorktreePathForThread([thread], thread.id)).toBe(worktreePath);
-  });
-
   it("ignores threads linked to different worktrees", () => {
     const threads = [
       makeThread({

@@ -1,5 +1,4 @@
 import { EnvironmentId, ProviderDriverKind, type AcpRegistrySearchAgent } from "@t3tools/contracts";
-import { Atom } from "effect/reactivity";
 import { userEvent } from "vite-plus/test/browser";
 import { describe, expect, it, vi } from "vite-plus/test";
 
@@ -29,19 +28,6 @@ const preparedAgent = vi.hoisted((): AcpRegistrySearchAgent => ({
   integrity: "sha256",
 }));
 
-const providerState = vi.hoisted(() => ({
-  atom: null as unknown,
-}));
-vi.mock(import("../../state/server"), async (original) => {
-  const actual = await original();
-  return {
-    ...actual,
-    serverEnvironment: {
-      ...actual.serverEnvironment,
-      providersValueAtom: (() => providerState.atom) as never,
-    } as never,
-  };
-});
 vi.mock(import("@t3tools/client-runtime/state/runtime"), async (original) => ({
   ...(await original()),
   squashAtomCommandFailure: () => new Error("The settings update failed."),
@@ -112,13 +98,12 @@ function deferred<T>() {
   return { promise, resolve };
 }
 
-const dialog = (opensAccount = false) => (
+const dialog = () => (
   <AddProviderInstanceDialog
     open
     environmentId={remoteEnvironmentId}
     environmentLabel="Remote device"
     onOpenChange={actions.onOpenChange}
-    opensAccount={opensAccount}
   />
 );
 function button(label: string) {
@@ -140,10 +125,7 @@ async function type(selector: string, value: string) {
 }
 const signInStep = () => document.querySelector('[aria-label="Sign-in step"]');
 
-function setup({ signedInCodex = false } = {}) {
-  providerState.atom = Atom.make(
-    signedInCodex ? [{ driver: "codex", auth: { status: "authenticated" } }] : [],
-  ).pipe(Atom.keepAlive);
+function setup() {
   actions.canManageProviders = true;
   actions.toast.mockReset();
   actions.onOpenChange.mockReset();
@@ -153,43 +135,6 @@ function setup({ signedInCodex = false } = {}) {
 }
 
 describe("AddProviderInstanceDialog environment routing", () => {
-  it("offers a CLIProxyAPI hub instead of another ChatGPT account once Codex is signed in", async () => {
-    setup();
-    {
-      await using _first = await render(dialog());
-      expect(button("Connect a ChatGPT account instead")).toBeDefined();
-      expect(document.body.textContent).not.toContain("CLIProxyAPI hub");
-    }
-
-    setup({ signedInCodex: true });
-    await using _screen = await render(dialog());
-    expect(
-      [...document.querySelectorAll("button")].some(
-        (element) => element.textContent?.trim() === "Connect a ChatGPT account instead",
-      ),
-    ).toBe(false);
-    expect(document.body.textContent).toContain("sign them in to a CLIProxyAPI hub");
-    await click("Connect a hub");
-    expect(document.body.textContent).toContain("Add a CLIProxyAPI hub");
-  });
-
-  it("does not announce an internal instance id when settings opens the new account", async () => {
-    setup();
-    await using _screen = await render(dialog(true));
-    await click("Configure manually");
-    await click("Next");
-    await click("Add instance");
-    expect(actions.onOpenChange).toHaveBeenCalledWith(false);
-    expect(actions.toast).not.toHaveBeenCalled();
-  });
-
-  it("offers Qoder in the main provider list before the registry is opened", async () => {
-    setup();
-    await using _screen = await render(dialog());
-    expect(button("Show more")).toBeVisible();
-    expect(document.body.innerText.split("\n")).toContain("Qoder");
-  });
-
   it("chooses an unused identity for another account without replacing configured instances", async () => {
     setup();
     settingsHooks.read.mockReturnValue({
@@ -206,7 +151,6 @@ describe("AddProviderInstanceDialog environment routing", () => {
         driver: "codex",
         enabled: true,
         displayName: "Codex",
-        usageAccess: "allowed",
         config: { setupMode: "existing" },
       },
     });
@@ -229,7 +173,6 @@ describe("AddProviderInstanceDialog environment routing", () => {
         driver: ProviderDriverKind.make("acpRegistry"),
         enabled: true,
         displayName: "Kilo Code",
-        usageAccess: "allowed",
         config: {
           agentId: "kilo",
           distribution: "auto",
@@ -284,7 +227,6 @@ describe("AddProviderInstanceDialog environment routing", () => {
         driver: "acpRegistry",
         enabled: true,
         displayName: "Deepseek Harness",
-        usageAccess: "allowed",
         config: { source: "local", commandPath: "dsh", commandArgs },
         environment: [
           expect.objectContaining({ name: "DSH_PROFILE", value: "work", sensitive: false }),

@@ -8,7 +8,6 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Fiber from "effect/Fiber";
 import * as Path from "effect/Path";
-import * as Result from "effect/Result";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import { HttpClient, HttpClientError, HttpClientResponse } from "effect/http";
@@ -22,24 +21,15 @@ import {
   ensurePinnedRuntimeInstalled,
   pinnedRuntimeCommand,
   pinnedRuntimePaths,
-  preferTessRuntime,
   PinnedRuntimeInstallError,
   pointServicePathAtRuntime,
   type PinnedRuntimeProgress,
   prunePinnedRuntimes,
 } from "./pinnedRuntime.ts";
 import { SERVICE_LAUNCHER_CONTEXT_ENV, SERVICE_LAUNCHER_PROTOCOL } from "./serviceProtocol.ts";
-import { isUnpublishedRelease } from "./pinnedRuntime.ts";
-// oxlint-disable-next-line effecttsgo/node-builtin-import -- Exercises Windows path semantics on every test host.
-import * as NodePath from "node:path";
-import { isVersionExecutable } from "./pinnedRuntime.ts";
-import { resolveLauncherPath } from "./pinnedRuntime.ts";
-import { posixLauncherScript } from "./pinnedRuntime.ts";
-import { findPosixLauncher } from "./pinnedRuntime.ts";
 
 const version = "1.2.3";
 const archiveName = `t3-${version}-linux-x64.tar.gz`;
-const tessArchiveName = `tess-${version}-linux-x64.tar.gz`;
 const archiveBytes = new TextEncoder().encode("not really a tarball");
 const archiveHex = (bytes: Uint8Array) =>
   Effect.promise(() => crypto.subtle.digest("SHA-256", bytes)).pipe(
@@ -56,12 +46,7 @@ const releaseHttpClient = (checksums: string, requests: string[] = []) =>
     const body = new URL(request.url).pathname.endsWith("/SHA256SUMS") ? checksums : archiveBytes;
     return Effect.succeed(HttpClientResponse.fromWeb(request, new Response(body)));
   });
-const extractingRunner = (
-  fs: FileSystem.FileSystem,
-  path: Path.Path,
-  commands: string[] = [],
-  payload = "t3",
-) =>
+const extractingRunner = (fs: FileSystem.FileSystem, path: Path.Path, commands: string[] = []) =>
   ProcessRunner.ProcessRunner.of({
     run: (input) =>
       Effect.gen(function* () {
@@ -71,10 +56,7 @@ const extractingRunner = (
         if (input.command !== "tar" || stagingDir === undefined) {
           return yield* Effect.die(`unexpected command ${input.command}`);
         }
-        if (payload) {
-          const entry = path.join(stagingDir, payload);
-          yield* fs.writeFileString(entry, "#!/bin/sh\n", { mode: 0o755 }).pipe(Effect.orDie);
-        }
+        yield* fs.writeFileString(path.join(stagingDir, "t3"), "#!/bin/sh\n").pipe(Effect.orDie);
         return {
           stdout: "",
           stderr: "",
@@ -89,52 +71,38 @@ const extractingRunner = (
   });
 
 it.layer(NodeServices.layer)("ensurePinnedRuntimeInstalled", (it) => {
-  it.effect.each([
-    { payload: "tess", download: tessArchiveName },
-    { payload: "t3", download: archiveName },
-    { payload: "", download: tessArchiveName },
-  ])("selects $download and resolves the '$payload' payload", ({ payload, download }) =>
+  it.effect("installs the verified release archive as the runtime executable", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-pinned-archive-" });
       const requests: string[] = [];
       const commands: string[] = [];
-      const legacyChecksums = yield* validChecksums;
-      const checksums =
-        download === tessArchiveName
-          ? legacyChecksums + legacyChecksums.replace(archiveName, tessArchiveName)
-          : legacyChecksums;
-      const result = yield* ensurePinnedRuntimeInstalled({
+      const paths = yield* ensurePinnedRuntimeInstalled({
         baseDir,
         version,
         fs,
         path,
         platform: "linux",
         arch: "x64",
-        httpClient: releaseHttpClient(checksums, requests),
+        httpClient: releaseHttpClient(yield* validChecksums, requests),
         releaseBaseUrl: "https://releases.example/download",
-        runner: extractingRunner(fs, path, commands, payload),
-        validate: () => Effect.void,
-      }).pipe(Effect.result);
+        runner: extractingRunner(fs, path, commands),
+        validate: (staging) =>
+          fs.exists(staging.entryPath).pipe(
+            Effect.flatMap((exists) => (exists ? Effect.void : Effect.die("missing runtime"))),
+            Effect.orDie,
+          ),
+      });
+      assert.equal(paths.entryPath, path.join(paths.versionDir, "t3"));
+      assert.deepEqual(pinnedRuntimeCommand(paths), { command: paths.entryPath, args: [] });
       assert.deepEqual(requests, [
         `https://releases.example/download/v${version}/SHA256SUMS`,
-        `https://releases.example/download/v${version}/${download}`,
+        `https://releases.example/download/v${version}/${archiveName}`,
       ]);
       assert.deepEqual(commands, ["tar"]);
-      if (payload === "") {
-        assert(Result.isFailure(result));
-        assert.match(result.failure.message, /tess or t3 executable/);
-        assert.isFalse(isUnpublishedRelease(result.failure));
-        assert.isFalse(yield* fs.exists(path.join(baseDir, "runtime", "versions", version)));
-      } else {
-        assert(Result.isSuccess(result));
-        const paths = result.success;
-        assert.equal(paths.entryPath, path.join(paths.versionDir, payload));
-        assert.deepEqual(pinnedRuntimeCommand(paths), { command: paths.entryPath, args: [] });
-        assert.equal(yield* fs.readFileString(paths.sentinelPath), `${version}\n`);
-        assert.isFalse(yield* fs.exists(path.join(paths.versionDir, "t3-runtime-archive")));
-      }
+      assert.equal(yield* fs.readFileString(paths.sentinelPath), `${version}\n`);
+      assert.isFalse(yield* fs.exists(path.join(paths.versionDir, "t3-runtime-archive")));
     }),
   );
 
@@ -533,91 +501,6 @@ it.layer(NodeServices.layer)("ensurePinnedRuntimeInstalled", (it) => {
       assert.isTrue(yield* fs.exists(finalPaths.entryPath));
     }),
   );
-
-  it.effect("reuses a cached runtime under a mirror only while the mirror lists it", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-pinned-runtime-mirror-" });
-      const cached = pinnedRuntimePaths(path, baseDir, version, "linux");
-      yield* fs.makeDirectory(path.dirname(cached.entryPath), { recursive: true });
-      yield* fs.writeFileString(cached.entryPath, "#!/bin/sh\n");
-      yield* fs.writeFileString(cached.sentinelPath, `${version}\n`);
-      const install = (checksums: string, requests: string[]) =>
-        ensurePinnedRuntimeInstalled({
-          baseDir,
-          version,
-          fs,
-          path,
-          platform: "linux",
-          arch: "x64",
-          httpClient: releaseHttpClient(checksums, requests),
-          // A signed mirror URL keeps its query on every file it serves.
-          releaseBaseUrl: "https://updates.example.com/t3code/?token=abc",
-          requirePublishedRelease: true,
-          runner: extractingRunner(fs, path),
-          validate: () => Effect.void,
-        });
-
-      const withdrawn = yield* install("", []).pipe(Effect.flip);
-      assert.include(
-        withdrawn.message,
-        `finding ${tessArchiveName} or ${archiveName} in the t3 release checksums`,
-      );
-      const requests: string[] = [];
-      assert.equal((yield* install(yield* validChecksums, requests)).entryPath, cached.entryPath);
-      // Listed, so the cached runtime is used without downloading it again.
-      assert.deepEqual(requests, [
-        `https://updates.example.com/t3code/v${version}/SHA256SUMS?token=abc`,
-      ]);
-    }),
-  );
-
-  it.effect("preserves a completed runtime when validation fails", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-pinned-runtime-repair-" });
-      const finalPaths = pinnedRuntimePaths(path, baseDir, version, "linux");
-      yield* fs.makeDirectory(path.dirname(finalPaths.entryPath), { recursive: true });
-      yield* fs.writeFileString(finalPaths.entryPath, "broken\n");
-      yield* fs.writeFileString(finalPaths.sentinelPath, `${version}\n`);
-
-      let validations = 0;
-      const requests: string[] = [];
-      yield* ensurePinnedRuntimeInstalled({
-        baseDir,
-        version,
-        fs,
-        path,
-        platform: "linux",
-        arch: "x64",
-        httpClient: releaseHttpClient(yield* validChecksums, requests),
-        runner: extractingRunner(fs, path),
-        validate: (paths) =>
-          Effect.gen(function* () {
-            validations += 1;
-            const source = yield* fs.readFileString(paths.entryPath).pipe(Effect.orDie);
-            if (source === "broken\n") {
-              return yield* new PinnedRuntimeInstallError({ step: "validating the runtime" });
-            }
-          }),
-      }).pipe(Effect.flip);
-
-      assert.equal(validations, 1);
-      assert.deepEqual(requests, []);
-      assert.equal(yield* fs.readFileString(finalPaths.entryPath), "broken\n");
-    }),
-  );
-});
-
-it("isVersionExecutable accepts only <version>/t3, never another drive or program", () => {
-  const win32 = NodePath.win32 as unknown as Path.Path;
-  assert.isTrue(isVersionExecutable(win32, "C:\\t3\\versions", "C:\\t3\\versions\\1.0.0\\t3.exe"));
-  assert.isFalse(isVersionExecutable(win32, "C:\\t3\\versions", "D:\\t3.exe"));
-  assert.isFalse(
-    isVersionExecutable(win32, "C:\\t3\\versions", "C:\\t3\\versions\\1.0.0\\node.exe"),
-  );
 });
 
 it.layer(NodeServices.layer)("prunePinnedRuntimes", (it) => {
@@ -659,6 +542,31 @@ it.layer(NodeServices.layer)("prunePinnedRuntimes", (it) => {
     for (const version of versions) yield* install(version);
     return { baseDir, versionsDir, install };
   });
+
+  it.effect("keeps a reused runtime between preflight and launcher handoff", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const { baseDir } = yield* setup([version]);
+      const paths = yield* ensurePinnedRuntimeInstalled({
+        baseDir,
+        version,
+        fs,
+        path,
+        platform: "linux",
+        arch: "x64",
+        runner: extractingRunner(fs, path),
+        httpClient: releaseHttpClient(""),
+        validate: () => Effect.void,
+      });
+      yield* prunePinnedRuntimes({ baseDir, keep: ["1.2.4"] }).pipe(
+        Effect.provideService(ProcessRunner.ProcessRunner, lsofRunner("p42\nftxt\nn/bin/sh\n")),
+        Effect.provideService(HostProcess.Platform, "darwin"),
+        Effect.provideService(HostProcess.Environment, {}),
+      );
+      assert.isTrue(yield* fs.exists(paths.entryPath));
+    }),
+  );
 
   it.effect("removes only completed runtimes nothing references", () =>
     Effect.gen(function* () {
@@ -840,90 +748,6 @@ it.layer(NodeServices.layer)("prunePinnedRuntimes", (it) => {
         );
         assert.deepEqual(removed, ["1.1.0"]);
       }),
-  );
-});
-
-// NTFS reports no exec bits, and these lookups pass over files without them.
-const posixHost = HostProcess.Platform.defaultValue() !== "win32";
-
-it.layer(NodeServices.layer)("launcher lookup on PATH", (it) => {
-  it.effect.skipIf(!posixHost)(
-    "resolves an empty entry of a nonempty PATH against the working directory",
-    () =>
-      Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem;
-        const path = yield* Path.Path;
-        const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-launcher-path-" });
-        const launcher = path.join(root, "t3");
-        yield* fs.writeFileString(launcher, "", { mode: 0o755 });
-        const missing = path.join(root, "missing");
-        const lookup = (platform: NodeJS.Platform, searchPath: string) =>
-          resolveLauncherPath.pipe(
-            Effect.provideService(HostProcess.InvokedAs, "t3"),
-            Effect.provideService(HostProcess.Platform, platform),
-            Effect.provideService(HostProcess.Environment, { PATH: searchPath }),
-            Effect.provideService(HostProcess.WorkingDirectory, root),
-          );
-
-        assert.equal(yield* lookup("linux", `:${missing}`), launcher);
-        assert.equal(yield* lookup("linux", `${missing}:`), launcher);
-        assert.equal(yield* lookup("linux", `${missing}::${missing}`), launcher);
-        // An empty PATH searches nothing, and Windows has no such rule.
-        assert.isUndefined(yield* lookup("linux", ""));
-        assert.isUndefined(yield* lookup("win32", `;${missing}`));
-      }),
-  );
-
-  it.effect.skipIf(!posixHost)("finds a launcher script through an empty PATH entry", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-launcher-path-" });
-      const versionsDir = path.join(root, ".t3", "runtime", "versions");
-      const executable = path.join(versionsDir, "1.0.0", "t3");
-      yield* fs.makeDirectory(path.dirname(executable), { recursive: true });
-      yield* fs.writeFileString(executable, "", { mode: 0o755 });
-      const bin = path.join(root, "bin");
-      yield* fs.makeDirectory(bin);
-      yield* fs.writeFileString(path.join(bin, "t3"), posixLauncherScript(executable), {
-        mode: 0o755,
-      });
-      const script = yield* fs.realPath(path.join(bin, "t3"));
-      const missing = path.join(root, "missing");
-      const lookup = (searchPath: string) =>
-        findPosixLauncher({ launchedAs: executable, versionsDir }).pipe(
-          Effect.provideService(HostProcess.Environment, {
-            PATH: searchPath,
-            T3CODE_INSTALL_BIN_DIR: missing,
-          }),
-          Effect.provideService(HostProcess.WorkingDirectory, bin),
-        );
-
-      assert.equal(yield* lookup(`:${missing}`), script);
-      assert.equal(yield* lookup(`${missing}:`), script);
-      // An empty PATH searches nothing, not even the working directory.
-      assert.isUndefined(yield* lookup(""));
-    }),
-  );
-
-  it.effect.each([
-    { runtime: "tess", expected: "tess" },
-    { runtime: "t3", expected: "t3" },
-  ] as const)("runs the $runtime payload a version directory holds", ({ runtime, expected }) =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-prefer-runtime-" });
-      const paths = pinnedRuntimePaths(path, root, "1.0.0", "linux");
-      yield* fs.makeDirectory(paths.versionDir, { recursive: true });
-      // A release that renames its executable carries only the new name; an older one only `t3`.
-      yield* fs.writeFileString(path.join(paths.versionDir, runtime), "", { mode: 0o755 });
-
-      const resolved = yield* preferTessRuntime(fs, path, paths, "linux");
-
-      assert.equal(path.basename(resolved.entryPath), expected);
-      assert.equal(yield* fs.exists(resolved.entryPath), true);
-    }).pipe(Effect.provideService(HostProcess.Platform, "linux")),
   );
 });
 

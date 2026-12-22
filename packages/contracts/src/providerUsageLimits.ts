@@ -10,15 +10,7 @@ import { ProviderDriverKind, ProviderInstanceId } from "./providerInstance.ts";
 import { UsageLimitSourceId } from "./usageLimitSourceId.ts";
 
 /** Stable per-provider ids let sparse updates merge with full probes. */
-const CreditAmount = Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0));
 export const ServerProviderUsageWindow = Schema.Struct({
-  credits: Schema.optional(
-    Schema.Struct({
-      total: Schema.optional(CreditAmount),
-      used: Schema.optional(CreditAmount),
-      remaining: Schema.optional(CreditAmount),
-    }),
-  ),
   id: TrimmedNonEmptyString,
   kind: Schema.Literals(["session", "weekly", "monthly", "other"]),
   label: TrimmedNonEmptyString,
@@ -27,8 +19,6 @@ export const ServerProviderUsageWindow = Schema.Struct({
   providerIds: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
   usedPercent: Schema.Number.check(Schema.isBetween({ minimum: 0, maximum: 100 })),
   resetsAt: Schema.optional(IsoDateTime),
-  /** Last successful reading when this window refreshes independently of its siblings. */
-  checkedAt: Schema.optional(IsoDateTime),
   windowDurationMins: Schema.optional(NonNegativeInt),
 });
 export type ServerProviderUsageWindow = typeof ServerProviderUsageWindow.Type;
@@ -57,24 +47,8 @@ export type ServerProviderResetCredits = typeof ServerProviderResetCredits.Type;
 export const ServerProviderUsageLimits = Schema.Struct({
   checkedAt: IsoDateTime,
   windows: ForwardCompatibleArray(ServerProviderUsageWindow),
-  pooledAccounts: Schema.optional(
-    ForwardCompatibleArray(
-      Schema.Struct({
-        id: TrimmedNonEmptyString,
-        label: TrimmedNonEmptyString,
-        checkedAt: IsoDateTime,
-        windowIds: Schema.Array(TrimmedNonEmptyString),
-      }),
-    ),
-  ),
-  /** Subscription display name when the provider reports one. */
-  plan: Schema.optional(TrimmedNonEmptyString),
-  /** Quota identity when it differs from the implementing driver, such as an ACP-hosted agent. */
-  usageDriver: Schema.optional(ProviderDriverKind),
   /** A $0 monthly spend cap has no percentage, so it cannot be a window. */
   zeroSpendCap: Schema.optional(Schema.Boolean),
-  /** Informational messages that do not make the reported windows unavailable. */
-  notes: Schema.optional(ForwardCompatibleArray(TrimmedNonEmptyString)),
   credentialFingerprint: Schema.optional(TrimmedNonEmptyString),
   resetCredits: Schema.optional(ServerProviderResetCredits),
   externalUsage: Schema.optional(
@@ -159,37 +133,6 @@ export const UsageLimitSourceConsumeResetCreditInput = Schema.Struct({
 });
 export type UsageLimitSourceConsumeResetCreditInput =
   typeof UsageLimitSourceConsumeResetCreditInput.Type;
-
-/** Starts the hub's own browser sign-in, which adds one more account to the hub's pool. */
-export const UsageLimitSourceSignInStartInput = Schema.Struct({ sourceId: UsageLimitSourceId });
-export type UsageLimitSourceSignInStartInput = typeof UsageLimitSourceSignInStartInput.Type;
-
-export const UsageLimitSourceSignInStartResult = Schema.Struct({
-  state: TrimmedNonEmptyString,
-  url: TrimmedNonEmptyString,
-});
-export type UsageLimitSourceSignInStartResult = typeof UsageLimitSourceSignInStartResult.Type;
-
-/** With `redirectUrl`, hands the hub a callback the browser could not deliver to it. */
-export const UsageLimitSourceSignInCheckInput = Schema.Struct({
-  sourceId: UsageLimitSourceId,
-  state: TrimmedNonEmptyString,
-  redirectUrl: Schema.optional(TrimmedNonEmptyString),
-});
-export type UsageLimitSourceSignInCheckInput = typeof UsageLimitSourceSignInCheckInput.Type;
-
-export const UsageLimitSourceSignInCheckResult = Schema.Struct({
-  status: Schema.Literals(["waiting", "complete", "failed"]),
-});
-export type UsageLimitSourceSignInCheckResult = typeof UsageLimitSourceSignInCheckResult.Type;
-
-/** The email is the one the client showed, so a reused auth file name is not removed by mistake. */
-export const UsageLimitSourceRemoveAccountInput = Schema.Struct({
-  sourceId: UsageLimitSourceId,
-  accountId: TrimmedNonEmptyString,
-  email: Schema.optional(TrimmedNonEmptyString),
-});
-export type UsageLimitSourceRemoveAccountInput = typeof UsageLimitSourceRemoveAccountInput.Type;
 
 export const ProviderConsumeResetCreditInput = Schema.Union([
   Schema.Struct({

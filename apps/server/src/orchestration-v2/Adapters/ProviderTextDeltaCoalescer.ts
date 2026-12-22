@@ -1,4 +1,3 @@
-import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Scope from "effect/Scope";
@@ -48,10 +47,8 @@ export const makeProviderTextDeltaCoalescer = Effect.fn("makeProviderTextDeltaCo
   }): Effect.fn.Return<ProviderTextDeltaCoalescer, never, Scope.Scope> {
     const buffered = new Map<string, BufferedProviderText>();
     let flushScheduled = false;
-    let lastFlushAtMs: number | null = null;
     const flushLock = yield* Semaphore.make(1);
     const coalescerScope = yield* Effect.scope;
-    const intervalMs = Math.max(1, input.flushIntervalMs);
 
     const drain = (options: {
       readonly predicate: (message: BufferedProviderText) => boolean;
@@ -63,10 +60,12 @@ export const makeProviderTextDeltaCoalescer = Effect.fn("makeProviderTextDeltaCo
       flushLock.withPermit(
         Effect.gen(function* () {
           const updates: Array<ProviderTextDeltaUpdate> = [];
-          for (const message of buffered.values()) {
+          const matchedKeys: Array<string> = [];
+          for (const [key, message] of buffered) {
             if (!options.predicate(message) || (options.onlyDirty && !message.dirty)) {
               continue;
             }
+            matchedKeys.push(key);
             const discarded = options.discardItem?.(message.itemId) === true;
             updates.push({
               turnId: message.turnId,
@@ -86,18 +85,13 @@ export const makeProviderTextDeltaCoalescer = Effect.fn("makeProviderTextDeltaCo
                 ),
               )
             : emitUpdates;
-          for (const [key, message] of buffered) {
-            if (!options.predicate(message) || (options.onlyDirty && !message.dirty)) {
-              continue;
-            }
+          for (const key of matchedKeys) {
             if (options.completed) {
               buffered.delete(key);
             } else {
-              message.dirty = false;
+              const message = buffered.get(key);
+              if (message !== undefined) message.dirty = false;
             }
-          }
-          if (updates.length > 0 && !options.completed) {
-            lastFlushAtMs = yield* Clock.currentTimeMillis;
           }
         }),
       );
@@ -119,29 +113,28 @@ export const makeProviderTextDeltaCoalescer = Effect.fn("makeProviderTextDeltaCo
                   Effect.sync(() => {
                     const key = providerTextBufferKey(turnId, itemId);
                     const existing = buffered.get(key);
-                    buffered.set(key, {
-                      turnId,
-                      itemId,
-                      text: `${existing?.text ?? ""}${delta}`,
-                      dirty: true,
-                    });
+                    if (existing !== undefined) {
+                      existing.text += delta;
+                      existing.dirty = true;
+                    } else {
+                      buffered.set(key, {
+                        turnId,
+                        itemId,
+                        text: delta,
+                        dirty: true,
+                      });
+                    }
                     if (flushScheduled) return false;
                     flushScheduled = true;
                     return true;
                   }),
                 );
                 if (shouldSchedule) {
-                  const now = yield* Clock.currentTimeMillis;
-                  const elapsed =
-                    lastFlushAtMs === null
-                      ? Number.POSITIVE_INFINITY
-                      : Math.max(0, now - lastFlushAtMs);
-                  const delayMs = elapsed >= intervalMs ? 0 : intervalMs - elapsed;
-                  const scheduled =
-                    delayMs === 0
-                      ? flushDirty
-                      : Effect.sleep(Duration.millis(delayMs)).pipe(Effect.andThen(flushDirty));
-                  yield* scheduled.pipe(Effect.interruptible, Effect.forkIn(coalescerScope));
+                  yield* Effect.sleep(Duration.millis(Math.max(1, input.flushIntervalMs))).pipe(
+                    Effect.andThen(flushDirty),
+                    Effect.interruptible,
+                    Effect.forkIn(coalescerScope),
+                  );
                 }
               }),
             ),

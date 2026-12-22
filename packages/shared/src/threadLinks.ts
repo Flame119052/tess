@@ -6,20 +6,18 @@ import remarkGfm from "remark-gfm";
 import remarkParse from "remark-parse";
 import { unified, type Processor } from "unified";
 
-import { DEFAULT_HOSTED_APP_URL, LEGACY_HOSTED_APP_URL } from "./hostedAppUrl.ts";
+import { DEFAULT_HOSTED_APP_URL } from "./connectAuth.ts";
 import { UNFINISHED_DRIVE_PATH } from "./markdownLinks.ts";
 import { remarkKeepWindowsPaths } from "./markdownWindowsPaths.ts";
 import { parseUrl } from "./url.ts";
 
 export const THREAD_LINK_PROTOCOL = "t3-thread";
 const V1_PREFIX = `${THREAD_LINK_PROTOCOL}://v1/`;
-const READ_V1_PREFIX = /^(?:t3|tess)-thread:\/\/v1\//;
-const READ_V2_PREFIX = /^(?:t3|tess)-thread:\/\/v2\//;
 const V2_PREFIX = `${THREAD_LINK_PROTOCOL}://v2/`;
-const HOSTED_PREFIXES = ["tess://threads/", `${LEGACY_HOSTED_APP_URL}/threads/`];
+const HOSTED_PREFIX = `${DEFAULT_HOSTED_APP_URL}/threads/`;
 const HOSTED_SEGMENT = "[A-Za-z0-9_%-]+(?:\\.+[A-Za-z0-9_%-]+)*";
-const HOSTED_LINK = `(?:${HOSTED_PREFIXES.map((prefix) => prefix.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")).join("|")})${HOSTED_SEGMENT}/${HOSTED_SEGMENT}`;
-const THREAD_HREF = String.raw`(?:t3|tess)-thread:\/\/v[12]\/`;
+const HOSTED_LINK = `${HOSTED_PREFIX.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")}${HOSTED_SEGMENT}/${HOSTED_SEGMENT}`;
+const THREAD_HREF = String.raw`t3-thread:\/\/v[12]\/`;
 // Unescaped brackets end a label, so consecutive unclosed brackets cannot restart a long scan.
 // Code spans and autolinks bind tighter than brackets, so a label holding ` or < is left to the parser.
 const LABEL = String.raw`(?:\\[^\n]|[^\\[\]\n<\`])*`;
@@ -96,8 +94,10 @@ function codeSpanLines(markdown: string) {
   const listIndents: number[] = [];
   let paragraphDepth: number | undefined;
   let start = 0;
-  for (const rawLine of markdown.split(/(?<=\n)|(?<=\r)(?!\n)/u)) {
-    const line = rawLine.replace(/[\r\n]+$/u, "");
+  const endings = /\r\n?|\n/g;
+  while (start < markdown.length) {
+    const ending = endings.exec(markdown);
+    const line = markdown.slice(start, ending?.index);
     let offset = 0;
     let depth = 0;
     let hasList = false;
@@ -146,7 +146,7 @@ function codeSpanLines(markdown: string) {
     const effectiveDepth = endsParagraph || hasList ? depth : Math.max(depth, paragraphDepth ?? 0);
     lines.push({ start, depth: effectiveDepth, breaksSpan });
     paragraphDepth = endsParagraph ? undefined : effectiveDepth;
-    start += rawLine.length;
+    start = ending ? endings.lastIndex : markdown.length;
   }
   return lines;
 }
@@ -194,10 +194,8 @@ const hostedSegment = (id: string) =>
 
 /** Opens the thread from anywhere: the hosted app offers the desktop app, the mobile app, or itself. */
 export function hostedThreadLink(ref: ScopedThreadRef, origin = DEFAULT_HOSTED_APP_URL): string {
-  const path = `${hostedSegment(ref.environmentId)}/${hostedSegment(ref.threadId)}`;
-  return origin === DEFAULT_HOSTED_APP_URL
-    ? `tess://threads/${path}`
-    : new URL(`/threads/${path}`, origin).toString();
+  const path = `/threads/${hostedSegment(ref.environmentId)}/${hostedSegment(ref.threadId)}`;
+  return new URL(path, origin).toString();
 }
 
 const HOSTED_PATH = new RegExp(`^(${HOSTED_SEGMENT})/(${HOSTED_SEGMENT})$`);
@@ -251,17 +249,16 @@ export function parseThreadLinkHref(
   href: string,
   appOrigins: ReadonlyArray<string> = [],
 ): ThreadLink | null {
-  const hosted = HOSTED_PREFIXES.find((prefix) => href.startsWith(prefix));
-  if (hosted !== undefined) return parseHostedThreadLinkPath(href.slice(hosted.length));
+  if (href.startsWith(HOSTED_PREFIX)) {
+    return parseHostedThreadLinkPath(href.slice(HOSTED_PREFIX.length));
+  }
   if (appOrigins.length > 0 && /^https?:/i.test(href)) return parseAppThreadLink(href, appOrigins);
-  const v1Prefix = READ_V1_PREFIX.exec(href)?.[0];
-  if (v1Prefix !== undefined) {
-    const threadId = Option.getOrNull(decodeThreadId(href.slice(v1Prefix.length)));
+  if (href.startsWith(V1_PREFIX)) {
+    const threadId = Option.getOrNull(decodeThreadId(href.slice(V1_PREFIX.length)));
     return threadId === null ? null : { environmentId: null, threadId };
   }
-  const v2Prefix = READ_V2_PREFIX.exec(href)?.[0];
-  if (v2Prefix === undefined) return null;
-  const path = href.slice(v2Prefix.length);
+  if (!href.startsWith(V2_PREFIX)) return null;
+  const path = href.slice(V2_PREFIX.length);
   const slash = path.indexOf("/");
   if (slash < 0) return null;
   const environmentId = Option.getOrNull(decodeEnvironmentId(path.slice(0, slash)));
@@ -349,13 +346,16 @@ const plainText = (node: Nodes): string =>
           ? (node.alt ?? "")
           : "";
 
-const labelParser = unified().use(remarkParse).use(remarkGfm).use(remarkKeepWindowsPaths);
+function createLabelParser() {
+  return unified().use(remarkParse).use(remarkGfm).use(remarkKeepWindowsPaths);
+}
+let labelParser: ReturnType<typeof createLabelParser> | undefined;
 
 /** A written label as the text a Markdown renderer shows: escapes, entities and emphasis resolved. */
 export function threadLinkLabelText(label: string): string {
   if (!LABEL_SYNTAX.test(label)) return label;
   // Parsed as link text, as the renderer reads it, so a label starting `#` or `-` stays inline.
-  const link = labelParser.parse(`[${label}](x)`).children[0];
+  const link = (labelParser ??= createLabelParser()).parse(`[${label}](x)`).children[0];
   const text = link?.type === "paragraph" ? link.children[0] : undefined;
   return text?.type === "link" ? plainText(text) : label;
 }
@@ -380,11 +380,7 @@ export function formatHostedThreadLink(
 }
 
 export function hasThreadLinks(markdown: string): boolean {
-  return (
-    markdown.includes(`${THREAD_LINK_PROTOCOL}://v`) ||
-    markdown.includes("tess-thread://v") ||
-    HOSTED_PREFIXES.some((prefix) => markdown.includes(prefix))
-  );
+  return markdown.includes(`${THREAD_LINK_PROTOCOL}://v`) || markdown.includes(HOSTED_PREFIX);
 }
 
 /** Every thread the markdown's links can name, so their titles are keyed reads. */
@@ -430,8 +426,14 @@ function recordLinkPositions(this: Processor) {
 }
 
 // GFM like the chat renderer, so footnotes and other GFM containers hold prose, not code.
-const markdownParser = unified().use(remarkParse).use(remarkGfm).use(recordLinkPositions);
-const commonMarkParser = unified().use(remarkParse).use(recordLinkPositions);
+function createMarkdownParser() {
+  return unified().use(remarkParse).use(remarkGfm).use(recordLinkPositions);
+}
+function createCommonMarkParser() {
+  return unified().use(remarkParse).use(recordLinkPositions);
+}
+let markdownParser: ReturnType<typeof createMarkdownParser> | undefined;
+let commonMarkParser: ReturnType<typeof createCommonMarkParser> | undefined;
 const INDENTED_CODE_LINE = /^[ \t>*+\-\d.)]*(?: {4}|\t)/m;
 const FENCE_LIKE_LINE = /^[ \t>*+\-\d.)]*(?:`{3}|~{3})/m;
 const LIST_ITEM_LINE = /^[ \t>]*(?:[-*+]|\d{1,9}[.)])(?:[ \t]|\r?$)/m;
@@ -462,7 +464,10 @@ function mayHaveComplexLabel(markdown: string) {
 
 function parseMarkdown(markdown: string) {
   // GFM walks the tree recursively. Plain CommonMark can still parse deeply nested input.
-  for (const parser of [markdownParser, commonMarkParser]) {
+  for (const parser of [
+    (markdownParser ??= createMarkdownParser()),
+    (commonMarkParser ??= createCommonMarkParser()),
+  ]) {
     try {
       return parser.parse(markdown);
     } catch (error) {
@@ -504,6 +509,13 @@ function maskHtmlTags(markdown: string) {
   return masked + markdown.slice(cursor);
 }
 
+function listMayAffectCode(markdown: string) {
+  // Column-one fences cannot belong to list items. Keep the parser for nested fences,
+  // code spans that may cross a list boundary, and HTML blocks that may absorb a fence.
+  const rest = markdown.replace(/(^|[\r\n])(?:`{3,}|~{3,})/g, "$1");
+  return /`|~~~|<(?!t3-thread:\/\/|https?:\/\/)/.test(rest);
+}
+
 function parsedLinkSource(markdown: string) {
   const text = maskHtmlTags(markdown);
   // Parse only when an indented line could be code, when a list could end an unclosed fence,
@@ -511,8 +523,8 @@ function parsedLinkSource(markdown: string) {
   const scanCode =
     markdown.includes("]:") ||
     INDENTED_CODE_LINE.test(markdown) ||
-    (text !== markdown && FENCE_LIKE_LINE.test(markdown)) ||
-    (LIST_ITEM_LINE.test(markdown) && FENCE_LIKE_LINE.test(markdown));
+    (FENCE_LIKE_LINE.test(markdown) &&
+      (text !== markdown || (LIST_ITEM_LINE.test(markdown) && listMayAffectCode(markdown))));
   const scanLabels = mayHaveComplexLabel(markdown);
   const source = threadLinkSource(text);
   const links = new Map<number, { end: number; href: string | undefined; label: string }>();
@@ -608,7 +620,7 @@ function readDestination(markdown: string, match: RegExpExecArray) {
 
 function readParsedThreadDestination(destination: string, decoded: string) {
   // Hosted URLs allow Markdown escapes. Custom-scheme IDs keep their literal spelling.
-  if (HOSTED_PREFIXES.some((prefix) => decoded.startsWith(prefix))) return decoded;
+  if (decoded.startsWith(HOSTED_PREFIX)) return decoded;
   const source = destination + ")";
   const match = PARSED_THREAD_DESTINATION.exec(source);
   return match?.groups?.customHref ? readDestination(source, match).href : match?.groups?.angleHref;

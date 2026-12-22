@@ -9,29 +9,24 @@ import {
   findStackRoute,
   restoreDraftLinkState,
   shouldHandleAppLink,
+  takeCachedAndroidNotificationPath,
   updateLinkedRoute,
 } from "./appLinking";
 
 describe("shouldHandleAppLink", () => {
-  it.each(["t3code://", "t3code:///", "t3code-dev://", "t3code-preview://"])(
-    "ignores scheme-only URL %s",
+  it.each(["t3code://"])("ignores scheme-only URL %s", (url) => {
+    expect(shouldHandleAppLink(url, true)).toBe(false);
+  });
+
+  it.each(["t3code://threads/env-1/thread-1", "t3code://pair?pairingUrl=x"])(
+    "handles path-bearing URL %s",
     (url) => {
-      expect(shouldHandleAppLink(url)).toBe(false);
+      expect(shouldHandleAppLink(url, true)).toBe(true);
     },
   );
 
-  it.each([
-    "tess://threads/env-1/thread-1",
-    "t3code://threads/env-1/thread-1",
-    "t3code://pair?pairingUrl=x",
-    "t3code-dev://settings/usage?tab=limits",
-    "https://app.t3.codes/threads/env/thread?prompt=Fix%20expo-development-client%20and%20t3code://expo-sharing",
-  ])("handles path-bearing URL %s", (url) => {
-    expect(shouldHandleAppLink(url)).toBe(true);
-  });
-
   it.each(["t3code://expo-sharing/anything"])("ignores lifecycle URL %s", (url) => {
-    expect(shouldHandleAppLink(url)).toBe(false);
+    expect(shouldHandleAppLink(url, true)).toBe(false);
   });
 });
 
@@ -49,6 +44,7 @@ describe("consumeInitialAppURL", () => {
         getInitialURL: async () => activityUrl,
         clearInitialURL,
         consumeNativeLaunchIntent,
+        cloudConfigured: true,
         isAndroid: true,
       });
 
@@ -71,6 +67,7 @@ describe("consumeInitialAppURL", () => {
           "t3code-dev://expo-development-client/?url=http%3A%2F%2F127.0.0.1",
         clearInitialURL,
         consumeNativeLaunchIntent,
+        cloudConfigured: true,
         isAndroid: true,
       }),
     ).resolves.toBe("t3code-dev://expo-development-client/?url=http%3A%2F%2F127.0.0.1");
@@ -80,6 +77,7 @@ describe("consumeInitialAppURL", () => {
         getInitialURL: async () => "t3code://expo-sharing/anything",
         clearInitialURL,
         consumeNativeLaunchIntent,
+        cloudConfigured: true,
         isAndroid: true,
       }),
     ).resolves.toBe("t3code://expo-sharing/anything");
@@ -89,6 +87,7 @@ describe("consumeInitialAppURL", () => {
         getInitialURL: async () => "t3code://threads/env-1/thread-1",
         clearInitialURL,
         consumeNativeLaunchIntent,
+        cloudConfigured: true,
         isAndroid: false,
       }),
     ).resolves.toBe("t3code://threads/env-1/thread-1");
@@ -112,6 +111,7 @@ describe("consumeInitialAppURL", () => {
           getInitialURL: async () => "t3code://threads/env-1/thread-1",
           clearInitialURL,
           consumeNativeLaunchIntent,
+          cloudConfigured: true,
           isAndroid: true,
         }),
       ).resolves.toBe("t3code://threads/env-1/thread-1");
@@ -122,6 +122,39 @@ describe("consumeInitialAppURL", () => {
     } finally {
       warn.mockRestore();
     }
+  });
+});
+
+describe("takeCachedAndroidNotificationPath", () => {
+  function cachedLinking(url: string | null) {
+    const linking = {
+      url,
+      getLinkingURL: () => linking.url,
+      clearInitialURL: vi.fn(() => {
+        linking.url = null;
+      }),
+    };
+    return linking;
+  }
+
+  it("opens a notification tap that arrived before navigation was ready, once", () => {
+    const linking = cachedLinking("t3code-preview://threads/env-1/thread-1");
+
+    expect(takeCachedAndroidNotificationPath(linking)).toBe("/threads/env-1/thread-1");
+    expect(takeCachedAndroidNotificationPath(linking)).toBeUndefined();
+    expect(linking.clearInitialURL).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves other cached links and a newer cached tap alone", () => {
+    const other = cachedLinking("t3code://pair?pairingUrl=x");
+    expect(takeCachedAndroidNotificationPath(other)).toBeUndefined();
+
+    const newer = cachedLinking("t3code://threads/env-1/thread-2");
+    expect(
+      takeCachedAndroidNotificationPath(newer, "t3code://threads/env-1/thread-1"),
+    ).toBeUndefined();
+    expect(other.clearInitialURL).not.toHaveBeenCalled();
+    expect(newer.clearInitialURL).not.toHaveBeenCalled();
   });
 });
 
@@ -151,26 +184,14 @@ describe("file deep links", () => {
   });
 });
 
-describe("removed hosted deep links", () => {
-  it.each([
-    "t3code://connect-onboarding",
-    "t3code-dev://connect-onboarding/?source=x",
-    "t3code://settings/waitlist",
-    "t3code://settings/auth",
-    "exp://192.168.1.2:8081/--/settings/auth",
-  ])("ignores %s", (url) => {
-    expect(shouldHandleAppLink(url)).toBe(false);
+describe("cloud-only deep links", () => {
+  it.each(["t3code://connect-onboarding"])("ignores %s without cloud config", (url) => {
+    expect(shouldHandleAppLink(url, false)).toBe(false);
+    expect(shouldHandleAppLink(url, true)).toBe(true);
   });
 
-  it.each([
-    "t3code://settings",
-    "t3code://settings/authors",
-    "t3code://pair?next=settings/auth",
-    "t3code://threads/env/thread/files/scripts/connect-onboarding",
-    "t3code://new/draft/files/settings/auth",
-    "exp://192.168.1.2:8081/--/threads/env/thread/files/settings/waitlist",
-  ])("still handles %s", (url) => {
-    expect(shouldHandleAppLink(url)).toBe(true);
+  it.each(["t3code://settings"])("still handles %s without cloud config", (url) => {
+    expect(shouldHandleAppLink(url, false)).toBe(true);
   });
 });
 

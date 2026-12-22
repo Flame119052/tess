@@ -11,6 +11,7 @@ import {
   type ServerConfig,
 } from "@t3tools/contracts";
 import { isLocalLoopbackHost } from "@t3tools/shared/hostClassification";
+import * as Option from "effect/Option";
 
 import {
   connectionErrorText,
@@ -18,16 +19,18 @@ import {
   type EnvironmentPresentation,
 } from "./connection/presentation.ts";
 import { connectionRoutes, routeHttpBaseUrl } from "./connection/routes.ts";
-import { mFallback, msg } from "gt-i18n";
+import type { RelayDiscoveredEnvironment } from "./relay/discovery.ts";
+import { mSource, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 
 export type LinkRequestItem = Extract<OrchestrationV2TurnItem, { readonly type: "link_request" }>;
 
-/** Whether an environment offers links: it supports them and its Linked environments beta is on. */
+/** Whether an environment offers links: it supports them and no managed policy turns them off. */
 export const offersLinkedEnvironments = (
-  config: Pick<ServerConfig, "environment" | "settings"> | null | undefined,
+  config: Pick<ServerConfig, "environment" | "managedPolicy"> | null | undefined,
 ): boolean =>
-  config?.environment.capabilities.peerLinks === true && config.settings.linkedEnvironmentsEnabled;
+  config?.environment.capabilities.peerLinks === true &&
+  config.managedPolicy?.limits?.linkedEnvironments !== false;
 
 /**
  * The machines an environment's agents can work on, by name: its unexpired links (the server
@@ -45,10 +48,23 @@ export function linkedEnvironmentNames(input: {
   );
   return new Map(
     input.links.map(
-      (link) => [link.environmentId, names.get(link.environmentId) ?? link.label] as const,
+      (link) => [link.environmentId, linkName(link, names.get(link.environmentId))] as const,
     ),
   );
 }
+
+/** `linkedEnvironmentNames` for one machine, for callers that watch only that machine's local label. */
+export function linkedEnvironmentName(input: {
+  readonly links: ReadonlyArray<PeerLinkName>;
+  readonly environmentId: EnvironmentId;
+  readonly localLabel: string | null;
+}): string | undefined {
+  const link = input.links.findLast((entry) => entry.environmentId === input.environmentId);
+  return link === undefined ? undefined : linkName(link, input.localLabel);
+}
+
+const linkName = (link: PeerLinkName, localLabel: string | null | undefined): string =>
+  localLabel ?? link.label;
 
 /** The access a request opens with: the agent's suggestion, else supervised. */
 export const linkRequestDefaultAccess = (
@@ -75,7 +91,7 @@ export const linkDestination = (address: string): string => originOf(address) ??
 /** What the card calls the other environment: where the address asked for leads, never a name it answers with. */
 export const linkRequestTargetName = (
   item: Pick<LinkRequestItem, "url">,
-  resolve: M = mFallback,
+  resolve: M = mSource,
 ): string => (item.url === undefined ? resolve(msg("a machine")) : linkDestination(item.url));
 
 /** A machine the user could link a thread's environment to. */
@@ -84,18 +100,20 @@ export interface LinkableMachine {
   readonly label: string;
   readonly machine: EnvironmentMachineKind;
   readonly connected: boolean;
+  /** Found on the user's T3 Connect account rather than saved in this client. */
+  readonly connectOnly: boolean;
   /** Whether the thread's environment already has a link to it. */
   readonly linked: boolean;
-  /** This client's saved connection to it; null when it has none. */
+  /** This client's saved connection to it; null when it has none (T3 Connect only, link-through). */
   readonly saved: {
     readonly enabled: boolean;
     readonly connection: EnvironmentConnectionPresentation;
   } | null;
   /**
    * Where the client knows it answers, most preferred first: the addresses it
-   * reports, then its saved routes. The server keeps only those that answer as
-   * this machine. Empty for a machine reached only over SSH or loopback, which
-   * name this client's device.
+   * reports, then its saved routes, then its T3 Connect address. The server
+   * keeps only those that answer as this machine. Empty for a machine reached
+   * only over SSH or loopback, which name this client's device.
    */
   readonly urls: ReadonlyArray<string>;
 }
@@ -107,8 +125,10 @@ const isLoopbackUrl = (url: string) => {
 };
 
 /**
- * The catalog's machines other than the thread's own, in catalog order. `links` are the thread
- * environment's; an expired one no longer counts as linked.
+ * The catalog's machines other than the thread's own, in catalog order, then those only T3
+ * Connect knows. `links` are the thread environment's; an expired one no longer counts as
+ * linked. `connect` is what relay discovery found, and a server reaches a machine there as a
+ * browser does, so its Connect address is usable.
  */
 export function linkableMachines(input: {
   readonly environments: ReadonlyArray<
@@ -117,6 +137,7 @@ export function linkableMachines(input: {
   /** Null lists every machine, for a view that is not about one environment. */
   readonly threadEnvironmentId: EnvironmentId | null;
   readonly links: ReadonlyArray<Pick<PeerLinkSummary, "environmentId" | "status">>;
+  readonly connect: ReadonlyMap<string, RelayDiscoveredEnvironment>;
 }): ReadonlyArray<LinkableMachine> {
   const linkedIds = new Set(
     input.links.flatMap((link) => (link.status === "expired" ? [] : [link.environmentId])),
@@ -128,20 +149,50 @@ export function linkableMachines(input: {
         (endpoint) => endpoint.httpBaseUrl,
       );
       const routes = connectionRoutes(environment.entry).flatMap((route) => {
-        const url = routeHttpBaseUrl(route);
+        const url = route.target._tag === "RelayConnectionTarget" ? null : routeHttpBaseUrl(route);
         return url === null ? [] : [url];
       });
+      const connect = input.connect.get(environment.environmentId)?.environment.endpoint;
       return {
         environmentId: environment.environmentId,
         label: environment.entry.target.label,
         machine: resolveEnvironmentMachineKind(environment.serverConfig),
         connected: environment.connection.phase === "connected",
+        connectOnly: false,
         linked: linkedIds.has(environment.environmentId),
         saved: { enabled: environment.entry.enabled, connection: environment.connection },
-        urls: [...new Set([...reported, ...routes])].filter((url) => !isLoopbackUrl(url)),
+        urls: [
+          ...new Set([
+            ...reported,
+            ...routes,
+            ...(connect === undefined ? [] : [connect.httpBaseUrl]),
+          ]),
+        ].filter((url) => !isLoopbackUrl(url)),
       };
     });
-  return saved;
+  const savedIds = new Set<string>(saved.map((machine) => machine.environmentId));
+  const connectOnly = [...input.connect.values()]
+    .filter(
+      ({ environment }) =>
+        environment.environmentId !== input.threadEnvironmentId &&
+        !savedIds.has(environment.environmentId),
+    )
+    .map(({ environment, status }) => {
+      const descriptor = Option.getOrUndefined(status)?.descriptor;
+      return {
+        environmentId: environment.environmentId,
+        label: environment.label,
+        machine: resolveEnvironmentMachineKind(
+          descriptor === undefined ? null : { environment: descriptor },
+        ),
+        connected: false,
+        connectOnly: true,
+        linked: linkedIds.has(environment.environmentId),
+        saved: null,
+        urls: [environment.endpoint.httpBaseUrl].filter((url) => !isLoopbackUrl(url)),
+      };
+    });
+  return [...saved, ...connectOnly];
 }
 
 const words = (text: string) =>
@@ -223,7 +274,7 @@ export function linkRequestTarget(
   item: Pick<LinkRequestItem, "environmentId" | "url">,
   machines: ReadonlyArray<LinkableMachine>,
   choice: string | null,
-  resolve: M = mFallback,
+  resolve: M = mSource,
 ): LinkRequestTarget {
   const asked = item.url === undefined ? undefined : originOf(item.url);
   // Two machines on separate networks can share a private address.
@@ -338,7 +389,7 @@ const automaticPairing = (input: LinkPairingInput): LinkPairing => {
 export function linkPairingNotice(
   pairing: Extract<LinkPairing, { kind: "checking" | "unavailable" }>,
   machine: Pick<LinkableMachine, "label" | "saved">,
-  resolve: M = mFallback,
+  resolve: M = mSource,
 ): { readonly title: string; readonly detail: string | null; readonly reconnect: boolean } {
   const target = machine.label;
   const error =
@@ -373,8 +424,8 @@ export function linkPairingNotice(
       };
     case "offline":
       return {
-        title: resolve(msg`${{ target }} is not online in Tess.`),
-        detail: resolve(msg("Start Tess there, then reconnect to link without a pairing code.")),
+        title: resolve(msg`${{ target }} is not online in T3 Code.`),
+        detail: resolve(msg("Start T3 Code there, then reconnect to link without a pairing code.")),
         reconnect: true,
       };
   }
@@ -399,7 +450,7 @@ export function linkRequestDisplay(
   item: Pick<LinkRequestItem, "linkStatus" | "url" | "linkedLabel" | "linkedAccess" | "failure">,
   visibility: "local" | "inherited" | "synthetic",
   accessLabel: (access: AuthMcpClientAccess) => string,
-  resolve: M = mFallback,
+  resolve: M = mSource,
 ): LinkRequestDisplay {
   switch (item.linkStatus) {
     case "pending":
@@ -498,7 +549,7 @@ const USER_FACING_FAILURE_TAGS = new Set([
  * through: anything else (transport or encoding failures) gets the generic
  * copy, so the pairing code can never surface in the UI.
  */
-export function linkRequestFailureMessage(failure: unknown, resolve: M = mFallback): string {
+export function linkRequestFailureMessage(failure: unknown, resolve: M = mSource): string {
   if (
     typeof failure === "object" &&
     failure !== null &&

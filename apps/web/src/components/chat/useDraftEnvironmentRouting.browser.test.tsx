@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { PrimaryConnectionTarget } from "@t3tools/client-runtime/connection";
+import { chooseLoadBalancedEnvironment } from "@t3tools/client-runtime/load-balancing";
 import * as Option from "effect/Option";
 import type { VcsListRefsInput, VcsRef } from "@t3tools/contracts";
 import { AsyncResult, Atom } from "effect/reactivity";
@@ -18,37 +19,22 @@ import {
   ProjectId,
   ProviderDriverKind,
   ProviderInstanceId,
+  ThreadId,
 } from "@t3tools/contracts";
-import { expect, it, vi, onTestFinished } from "vite-plus/test";
-import { flushSync } from "react-dom";
+import { threadContextRecord } from "@t3tools/shared/composerContextReferences";
+import { expect, it, vi } from "vite-plus/test";
 
 import { act, render } from "../../../test/render";
 import { DraftId, useComposerDraftStore } from "../../composerDraftStore";
-import { toastManager } from "../ui/toast";
 import { useDraftEnvironmentRouting } from "./useDraftEnvironmentRouting";
-import { useComposerProviderModel } from "./useComposerProviderModel";
 import { appAtomRegistry, AppAtomRegistryProvider } from "../../rpc/atomRegistry";
 import { draftFanoutSelectionsAtom } from "./chatViewSend";
 
 const resources = vi.hoisted(() => ({
   projects: [] as EnvironmentProject[],
-  scans: [] as readonly {
-    environmentId: EnvironmentId;
-    instanceId: ProviderInstanceId;
-    cwd: string;
-  }[],
-  scanning: false,
-  refreshAccounts:
-    vi.fn<
-      (
-        environmentId: EnvironmentId,
-        providers: readonly ServerProvider[],
-        selections: readonly import("@t3tools/contracts").ModelSelection[],
-        cwd: string | undefined,
-      ) => Promise<readonly ServerProvider[]>
-    >(),
   refs: [] as VcsRef[],
   refsEnvironment: "machine-b",
+  listRefs: vi.fn(),
   beforeRefs: vi.fn<() => Promise<void>>(),
   projectListeners: new Set<(projects: readonly EnvironmentProject[]) => void>(),
   getProjectFileQueryAtom:
@@ -58,22 +44,36 @@ const resources = vi.hoisted(() => ({
         root: string,
       ) => Atom.Atom<AsyncResult.AsyncResult<ProjectReadFileResult, never>>
     >(),
-  pickedEnvironmentId: null as EnvironmentId | null,
   refreshSelection: vi.fn<(ids: readonly EnvironmentId[]) => Promise<EnvironmentId | null>>(),
-  candidates: [] as readonly EnvironmentId[],
+  links: new Map<EnvironmentId, ReadonlyMap<EnvironmentId, string>>(),
 }));
-vi.mock("./useDraftRoutingReadiness", () => ({
-  useDraftRoutingReadiness: (scans: typeof resources.scans) => {
-    resources.scans = scans;
-    return { scanning: resources.scanning, refreshAccounts: resources.refreshAccounts };
-  },
+// The machines each environment links to, as the composer's send guard reads them.
+vi.mock(import("../../state/peerLinks"), async (original) => ({
+  ...(await original()),
+  useLinkedEnvironments: (environmentId: EnvironmentId | null) =>
+    (environmentId && resources.links.get(environmentId)) || new Map(),
 }));
 vi.mock("../../hooks/useLoadBalancedEnvironment", () => ({
-  useLoadBalancedEnvironment: (candidates: readonly EnvironmentId[]) => ({
-    candidates: (resources.candidates = candidates),
+  useLoadBalancedEnvironment: (
+    ids: readonly EnvironmentId[],
+    weights: Readonly<Record<string, number>>,
+  ) => ({
     pending: false,
     failed: false,
-    environmentId: resources.pickedEnvironmentId,
+    environmentId: chooseLoadBalancedEnvironment(
+      ids.map((environmentId) => ({
+        environmentId,
+        weight: weights[environmentId] ?? 50,
+        resources: {
+          sampledAt: 100_000,
+          cpuUtilization: 0.2,
+          cpuCount: 8,
+          availableMemoryBytes: 8000,
+          totalMemoryBytes: 16000,
+        },
+      })),
+      100_000,
+    ),
     refresh: () => {},
     refreshSelection: resources.refreshSelection,
   }),
@@ -99,6 +99,7 @@ vi.mock(import("../../state/vcs"), async (original) => {
   return {
     vcsEnvironment: {
       ...vcsEnvironment,
+      listRefs: resources.listRefs,
       readRefs: {
         ...vcsEnvironment.readRefs,
         run: (
@@ -166,17 +167,15 @@ function holdProjectFile() {
 }
 
 function setup() {
-  resources.scans = [];
-  resources.scanning = false;
-  resources.refreshAccounts.mockReset().mockImplementation(async (_id, accounts) => accounts);
   resources.refreshSelection.mockReset();
+  resources.listRefs.mockReset();
   resources.getProjectFileQueryAtom.mockReset().mockReturnValue(projectFileAtom("{}"));
   resources.refs = [];
   resources.refsEnvironment = "machine-b";
   resources.beforeRefs.mockReset().mockResolvedValue(undefined);
   resources.projects = [];
   resources.projectListeners.clear();
-  resources.pickedEnvironmentId = null;
+  resources.links.clear();
   const a = EnvironmentId.make("machine-a");
   const b = EnvironmentId.make("machine-b");
   const draftId = DraftId.make("fresh-routing-draft");
@@ -221,6 +220,7 @@ function setup() {
           environmentId: id,
           label: id,
           displayUrl: null,
+          relayManaged: false,
           pinned: false,
           entry: {
             target: new PrimaryConnectionTarget({
@@ -240,8 +240,6 @@ function setup() {
     ),
     providersByEnvironment: new Map([a, b].map((id) => [id, [provider]])),
     loadBalancingSettings: { loadBalancingWeights: {} },
-    modelSelections: [],
-    carriedModelSelection: null,
     referencedThreadContexts: [],
     activeProviderInstanceId: provider.instanceId,
     selectedProvider: provider.driver,
@@ -255,74 +253,39 @@ function setup() {
   return { a, b, draftId, input, store };
 }
 
+function withOfflineMachine(
+  input: Parameters<typeof useDraftEnvironmentRouting>[0],
+  id: EnvironmentId,
+) {
+  const environmentById = new Map(input.environmentById);
+  const machine = environmentById.get(id)!;
+  environmentById.set(id, { ...machine, connection: { ...machine.connection, phase: "offline" } });
+  return { ...input, environmentById };
+}
+
+it("moves an automatic draft off the preferred machine when it goes offline", async () => {
+  const { a, b, draftId, input, store } = setup();
+  const preferred = { ...input, loadBalancingSettings: { loadBalancingWeights: { [a]: 100 } } };
+  await using screen = await render(<Harness input={preferred} />);
+  expect(store.getDraftSession(draftId)?.environmentId).toBe(a);
+  await screen.rerender(<Harness input={withOfflineMachine(preferred, a)} />);
+  expect(store.getDraftSession(draftId)).toMatchObject({
+    environmentId: b,
+    environmentSelection: "auto",
+    loadBalancedEnvironmentId: b,
+  });
+  expect(store.getComposerDraft(draftId)?.prompt).toBe("Keep this prompt");
+});
+
 interface HarnessProps {
   input: Parameters<typeof useDraftEnvironmentRouting>[0];
-  onPrepared?: (ready: boolean | null) => void;
+  onPrepared?: (ready: boolean | "changed" | null) => void;
 }
 
 function Harness(props: HarnessProps) {
   return (
     <AppAtomRegistryProvider>
       <RoutingProbe {...props} />
-    </AppAtomRegistryProvider>
-  );
-}
-
-function useProbeComposerResolution(input: HarnessProps["input"]) {
-  const draft = useComposerDraftStore((state) => state.getDraftSession(input.draftId!));
-  const providerStatuses = input.providersByEnvironment.get(draft!.environmentId) ?? [];
-  const settings = {
-    ...DEFAULT_UNIFIED_SETTINGS,
-    providerInstances: Object.fromEntries(
-      providerStatuses.map((provider) => [
-        provider.instanceId,
-        { driver: provider.driver, config: { customModels: [] } },
-      ]),
-    ),
-  };
-  return useComposerProviderModel({
-    providerStatuses,
-    settings,
-    activeProjectId: draft!.projectId,
-    threadRef: input.draftId!,
-    threadModelSelection: null,
-    projectModelSelection: null,
-    promptInjectionState: "none",
-    threadStarted: false,
-    candidateInstanceIds: [],
-    lockedProvider: null,
-    lockedInstanceId: null,
-  });
-}
-
-function ComposerResolutionProbe({ input }: Pick<HarnessProps, "input">) {
-  const resolution = useProbeComposerResolution(input);
-  const options = resolution.composerProviderState.modelOptionsForDispatch;
-  return (
-    <output data-testid="composer-resolution">
-      {resolution.selectedInstanceId}:{resolution.selectedModel}:
-      {options?.map((option) => `${option.id}=${String(option.value)}`).join(",")}
-    </output>
-  );
-}
-
-function ComposerResolvedHarness(props: HarnessProps) {
-  const resolution = useProbeComposerResolution(props.input);
-  const carriedModelSelection = resolution.selectedProviderEntry
-    ? createModelSelection(
-        resolution.selectedInstanceId,
-        resolution.selectedModel,
-        resolution.composerProviderState.modelOptionsForDispatch,
-      )
-    : null;
-  const input = {
-    ...props.input,
-    modelSelections: carriedModelSelection === null ? [] : [carriedModelSelection],
-    carriedModelSelection,
-  };
-  return (
-    <AppAtomRegistryProvider>
-      <RoutingProbe {...props} input={input} />
     </AppAtomRegistryProvider>
   );
 }
@@ -349,26 +312,12 @@ function RoutingProbe({ input, onPrepared }: HarnessProps) {
         </button>
       ))}
       <span>{draft?.environmentId}</span>
-      <ComposerResolutionProbe input={input} />
       <button onClick={routing.onAutoEnvironmentStable}>Auto balance</button>
       <button
         disabled={routing.isEnvironmentChanging}
         onClick={async () => {
           const ready = await routing.refreshBeforeSend();
-          if (ready !== null && ready.ready) {
-            const writeModelSelection = ready.writeModelSelection;
-            const targetDraftId = input.draftId;
-            if (writeModelSelection !== null && targetDraftId !== null) {
-              flushSync(() =>
-                useComposerDraftStore
-                  .getState()
-                  .setModelSelection(targetDraftId, writeModelSelection, {
-                    replaceOptions: true,
-                  }),
-              );
-            }
-          }
-          onPrepared?.(ready === null ? null : ready.ready);
+          onPrepared?.(ready);
         }}
       >
         Send
@@ -376,6 +325,74 @@ function RoutingProbe({ input, onPrepared }: HarnessProps) {
     </>
   );
 }
+
+it.each([
+  { picked: null, base: "trunk", auto: false, expected: true },
+  { picked: "trunk", base: "trunk", auto: false, expected: true },
+  { picked: "chosen", base: "trunk", auto: false, expected: "changed" },
+  { picked: "chosen", base: "trunk", auto: true, expected: "changed" },
+  { picked: "chosen", base: null, auto: false, expected: true },
+  { picked: "chosen", base: null, auto: true, expected: true },
+])(
+  "checks a concurrent pick of $picked against base $base (auto: $auto)",
+  async ({ picked, base, auto, expected }) => {
+    const { a, draftId, input, store } = fanoutSetup();
+    store.setDraftThreadContext(draftId, {
+      branch: null,
+      environmentSelection: auto ? "auto" : "manual",
+    });
+    const page = Atom.make<AsyncResult.AsyncResult<{ refs: VcsRef[] }>>(AsyncResult.initial());
+    resources.listRefs.mockReturnValue(page);
+    const prepared = vi.fn();
+    const props = {
+      ...input,
+      automaticEnvironment: false,
+      draftThread: store.getDraftSession(draftId),
+    };
+    await using screen = await render(<Harness input={props} onPrepared={prepared} />);
+    await screen.getByRole("button", { name: "Send" }).click();
+    expect(prepared).not.toHaveBeenCalled();
+    if (picked) await act(async () => store.setDraftThreadContext(draftId, { branch: picked }));
+    await screen.rerender(
+      <Harness
+        input={{ ...props, loadBalancingSettings: { loadBalancingWeights: { [a]: 100 } } }}
+        onPrepared={prepared}
+      />,
+    );
+    await act(async () =>
+      appAtomRegistry.set(
+        page,
+        AsyncResult.success({
+          refs: base ? [{ name: base, current: true, isDefault: true, worktreePath: null }] : [],
+        }),
+      ),
+    );
+    await vi.waitFor(() => expect(prepared).toHaveBeenCalledWith(expected));
+    expect(store.getDraftSession(draftId)).toMatchObject({
+      branch: picked ?? base,
+      environmentId: a,
+      environmentSelection: "manual",
+    });
+    expect(resources.refreshSelection).not.toHaveBeenCalled();
+    expect(store.getComposerDraft(draftId)?.prompt).toBe("Keep this prompt");
+  },
+);
+
+it("keeps a base picked before the draft rerenders", async () => {
+  const { draftId, input, store } = fanoutSetup();
+  store.setDraftThreadContext(draftId, { branch: null });
+  const props = {
+    ...input,
+    automaticEnvironment: false,
+    draftThread: store.getDraftSession(draftId),
+  };
+  const prepared = vi.fn();
+  await using screen = await render(<Harness input={props} onPrepared={prepared} />);
+  await act(async () => store.setDraftThreadContext(draftId, { branch: "chosen" }));
+  await screen.getByRole("button", { name: "Send" }).click();
+  expect(prepared).toHaveBeenCalledWith(null);
+  expect(store.getDraftSession(draftId)?.branch).toBe("chosen");
+});
 
 it("refreshes a stored automatic choice before sending an unsent draft", async () => {
   const { a, b, draftId, input, store } = fanoutSetup();
@@ -432,14 +449,36 @@ it.each(["manual", "attachments", "promoted"] as const)(
             }
           : input.draftThread,
     };
-    await using screen = await render(<Harness input={guardedInput} />);
+    await using screen = await render(<Harness input={withOfflineMachine(guardedInput, a)} />);
     await screen.getByRole("button", { name: "Send" }).click();
     expect(resources.refreshSelection).not.toHaveBeenCalled();
     expect(store.getDraftSession(draftId)?.environmentId).toBe(a);
   },
 );
 
-function setUpProjects({ a, b, input }: ReturnType<typeof setup>) {
+it("routes to a machine that reads the other attached threads through a link", async () => {
+  const { a, b, draftId, input, store } = setup();
+  resources.links.set(a, new Map([[b, "machine-b"]]));
+  resources.refreshSelection.mockImplementation(async (ids) => ids[0] ?? null);
+  const onPrepared = vi.fn<NonNullable<HarnessProps["onPrepared"]>>();
+  const attached = {
+    ...input,
+    referencedThreadContexts: [
+      threadContextRecord(scopeThreadRef(a, ThreadId.make("thread-on-a")), "On A"),
+      threadContextRecord(scopeThreadRef(b, ThreadId.make("thread-on-b")), "On B"),
+    ],
+  };
+  await using screen = await render(<Harness input={attached} onPrepared={onPrepared} />);
+  await screen.getByRole("button", { name: "Send" }).click();
+  await vi.waitFor(() => expect(onPrepared).toHaveBeenCalled());
+  expect(resources.refreshSelection).toHaveBeenCalledWith([a]);
+  expect(onPrepared).toHaveBeenCalledWith(true);
+  expect(store.getDraftSession(draftId)?.environmentId).toBe(a);
+});
+
+function fanoutSetup() {
+  const routing = setup();
+  const { a, b, draftId, input, store } = routing;
   resources.projects = [a, b].map((environmentId) => ({
     environmentId,
     id: input.draftThread!.projectId,
@@ -450,12 +489,6 @@ function setUpProjects({ a, b, input }: ReturnType<typeof setup>) {
     createdAt: "2026-11-10T01:00:00.000Z",
     updatedAt: "2026-11-10T01:00:00.000Z",
   }));
-}
-
-function fanoutSetup() {
-  const routing = setup();
-  setUpProjects(routing);
-  const { a, b, draftId, input, store } = routing;
   const threadId = input.draftThread!.threadId;
   const selectionsOn = (environmentId: EnvironmentId) =>
     draftFanoutSelectionsAtom(scopedThreadKey(scopeThreadRef(environmentId, threadId)));
@@ -683,9 +716,14 @@ it("keeps a remote base the user picked when Auto balance moves the draft to ano
     environmentSelection: "auto",
     loadBalancedEnvironmentId: null,
   });
-  resources.pickedEnvironmentId = b;
   await using screen = await render(
-    <Harness input={{ ...input, draftThread: store.getDraftSession(draftId) }} />,
+    <Harness
+      input={{
+        ...input,
+        loadBalancingSettings: { loadBalancingWeights: { [b]: 100 } },
+        draftThread: store.getDraftSession(draftId),
+      }}
+    />,
   );
   await expect.element(screen.getByText(b)).toBeInTheDocument();
   await expect
@@ -698,651 +736,4 @@ it("keeps a remote base the user picked when Auto balance moves the draft to ano
     envMode: "worktree",
     branch: "origin/release/next",
   });
-});
-
-const codex = ProviderInstanceId.make("codex");
-
-function catalog(
-  ...slugs: Array<
-    | string
-    | {
-        slug: string;
-        aliases?: string[];
-        capabilities?: ServerProvider["models"][number]["capabilities"];
-      }
-  >
-): ServerProvider["models"] {
-  return slugs.map((entry) => {
-    const { slug, aliases, capabilities } =
-      typeof entry === "string" ? { slug: entry, aliases: [], capabilities: null } : entry;
-    return {
-      slug,
-      name: slug,
-      aliases: aliases ?? [],
-      isCustom: false,
-      capabilities: capabilities ?? null,
-    };
-  });
-}
-
-function withCatalogs(
-  routing: ReturnType<typeof setup>,
-  models: {
-    a: ReturnType<typeof catalog>;
-    b: ReturnType<typeof catalog>;
-    usageLimits?: ServerProvider["usageLimits"];
-  },
-) {
-  const { a, b, input } = routing;
-  const provider = input.providersByEnvironment.get(a)![0]!;
-  return {
-    ...input,
-    providersByEnvironment: new Map([
-      [a, [{ ...provider, models: models.a }]],
-      [
-        b,
-        [
-          {
-            ...provider,
-            models: models.b,
-            ...(models.usageLimits && { usageLimits: models.usageLimits }),
-          },
-        ],
-      ],
-    ]),
-  };
-}
-
-it.each([
-  { name: "does not list the model", b: catalog("gpt-5.4-mini") },
-  { name: "has no model catalog yet", b: catalog() },
-])(
-  "sends only to machines that can run the chosen model when the other $name",
-  async ({ b: catalogB }) => {
-    const routing = setup();
-    const { a, draftId, store } = routing;
-    const input = {
-      ...withCatalogs(routing, { a: catalog("gpt-5.4"), b: catalogB }),
-      modelSelections: [createModelSelection(codex, "gpt-5.4")],
-    };
-    await using screen = await render(<Harness input={input} />);
-    await screen.getByRole("button", { name: "Send" }).click();
-    await vi.waitFor(() => expect(resources.refreshSelection).toHaveBeenCalled());
-    expect(resources.refreshSelection).toHaveBeenCalledWith([a]);
-    expect(store.getDraftSession(draftId)?.environmentId).toBe(a);
-  },
-);
-
-it("skips a machine whose quota for the chosen model is used up", async () => {
-  const routing = setup();
-  const { a } = routing;
-  const input = {
-    ...withCatalogs(routing, {
-      a: catalog("gpt-5.4"),
-      b: catalog("gpt-5.4"),
-      usageLimits: {
-        checkedAt: "2026-12-13T00:00:00.000Z",
-        windows: [{ id: "primary", kind: "session", label: "5 hour", usedPercent: 100 }],
-      },
-    }),
-    modelSelections: [createModelSelection(codex, "gpt-5.4")],
-  };
-  await using screen = await render(<Harness input={input} />);
-  await screen.getByRole("button", { name: "Send" }).click();
-  await vi.waitFor(() => expect(resources.refreshSelection).toHaveBeenCalled());
-  expect(resources.refreshSelection).toHaveBeenCalledWith([a]);
-});
-
-it("still moves to a machine that lists the chosen model under an alias", async () => {
-  const routing = setup();
-  const { a, b, draftId, store } = routing;
-  const input = {
-    ...withCatalogs(routing, {
-      a: catalog("gpt-5.4"),
-      b: catalog({ slug: "gpt-5.4-2026", aliases: ["gpt-5.4"] }),
-    }),
-    modelSelections: [createModelSelection(codex, "gpt-5.4")],
-  };
-  await using screen = await render(<Harness input={input} />);
-  await screen.getByRole("button", { name: "Send" }).click();
-  await vi.waitFor(() => expect(store.getDraftSession(draftId)?.environmentId).toBe(b));
-  expect(resources.refreshSelection).toHaveBeenCalledWith([a, b]);
-});
-
-it("needs every model of a multiple-model send on the destination", async () => {
-  const routing = setup();
-  const { a } = routing;
-  const input = {
-    ...withCatalogs(routing, { a: catalog("model-a", "model-b"), b: catalog("model-a") }),
-    modelSelections: ["model-a", "model-b"].map((model) => createModelSelection(codex, model)),
-  };
-  await using screen = await render(<Harness input={input} />);
-  await screen.getByRole("button", { name: "Send" }).click();
-  await vi.waitFor(() => expect(resources.refreshSelection).toHaveBeenCalled());
-  expect(resources.refreshSelection).toHaveBeenCalledWith([a]);
-});
-
-it("does not pick a machine for the first time unless it can run the chosen model", async () => {
-  const routing = setup();
-  const { a, draftId, store } = routing;
-  store.setDraftThreadContext(draftId, { loadBalancedEnvironmentId: null });
-  const input = {
-    ...withCatalogs(routing, { a: catalog("gpt-5.4"), b: catalog("gpt-5.4-mini") }),
-    draftThread: store.getDraftSession(draftId),
-    modelSelections: [createModelSelection(codex, "gpt-5.4")],
-  };
-  await using _screen = await render(<Harness input={input} />);
-  await vi.waitFor(() => expect(resources.candidates).toEqual([a]));
-});
-
-function providerAccount(
-  base: ServerProvider,
-  instanceId: string,
-  models: ReturnType<typeof catalog>,
-  extra: Partial<ServerProvider> = {},
-): ServerProvider {
-  return {
-    ...base,
-    instanceId: ProviderInstanceId.make(instanceId),
-    models,
-    ...extra,
-  };
-}
-
-function effortCapabilities(value: string): ServerProvider["models"][number]["capabilities"] {
-  return {
-    optionDescriptors: [
-      {
-        type: "select",
-        id: "reasoningEffort",
-        label: "Reasoning",
-        currentValue: value,
-        options: [{ id: value, label: value, isDefault: true }],
-      },
-    ],
-  };
-}
-
-function effortAndFastCapabilities(
-  value: string,
-): ServerProvider["models"][number]["capabilities"] {
-  return {
-    optionDescriptors: [
-      ...effortCapabilities(value)!.optionDescriptors!,
-      { type: "boolean", id: "fastMode", label: "Fast mode" },
-    ],
-  };
-}
-
-function staleStickySetup(
-  seedShown = true,
-  modelYCapabilities: typeof effortCapabilities = effortCapabilities,
-) {
-  const routing = setup();
-  const { a, b, draftId, input, store } = routing;
-  const base = input.providersByEnvironment.get(a)![0]!;
-  const codex = ProviderInstanceId.make("codex");
-  const codexWork = ProviderInstanceId.make("codex-work");
-  const stale = createModelSelection(codexWork, "model-x", [
-    { id: "reasoningEffort", value: "xhigh" },
-  ]);
-  const shown = createModelSelection(codex, "model-y", [{ id: "reasoningEffort", value: "high" }]);
-  store.setStickyModelSelection(stale);
-  if (seedShown) store.setModelSelection(draftId, shown);
-  store.setModelSelection(draftId, stale);
-  const exhausted = {
-    checkedAt: "2026-12-13T00:00:00.000Z",
-    windows: [{ id: "primary", kind: "session" as const, label: "5 hour", usedPercent: 100 }],
-  };
-  const providersByEnvironment = new Map([
-    [
-      a,
-      [
-        providerAccount(
-          base,
-          "codex",
-          catalog({ slug: "model-y", capabilities: modelYCapabilities("high") }),
-        ),
-      ],
-    ],
-    [
-      b,
-      [
-        providerAccount(
-          base,
-          "codex",
-          catalog({ slug: "model-y", capabilities: modelYCapabilities("high") }),
-        ),
-        providerAccount(
-          base,
-          "codex-work",
-          catalog({ slug: "model-x", capabilities: effortCapabilities("xhigh") }),
-          {
-            usageLimits: exhausted,
-          },
-        ),
-      ],
-    ],
-  ]);
-  return {
-    ...routing,
-    input: {
-      ...input,
-      providersByEnvironment,
-    },
-    shown,
-    stale,
-  };
-}
-
-it.each(["first automatic placement", "refresh before send"] as const)(
-  "keeps the shown fallback account, model and options after %s",
-  async (path) => {
-    const { a, b, draftId, input, shown, stale, store } = staleStickySetup();
-    if (path === "first automatic placement") {
-      resources.pickedEnvironmentId = b;
-      store.setDraftThreadContext(draftId, { loadBalancedEnvironmentId: null });
-      input.draftThread = store.getDraftSession(draftId);
-    }
-    await using screen = await render(<ComposerResolvedHarness input={input} />);
-    await expect
-      .element(screen.getByTestId("composer-resolution"))
-      .toHaveTextContent("codex:model-y:reasoningEffort=high");
-    if (path === "refresh before send") {
-      await screen.getByRole("button", { name: "Send" }).click();
-    }
-    await vi.waitFor(() => expect(store.getDraftSession(draftId)?.environmentId).toBe(b));
-    await expect
-      .element(screen.getByTestId("composer-resolution"))
-      .toHaveTextContent("codex:model-y:reasoningEffort=high");
-    expect(store.getComposerDraft(draftId)?.activeProvider).toBe(codex);
-    expect(store.getComposerDraft(draftId)?.modelSelectionByProvider[codex]?.model).toBe("model-y");
-    expect(store.getComposerDraft(draftId)?.modelSelectionByProvider[codex]?.options).toEqual(
-      shown.options,
-    );
-    expect(
-      useComposerDraftStore.getState().stickyModelSelectionByProvider[
-        ProviderInstanceId.make("codex-work")
-      ],
-    ).toEqual(stale);
-    expect(store.getComposerDraft(draftId)?.modelSelectionExplicit).not.toBe(true);
-    expect(store.getDraftSession(draftId)?.environmentId).not.toBe(a);
-  },
-);
-
-it.each(["first automatic placement", "refresh before send"] as const)(
-  "carries a fallback that was never stored after %s",
-  async (path) => {
-    const { b, draftId, input, store } = staleStickySetup(false);
-    if (path === "first automatic placement") {
-      resources.pickedEnvironmentId = b;
-      store.setDraftThreadContext(draftId, { loadBalancedEnvironmentId: null });
-      input.draftThread = store.getDraftSession(draftId);
-    }
-    await using screen = await render(<ComposerResolvedHarness input={input} />);
-    await expect
-      .element(screen.getByTestId("composer-resolution"))
-      .toHaveTextContent("codex:model-y:");
-    if (path === "refresh before send") {
-      await screen.getByRole("button", { name: "Send" }).click();
-    }
-    await vi.waitFor(() => expect(store.getDraftSession(draftId)?.environmentId).toBe(b));
-    await expect
-      .element(screen.getByTestId("composer-resolution"))
-      .toHaveTextContent("codex:model-y:");
-    const draft = store.getComposerDraft(draftId);
-    expect(draft?.activeProvider).toBe(ProviderInstanceId.make("codex"));
-    expect(draft?.modelSelectionByProvider[ProviderInstanceId.make("codex")]).toEqual(
-      createModelSelection(ProviderInstanceId.make("codex"), "model-y"),
-    );
-    expect(draft?.prompt).toBe("Keep this prompt");
-  },
-);
-
-it.each(["first automatic placement", "refresh before send"] as const)(
-  "does not revive options the source could not dispatch after %s",
-  async (path) => {
-    const { b, draftId, input, store } = staleStickySetup(false);
-    const codex = ProviderInstanceId.make("codex");
-    store.setModelSelection(
-      draftId,
-      createModelSelection(codex, "model-y", [{ id: "reasoningEffort", value: "xhigh" }]),
-    );
-    store.setModelSelection(
-      draftId,
-      createModelSelection(ProviderInstanceId.make("codex-work"), "model-x", [
-        { id: "reasoningEffort", value: "xhigh" },
-      ]),
-    );
-    const providersByEnvironment = new Map(input.providersByEnvironment);
-    const codexOnB = providersByEnvironment.get(b)![0]!;
-    providersByEnvironment.set(b, [
-      {
-        ...codexOnB,
-        models: catalog({ slug: "model-y", capabilities: effortCapabilities("xhigh") }),
-      },
-      ...providersByEnvironment.get(b)!.slice(1),
-    ]);
-    const revivedInput = { ...input, providersByEnvironment };
-    if (path === "first automatic placement") {
-      resources.pickedEnvironmentId = b;
-      store.setDraftThreadContext(draftId, { loadBalancedEnvironmentId: null });
-      revivedInput.draftThread = store.getDraftSession(draftId);
-    }
-    await using screen = await render(<ComposerResolvedHarness input={revivedInput} />);
-    await expect
-      .element(screen.getByTestId("composer-resolution"))
-      .toHaveTextContent("codex:model-y:");
-    if (path === "refresh before send") {
-      await screen.getByRole("button", { name: "Send" }).click();
-    }
-    await vi.waitFor(() => expect(store.getDraftSession(draftId)?.environmentId).toBe(b));
-    await expect
-      .element(screen.getByTestId("composer-resolution"))
-      .toHaveTextContent("codex:model-y:");
-    expect(store.getComposerDraft(draftId)?.modelSelectionByProvider[codex]).toEqual(
-      createModelSelection(codex, "model-y"),
-    );
-    expect(store.getComposerDraft(draftId)?.prompt).toBe("Keep this prompt");
-  },
-);
-
-it.each(["first automatic placement", "refresh before send"] as const)(
-  "refuses %s when the destination cannot dispatch the shown options",
-  async (path) => {
-    using toast = vi.spyOn(toastManager, "add");
-    const { a, b, draftId, input, store } = staleStickySetup();
-    const providersByEnvironment = new Map(input.providersByEnvironment);
-    const codexOnB = providersByEnvironment.get(b)![0]!;
-    providersByEnvironment.set(b, [
-      {
-        ...codexOnB,
-        models: catalog({ slug: "model-y", capabilities: effortCapabilities("low") }),
-      },
-      ...providersByEnvironment.get(b)!.slice(1),
-    ]);
-    const blockedInput = { ...input, providersByEnvironment };
-    if (path === "first automatic placement") {
-      resources.pickedEnvironmentId = b;
-      store.setDraftThreadContext(draftId, { loadBalancedEnvironmentId: null });
-      blockedInput.draftThread = store.getDraftSession(draftId);
-    }
-    const onPrepared = vi.fn();
-    await using screen = await render(
-      <ComposerResolvedHarness input={blockedInput} onPrepared={onPrepared} />,
-    );
-    await expect
-      .element(screen.getByTestId("composer-resolution"))
-      .toHaveTextContent("codex:model-y:reasoningEffort=high");
-    if (path === "refresh before send") {
-      await screen.getByRole("button", { name: "Send" }).click();
-      await vi.waitFor(() => expect(onPrepared).toHaveBeenCalledWith(false));
-      expect(toast).toHaveBeenCalledWith(expect.objectContaining({ type: "warning" }));
-      expect(resources.refreshSelection).toHaveBeenCalledWith([a]);
-    } else {
-      expect(resources.candidates).toEqual([a]);
-    }
-    expect(store.getDraftSession(draftId)?.environmentId).toBe(a);
-    expect(store.getComposerDraft(draftId)?.prompt).toBe("Keep this prompt");
-  },
-);
-
-it.each(["first automatic placement", "refresh before send"] as const)(
-  "keeps an explicit pin when its omitted implicit option dispatches the same during %s",
-  async (path) => {
-    const { b, draftId, input, store } = staleStickySetup(true, effortAndFastCapabilities);
-    const codex = ProviderInstanceId.make("codex");
-    const pin = createModelSelection(codex, "model-y", [{ id: "reasoningEffort", value: "high" }]);
-    store.setModelSelection(draftId, pin, { explicit: true, replaceOptions: true });
-    if (path === "first automatic placement") {
-      resources.pickedEnvironmentId = b;
-      store.setDraftThreadContext(draftId, { loadBalancedEnvironmentId: null });
-      input.draftThread = store.getDraftSession(draftId);
-    }
-    await using screen = await render(<ComposerResolvedHarness input={input} />);
-    await expect
-      .element(screen.getByTestId("composer-resolution"))
-      .toHaveTextContent("codex:model-y:reasoningEffort=high,fastMode=false");
-    if (path === "refresh before send") {
-      await screen.getByRole("button", { name: "Send" }).click();
-    }
-    await vi.waitFor(() => expect(store.getDraftSession(draftId)?.environmentId).toBe(b));
-    await expect
-      .element(screen.getByTestId("composer-resolution"))
-      .toHaveTextContent("codex:model-y:reasoningEffort=high,fastMode=false");
-    const draft = store.getComposerDraft(draftId);
-    expect(draft?.modelSelectionByProvider[codex]).toEqual(pin);
-    expect(draft?.modelSelectionExplicit).toBe(true);
-    expect(draft?.prompt).toBe("Keep this prompt");
-  },
-);
-
-it.each(["first automatic placement", "refresh before send"] as const)(
-  "keeps an explicit pin that already is the shown selection during %s",
-  async (path) => {
-    const { b, draftId, input, shown, store } = staleStickySetup();
-    const codex = ProviderInstanceId.make("codex");
-    store.setModelSelection(draftId, shown, { explicit: true, replaceOptions: true });
-    if (path === "first automatic placement") {
-      resources.pickedEnvironmentId = b;
-      store.setDraftThreadContext(draftId, { loadBalancedEnvironmentId: null });
-      input.draftThread = store.getDraftSession(draftId);
-    }
-    await using screen = await render(<ComposerResolvedHarness input={input} />);
-    if (path === "refresh before send") {
-      await screen.getByRole("button", { name: "Send" }).click();
-    }
-    await vi.waitFor(() => expect(store.getDraftSession(draftId)?.environmentId).toBe(b));
-    await expect
-      .element(screen.getByTestId("composer-resolution"))
-      .toHaveTextContent("codex:model-y:reasoningEffort=high");
-    const draft = store.getComposerDraft(draftId);
-    expect(draft?.activeProvider).toBe(codex);
-    expect(draft?.modelSelectionByProvider[codex]).toEqual(shown);
-    expect(draft?.modelSelectionExplicit).toBe(true);
-    expect(draft?.prompt).toBe("Keep this prompt");
-  },
-);
-
-it.each(["first automatic placement", "refresh before send"] as const)(
-  "does not move a different explicit model pin during %s",
-  async (path) => {
-    const { a, b, draftId, input, stale, store } = staleStickySetup();
-    store.setModelSelection(draftId, stale, { explicit: true });
-    if (path === "first automatic placement") {
-      resources.pickedEnvironmentId = b;
-      store.setDraftThreadContext(draftId, { loadBalancedEnvironmentId: null });
-      input.draftThread = store.getDraftSession(draftId);
-    }
-    const onPrepared = vi.fn();
-    await using screen = await render(
-      <ComposerResolvedHarness input={input} onPrepared={onPrepared} />,
-    );
-    if (path === "refresh before send") {
-      await screen.getByRole("button", { name: "Send" }).click();
-      await vi.waitFor(() => expect(onPrepared).toHaveBeenCalledWith(false));
-    } else {
-      await act(async () => {});
-    }
-    expect(store.getDraftSession(draftId)?.environmentId).toBe(a);
-    const draft = store.getComposerDraft(draftId);
-    expect(draft?.activeProvider).toBe(stale.instanceId);
-    expect(draft?.modelSelectionByProvider[stale.instanceId]).toEqual(stale);
-    expect(draft?.modelSelectionExplicit).toBe(true);
-    expect(draft?.prompt).toBe("Keep this prompt");
-  },
-);
-
-it("checks the models in the send even when the single-model composer used another provider", async () => {
-  const routing = setup();
-  const { a, b } = routing;
-  const input = {
-    ...withCatalogs(routing, { a: catalog("one", "two"), b: catalog("one", "two") }),
-    selectedProvider: ProviderDriverKind.make("claude"),
-    activeProviderInstanceId: ProviderInstanceId.make("claude"),
-    modelSelections: ["one", "two"].map((model) => createModelSelection(codex, model)),
-  };
-  await using screen = await render(<Harness input={input} />);
-  await screen.getByRole("button", { name: "Send" }).click();
-  await vi.waitFor(() => expect(resources.refreshSelection).toHaveBeenCalledWith([a, b]));
-});
-
-it("does not dispatch to an unconfirmed machine when no one lists the chosen model", async () => {
-  const routing = setup();
-  const { a, draftId, store } = routing;
-  const onPrepared = vi.fn();
-  const input = {
-    ...withCatalogs(routing, { a: catalog("gpt-5.4-mini"), b: catalog("gpt-5.4-mini") }),
-    modelSelections: [createModelSelection(codex, "gpt-5.4")],
-  };
-  await using screen = await render(<Harness input={input} onPrepared={onPrepared} />);
-  await screen.getByRole("button", { name: "Send" }).click();
-  await vi.waitFor(() => expect(onPrepared).toHaveBeenCalled());
-  expect(onPrepared).toHaveBeenCalledWith(false);
-  expect(resources.refreshSelection).toHaveBeenCalledWith([]);
-  expect(store.getDraftSession(draftId)?.environmentId).toBe(a);
-});
-
-it.each([true, false])(
-  "follows the project's own catalog (available there: %s)",
-  async (available) => {
-    const routing = setup();
-    setUpProjects(routing);
-    const { a, b } = routing;
-    const input = {
-      ...withCatalogs(routing, {
-        a: catalog("wanted"),
-        b: catalog(available ? "other" : "wanted"),
-      }),
-      modelSelections: [createModelSelection(codex, "wanted")],
-    };
-    const remote = input.providersByEnvironment.get(b)![0]!;
-    const snapshot = {
-      cwd: "/workspace/project",
-      checkedAt: remote.checkedAt,
-      slashCommands: [],
-      skills: [],
-      models: catalog(available ? "wanted" : "other"),
-    };
-    input.providersByEnvironment.set(b, [{ ...remote, workspaceSnapshots: [snapshot] }]);
-    await using screen = await render(<Harness input={input} />);
-    await screen.getByRole("button", { name: "Send" }).click();
-    await vi.waitFor(() =>
-      expect(resources.refreshSelection).toHaveBeenCalledWith(available ? [a, b] : [a]),
-    );
-  },
-);
-
-it.each(["sign-out", "quota", "unreachable"])(
-  "keeps the draft in place if the destination changes at send time (%s)",
-  async (failure) => {
-    using toast = vi.spyOn(toastManager, "add");
-    const routing = setup();
-    setUpProjects(routing);
-    const { a, b, draftId, store } = routing;
-    const input = {
-      ...withCatalogs(routing, { a: catalog("chosen"), b: catalog("chosen") }),
-      modelSelections: [createModelSelection(codex, "chosen")],
-    };
-    const provider = input.providersByEnvironment.get(b)![0]!;
-    resources.refreshAccounts.mockResolvedValueOnce(
-      failure === "unreachable"
-        ? []
-        : [
-            {
-              ...provider,
-              ...(failure === "quota"
-                ? {
-                    usageLimits: {
-                      checkedAt: "2026-12-13T00:00:00.000Z",
-                      windows: [
-                        {
-                          id: "window",
-                          kind: "session" as const,
-                          label: "5 hour",
-                          usedPercent: 100,
-                          modelIds: ["chosen"],
-                        },
-                      ],
-                    },
-                  }
-                : { auth: { status: "unauthenticated" as const } }),
-            },
-          ],
-    );
-    const onPrepared = vi.fn();
-    await using screen = await render(<Harness input={input} onPrepared={onPrepared} />);
-    await screen.getByRole("button", { name: "Send" }).click();
-    await vi.waitFor(() => expect(onPrepared).toHaveBeenCalled());
-    expect(onPrepared).toHaveBeenCalledWith(false);
-    expect(resources.refreshAccounts).toHaveBeenCalledExactlyOnceWith(
-      b,
-      [provider],
-      input.modelSelections,
-      "/workspace/project",
-    );
-    expect(store.getDraftSession(draftId)?.environmentId).toBe(a);
-    expect(toast).toHaveBeenCalledWith(
-      expect.objectContaining({
-        type: "warning",
-        description: expect.stringContaining(
-          failure === "unreachable" ? "couldn’t verify" : "ready for your model selection",
-        ),
-      }),
-    );
-  },
-);
-
-it("starts scoped catalog scans before the first pick and excludes unconfirmed project models", async () => {
-  const routing = setup();
-  setUpProjects(routing);
-  const { a, b, store, draftId } = routing;
-  vi.setSystemTime(new Date("2026-12-13T00:00:02.000Z"));
-  onTestFinished(() => {
-    vi.useRealTimers();
-  });
-  const base = withCatalogs(routing, { a: catalog("selected"), b: catalog("selected") });
-  const account = {
-    ...base.providersByEnvironment.get(a)![0]!,
-    driver: ProviderDriverKind.make("opencode"),
-  };
-  const confirmed = {
-    cwd: "/workspace/project",
-    checkedAt: "2026-12-13T00:00:00.000Z",
-    skills: [],
-    slashCommands: [],
-    models: catalog("selected"),
-  };
-  store.setDraftThreadContext(draftId, { loadBalancedEnvironmentId: null });
-  const input = {
-    ...base,
-    draftThread: store.getDraftSession(draftId),
-    selectedProvider: account.driver,
-    providersByEnvironment: new Map([
-      [a, [{ ...account, workspaceSnapshots: [confirmed] }]],
-      [b, [account]],
-    ]),
-    modelSelections: [createModelSelection(codex, "selected")],
-  };
-  await using _screen = await render(<Harness input={input} />);
-  expect(resources.candidates).toEqual([a]);
-  expect(resources.scans).toContainEqual({
-    environmentId: b,
-    instanceId: account.instanceId,
-    cwd: "/workspace/project",
-  });
-});
-
-it("leaves manual machine choices outside the automatic provider refresh", async () => {
-  const routing = setup();
-  const input = {
-    ...routing.input,
-    automaticEnvironment: false,
-    modelSelections: [createModelSelection(codex, "chosen")],
-  };
-  const onPrepared = vi.fn();
-  await using screen = await render(<Harness input={input} onPrepared={onPrepared} />);
-  await screen.getByRole("button", { name: "Send" }).click();
-  expect(resources.refreshAccounts).not.toHaveBeenCalled();
-  expect(resources.scans).toEqual([]);
 });

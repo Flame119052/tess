@@ -2,7 +2,6 @@ import { ChatGptUsageButton } from "../settings/ChatGptUsageButton";
 import { usesChatGptSharing } from "@t3tools/shared/usageLimits";
 import { RefreshIcon } from "~/components/ui/refresh-icon";
 import { useAtomValue } from "@effect/atom-react";
-import { useLocation, useNavigate, useRouter } from "@tanstack/react-router";
 import type { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
 import { Atom } from "effect/reactivity";
 import {
@@ -11,13 +10,7 @@ import {
   type UsageProviderKind,
   type UsageSummaryInput,
 } from "@t3tools/contracts";
-import {
-  ArrowLeftIcon,
-  CircleAlertIcon,
-  ChevronDownIcon,
-  InfoIcon,
-  SlidersHorizontalIcon,
-} from "lucide-react";
+import { CircleAlertIcon, ChevronDownIcon, InfoIcon, SlidersHorizontalIcon } from "lucide-react";
 import { T, useGT, useLocale, useMessages, Var, plural, part } from "gt-react";
 import { Fragment, useEffect, useEffectEvent, useRef, useState } from "react";
 import { settlePromise } from "@t3tools/client-runtime/state/runtime";
@@ -32,8 +25,7 @@ import {
 
 import {
   isCompatibleUsageContractVersion,
-  usageChartValue,
-  usageChartUnit,
+  isModelCostUnknown,
   type DailyTotals,
   type HourlyTotals,
   type MergedUsage,
@@ -54,7 +46,8 @@ import { primaryServerKeybindingsAtom, serverEnvironment } from "../../state/ser
 import { isCommandPaletteOpen } from "../../commandPaletteBus";
 import { isModelPickerOpen } from "../../modelPickerVisibility";
 import { shortcutLabelForCommand } from "../../keybindings";
-import { useUsage, type EnvironmentUsageStatus } from "../../state/usage";
+import type { EnvironmentUsageStatus } from "@t3tools/client-runtime/state/usage-selection";
+import { useUsage } from "../../state/usage";
 import { useAtomCommand } from "../../state/use-atom-command";
 import {
   enumerateDays,
@@ -67,7 +60,11 @@ import {
   formatUsd,
   makeWindow,
 } from "@t3tools/shared/usageFormat";
-import { formatUsageContractMismatch, usageSourceMessages } from "@t3tools/shared/usageFormatCopy";
+import {
+  formatUsageContractMismatch,
+  formatCacheSavings,
+  usageSourceMessages,
+} from "@t3tools/shared/usageFormatCopy";
 import { Button, InlineButton } from "../ui/button";
 import { ProjectPinButton } from "../ProjectPinButton";
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
@@ -92,15 +89,10 @@ import {
   WorkspaceBreadcrumbText,
 } from "../WorkspaceBreadcrumb";
 import { WorkspacePageContainer } from "../WorkspacePageContainer";
-import {
-  UsageAccessQuestion,
-  UsageAccessNotice,
-  type UsageAccessPrompt,
-} from "./UsageAccessDialog";
+import { UsageAccessQuestion, type UsageAccessPrompt } from "./UsageAccessDialog";
 import { UsageLimitsSection } from "./UsageLimits";
 import { UsagePriceOverrides } from "./UsagePriceOverrides";
 import { UsageProviderChart } from "./UsageProviderChart";
-import { UsageSubscriptionPanel } from "./UsageSubscriptionPanel";
 import { SpeedPremium, UsageModelDialog } from "./UsageModelDialog";
 import { UsageShareBar } from "./UsageShareBar";
 import {
@@ -167,43 +159,6 @@ function selectUsageModel(key: string | null): void {
   appAtomRegistry.set(selectedUsageModelKeyAtom, key);
 }
 
-/**
- * Scrolls to a `usage-<driver>` anchor once, even when its provider arrives after the first
- * animation frame. Later provider updates leave the user's scroll position alone.
- */
-export function useUsageHashLanding(showingLimits: boolean, locationHash: string) {
-  const enabled = showingLimits && locationHash.startsWith("usage-");
-  const [root, setRoot] = useState<HTMLDivElement | null>(null);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the route dialog can mount after the hash and before its requested account
-  useEffect(() => {
-    if (!enabled || root === null) return;
-    const selector = `#${CSS.escape(locationHash)}`;
-    let frame: number | null = null;
-    const cleanup = () => {
-      observer.disconnect();
-      globalThis.clearTimeout(deadline);
-      if (frame !== null) globalThis.cancelAnimationFrame(frame);
-      frame = null;
-    };
-    const schedule = () => {
-      if (frame !== null) return;
-      frame = globalThis.requestAnimationFrame(() => {
-        frame = null;
-        const target = root.querySelector(selector);
-        if (target === null) return;
-        cleanup();
-        target.scrollIntoView({ block: "start", behavior: "smooth" });
-      });
-    };
-    const observer = new MutationObserver(schedule);
-    const deadline = globalThis.setTimeout(cleanup, 30_000);
-    observer.observe(root, { childList: true, subtree: true });
-    schedule();
-    return cleanup;
-  }, [root, enabled, locationHash]);
-  return enabled ? setRoot : undefined;
-}
-
 function UsageModelDialogHost({
   models,
   onSetPrice,
@@ -234,11 +189,6 @@ function UsageModelDialogHost({
 }
 
 export function UsagePage() {
-  const navigate = useNavigate();
-  const router = useRouter();
-  const fromSettings = useLocation({ select: (location) => location.state.fromUsageSettings });
-  const locationHash = useLocation({ select: (location) => location.hash });
-  const openLimits = locationHash === "limits" || locationHash.startsWith("usage-");
   const [preferences, setPreferences] = useState(readUsagePagePreferences);
   const keybindings = useAtomValue(primaryServerKeybindingsAtom);
   const hour12 = usePrimarySettings((settings) => resolveHour12(settings.timestampFormat));
@@ -261,9 +211,8 @@ export function UsagePage() {
       preferences.windowDays === 1 ? "hour" : "day",
     ),
   }));
-  const metric = openLimits ? "limits" : preferences.metric;
+  const metric = preferences.metric;
   const showingLimits = metric === "limits";
-  const usagePageRef = useUsageHashLanding(showingLimits, locationHash);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [limitsNow, setLimitsNow] = useState(() => Date.now());
   const refreshingRef = useRef(false);
@@ -281,7 +230,7 @@ export function UsagePage() {
     shown,
     isPartial,
     refresh,
-  } = useUsage(window, selectedEnvironmentIds, hiddenProviders, !showingLimits);
+  } = useUsage(window, selectedEnvironmentIds, hiddenProviders);
   const merged = shown?.merged ?? answeredUsage;
   const shownWindow = shown?.window ?? window;
   const shownHourly = shownWindow.resolution === "hour";
@@ -324,8 +273,6 @@ export function UsagePage() {
   const selectMetric = (nextMetric: UsageMetric) => {
     if (nextMetric === "limits") setLimitsNow(Date.now());
     updatePreferences({ metric: nextMetric });
-    if (openLimits)
-      void navigate({ to: "/usage", hash: "", state: true, replace: true, resetScroll: false });
   };
   const refreshLimits = (automatic = false) =>
     // Settled so the timestamp still advances when a refresh throws.
@@ -592,29 +539,15 @@ export function UsagePage() {
 
   return (
     <AppRouteModal label={gt`Usage`} actionsRef={modalActionsRef}>
-      <div ref={usagePageRef} className="flex min-h-0 min-w-0 flex-1 flex-col">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         <header className="@container/usage-header flex min-h-12 shrink-0 items-center gap-1 border-b ps-5 pe-2">
-          {fromSettings && router.history.canGoBack() ? (
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              aria-label={gt`Back to Settings`}
-              title={gt`Back to Settings`}
-              onClick={() => router.history.back()}
-            >
-              <ArrowLeftIcon className="size-4 rtl:rotate-180" />
-            </Button>
-          ) : null}
           {topbarContent}
           <AppRouteModalClose />
         </header>
 
         <ScrollArea className="min-h-0 flex-1" observeContent>
           <WorkspacePageContainer width="wide">
-            {!showingLimits && accessPrompts.length > 0 && merged.models.length > 0 ? (
-              <UsageAccessNotice prompts={accessPrompts} />
-            ) : null}
-            {!showingLimits && accessPrompts.length > 0 && merged.models.length === 0 ? (
+            {accessPrompts.length > 0 ? (
               <UsageAccessQuestion prompts={accessPrompts} />
             ) : selectedEnvironments.length === 0 ? (
               <p className="text-sm text-muted-foreground">
@@ -734,45 +667,11 @@ function UsageOverview({
     PROVIDER_ORDER.filter((provider) => loading.everyProvider || loading.providers.has(provider)),
   );
   const providersWithData = new Set(providersWithUsage(merged.providers));
-  function spend(
-    value:
-      | {
-          readonly records?: number;
-          readonly costUsd: number;
-          readonly unpricedRecords?: number;
-          readonly reportedCredits?: number;
-          readonly creditRecords?: number;
-        }
-      | undefined,
-  ) {
-    if (!value) return gt`Unavailable`;
-    const unknown =
-      (value.records ?? 0) > 0 && (value.unpricedRecords ?? 0) >= (value.records ?? 0);
-    const usd = unknown ? null : formatUsd(value.costUsd, locale);
-    if (value.reportedCredits === undefined) return usd ?? gt`Unpriced`;
-    const amount = value.reportedCredits.toLocaleString(locale, { maximumFractionDigits: 4 });
-    const credits =
-      (value.creditRecords ?? 0) < (value.records ?? 0)
-        ? gt`${{ amount }} credits · partial`
-        : gt`${{ amount }} credits`;
-    return usd === null ? credits : gt`${{ usd }} · ${{ credits }}`;
-  }
-  const qoder = merged.providers.find((row) => row.provider === "qoder");
-  const onlyCredits =
-    qoder !== undefined &&
-    qoder.records > 0 &&
-    qoder.records === merged.records &&
-    (qoder.unpricedRecords ?? 0) >= qoder.records;
   // Only loading.providers excludes hidden providers without data. Filter a fresh array so the compiler can
   // cache independently.
-  const chartUnit = usageChartUnit(metric, merged.providers);
   const activeProviders = [...PROVIDER_ORDER].filter(
     (provider) => providersWithData.has(provider) || loading.providers.has(provider),
   );
-  const chartProviders = activeProviders.filter((provider) => {
-    const row = merged.providers.find((entry) => entry.provider === provider);
-    return !row || usageChartValue(chartUnit, row) !== undefined;
-  });
   const chartLoadingProviders = new Set(
     activeProviders.filter((provider) => loadingProviders.has(provider)),
   );
@@ -793,12 +692,7 @@ function UsageOverview({
       ? sortModelsByTokens(merged.models)
       : merged.models;
   const breakdownPeak = breakdownModels.reduce(
-    (peak, model) =>
-      Math.max(
-        peak,
-        usageChartValue(metric === "cost" && chartUnit === "credits" ? "credits" : metric, model) ??
-          0,
-      ),
+    (peak, model) => Math.max(peak, metric === "tokens" ? model.totalTokens : model.costUsd),
     0,
   );
   const rankedProviders = rankProvidersByMetric(activeProviders, merged.providers, metric);
@@ -820,9 +714,7 @@ function UsageOverview({
               )}
             >
               {metric === "cost"
-                ? onlyCredits
-                  ? spend(qoder)
-                  : formatUsd(merged.costUsd, locale)
+                ? formatUsd(merged.costUsd, locale)
                 : formatTokens(merged.totalTokens, locale)}
             </p>
             <p className="inline-flex items-center gap-1 text-xs text-muted-foreground">
@@ -836,12 +728,9 @@ function UsageOverview({
                     },
                   )}`}
                 </span>
-                {metric === "cost" && !onlyCredits && ` · ${gt`API estimate`}`}
-                {metric === "cost" && !onlyCredits && qoder?.reportedCredits !== undefined ? (
-                  <span className="block">{gt`Qoder · ${{ value: spend(qoder) }}`}</span>
-                ) : null}
+                {metric === "cost" && ` · ${gt`API estimate`}`}
               </span>
-              {metric === "cost" && !onlyCredits && merged.costQuality.unpricedShare > 0 && (
+              {metric === "cost" && merged.costQuality.unpricedShare > 0 && (
                 <Popover>
                   <PopoverTrigger
                     openOnHover
@@ -914,7 +803,7 @@ function UsageOverview({
                     {awaitingData
                       ? "-"
                       : metric === "cost"
-                        ? spend(totals)
+                        ? formatUsd(totals?.costUsd ?? 0, locale)
                         : formatTokens(totals?.totalTokens ?? 0, locale)}
                   </dd>
                 </dl>
@@ -925,17 +814,15 @@ function UsageOverview({
                     awaitingData && "invisible",
                   )}
                 >
-                  {metric === "cost" && totals?.reportedCredits !== undefined
-                    ? gt`${{ tokens: formatTokens(totals.totalTokens, locale) }} tokens`
-                    : metric === "cost"
-                      ? gt`${{ share: formatPercent(share, undefined, locale) }} of cost · ${{ tokens: formatTokens(totals?.totalTokens ?? 0, locale) }} ${plural(
-                          { n: Math.round(totals?.totalTokens ?? 0) },
-                          {
-                            one: "token",
-                            other: "tokens",
-                          },
-                        )}`
-                      : gt`${{ share: formatPercent(share, undefined, locale) }} of tokens · ${{ cost: spend(totals) }}`}
+                  {metric === "cost"
+                    ? gt`${{ share: formatPercent(share, undefined, locale) }} of cost · ${{ tokens: formatTokens(totals?.totalTokens ?? 0, locale) }} ${plural(
+                        { n: Math.round(totals?.totalTokens ?? 0) },
+                        {
+                          one: "token",
+                          other: "tokens",
+                        },
+                      )}`
+                    : gt`${{ share: formatPercent(share, undefined, locale) }} of tokens · ${{ cost: formatUsd(totals?.costUsd ?? 0, locale) }}`}
                 </p>
               </div>
             );
@@ -945,25 +832,21 @@ function UsageOverview({
         <div className="flex min-w-0 flex-col gap-3">
           <h2 className="text-sm font-medium text-foreground">
             {shownHourly
-              ? chartUnit === "tokens"
+              ? metric === "tokens"
                 ? gt`Hourly processed tokens`
-                : chartUnit === "credits"
-                  ? gt`Hourly credits`
-                  : gt`Hourly cost`
-              : chartUnit === "tokens"
+                : gt`Hourly cost`
+              : metric === "tokens"
                 ? gt`Daily processed tokens`
-                : chartUnit === "credits"
-                  ? gt`Daily credits`
-                  : gt`Daily cost`}
+                : gt`Daily cost`}
           </h2>
           <UsageProviderChart
-            providers={chartProviders}
+            providers={activeProviders}
             loadingProviders={chartLoadingProviders}
             days={days}
             daily={merged.daily}
             hours={hours}
             hourly={merged.hourly}
-            metric={chartUnit}
+            metric={metric}
             referenceTime={shownWindow.untilTime}
             resolution={shownHourly ? "hour" : "day"}
             timeZone={shownWindow.timeZone}
@@ -1000,18 +883,10 @@ function UsageOverview({
           <Metric
             loading={loadingPartial}
             label={gt`Cache savings`}
-            value={
-              onlyCredits ? gt`Unpriced` : formatUsd(merged.costQuality.cacheSavingsUsd, locale)
-            }
+            value={formatCacheSavings(merged.costQuality, m, locale)}
           />
         </dl>
       </section>
-
-      <UsageSubscriptionPanel
-        merged={merged}
-        shownWindow={shownWindow}
-        hiddenProviders={hiddenProviders}
-      />
 
       {merged.totalTokens > 0 ? (
         <section
@@ -1099,18 +974,9 @@ function UsageOverview({
               ) : (
                 breakdownModels.map((model, index) => {
                   const key = `${model.provider}:${model.model}`;
-                  const value =
-                    usageChartValue(
-                      metric === "cost" && chartUnit === "credits" ? "credits" : metric,
-                      model,
-                    ) ?? 0;
+                  const value = metric === "tokens" ? model.totalTokens : model.costUsd;
                   const hasBar = value > 0 && breakdownPeak > 0;
-                  const share =
-                    chartUnit === "credits"
-                      ? qoder?.reportedCredits && qoder.creditRecords === qoder.records
-                        ? value / qoder.reportedCredits
-                        : null
-                      : modelShare(model, metric);
+                  const share = modelShare(model, metric === "tokens" ? "tokens" : "cost");
                   const rowFigures = figureClass(loadingProviders.has(model.provider));
                   return (
                     <tr
@@ -1143,7 +1009,13 @@ function UsageOverview({
                         ) : null}
                       </td>
                       <td className={cn("py-2.5 pl-6 text-foreground", rowFigures)}>
-                        {spend(model)}
+                        {isModelCostUnknown(model) ? (
+                          <span className="text-muted-foreground">
+                            <T>Unpriced</T>
+                          </span>
+                        ) : (
+                          formatUsd(model.costUsd, locale)
+                        )}
                       </td>
                       <td className={cn("hidden py-2.5 pl-6 sm:table-cell", rowFigures)}>
                         {share === null ? "" : formatPercent(share, undefined, locale)}
@@ -1219,7 +1091,7 @@ function UsageOverview({
                             figureClass(loadingProviders.has(provider)),
                           )}
                         >
-                          {spend(period.byProvider.get(provider))}
+                          {formatUsd(period.byProvider.get(provider)?.costUsd ?? 0, locale)}
                         </td>
                       ))}
                       <td
@@ -1228,9 +1100,7 @@ function UsageOverview({
                           figureClass(loadingPartial),
                         )}
                       >
-                        {onlyCredits
-                          ? spend(period.byProvider.get("qoder"))
-                          : formatUsd(period.costUsd, locale)}
+                        {formatUsd(period.costUsd, locale)}
                       </td>
                       <td
                         className={cn(
@@ -1469,7 +1339,9 @@ function UsageEnvironmentFilter({
                 }}
               >
                 <span className="flex min-w-0 items-center gap-2">
-                  <span className="min-w-0 flex-1 truncate">{environment.label}</span>
+                  <span dir="auto" className="min-w-0 flex-1 truncate">
+                    {environment.label}
+                  </span>
                   {showUsageStatus ? (
                     <span
                       className={cn(

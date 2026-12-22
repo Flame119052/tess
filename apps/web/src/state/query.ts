@@ -4,10 +4,10 @@ import * as Cause from "effect/Cause";
 import * as Equal from "effect/Equal";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom } from "effect/reactivity";
-import { msg } from "gt-react";
+import { useMessages, msg } from "gt-react";
 import { useContext } from "react";
 
-import { m, type MessageResolver } from "../i18n/messages";
+import type { MessageResolver } from "../i18n/messages";
 
 const EMPTY_ASYNC_RESULT_ATOM = Atom.make(AsyncResult.initial<never, never>(false)).pipe(
   Atom.withLabel("web-environment-query:empty"),
@@ -19,15 +19,13 @@ export interface EnvironmentQueryView<A, E = unknown> {
   readonly error: string | null;
   readonly failure: E | null;
   readonly isPending: boolean;
-  /** A refetch is running while earlier data stays on screen. */
-  readonly isRefreshing: boolean;
   readonly isSuccess: boolean;
   readonly refresh: () => void;
 }
 
 export function formatEnvironmentQueryError(
   cause: Cause.Cause<unknown>,
-  resolve: MessageResolver = m,
+  resolve: MessageResolver,
 ): string {
   const error = Cause.squash(cause);
   return (
@@ -46,20 +44,20 @@ function queryUpdatedAt(result: AsyncResult.AsyncResult<unknown, unknown>): numb
 
 export function useEnvironmentQuery<A, E>(
   atom: Atom.Atom<AsyncResult.AsyncResult<A, E>> | null,
-  resolve: MessageResolver = m,
+  providedResolve?: MessageResolver,
 ): EnvironmentQueryView<A, E> {
+  const currentMessages = useMessages();
+  const resolve = providedResolve ?? currentMessages;
   const selectedAtom = atom ?? EMPTY_ASYNC_RESULT_ATOM;
   const result = useAtomValue(selectedAtom);
   const refresh = useAtomRefresh(selectedAtom);
-  const data = AsyncResult.getOrElse(result, () => null);
   return {
-    data,
+    data: AsyncResult.getOrElse(result, () => null),
     dataUpdatedAt: queryUpdatedAt(result),
     error: result._tag === "Failure" ? formatEnvironmentQueryError(result.cause, resolve) : null,
     failure:
       result._tag === "Failure" ? Option.getOrNull(Cause.findErrorOption(result.cause)) : null,
     isPending: atom !== null && result.waiting,
-    isRefreshing: atom !== null && result.waiting && data !== null,
     isSuccess: result._tag === "Success",
     refresh,
   };

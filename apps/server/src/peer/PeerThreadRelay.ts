@@ -28,6 +28,7 @@ import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import type * as HttpClientResponse from "effect/http/HttpClientResponse";
 
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
+import { linkedSnapshotHash } from "./linkedSnapshotHash.ts";
 import * as PeerLinks from "./PeerLinks.ts";
 
 /**
@@ -44,7 +45,7 @@ const SILENT_STREAM_TIMEOUT = Duration.seconds(75);
 export class PeerThreadRelay extends Context.Service<
   PeerThreadRelay,
   {
-    /** A snapshot of the thread, then its live items, until the client or the peer ends it. */
+    /** A snapshot or confirmation of the held one, then the live items. */
     readonly subscribe: (
       input: PeerLinkSubscribeThreadInput,
     ) => Stream.Stream<OrchestrationV2ThreadStreamItem, PeerLinkThreadReadError>;
@@ -104,7 +105,7 @@ const fromStatus = (status: number, code: string | undefined, label: string) => 
     return new PeerLinkThreadReadError({
       reason: "incompatible",
       label,
-      message: `${label} runs a Tess version that does not share its threads over a link. Update it to read its threads from here.`,
+      message: `${label} runs a T3 Code version that does not share its threads over a link. Update it to read its threads from here.`,
     });
   }
   if (status === 401 || status === 403) {
@@ -113,7 +114,7 @@ const fromStatus = (status: number, code: string | undefined, label: string) => 
       label,
       message:
         code === "linked_environments_off"
-          ? `${label} has Linked environments turned off. Turn it on in its Settings → Labs.`
+          ? `${label} has linked environments turned off. If it runs an older T3 Code version, update it or turn them on in its Settings → Labs.`
           : `${label} refused the read. Its link may have been revoked there; link it again.`,
     });
   }
@@ -142,11 +143,11 @@ const make = Effect.gen(function* () {
     PeerLinkThreadReadError,
     Scope.Scope
   > {
-    if (!(yield* links.enabled)) {
+    if (links.disabled !== undefined) {
       return yield* new PeerLinkThreadReadError({
         reason: "disabled",
         label: null,
-        message: PeerLinks.LINKED_ENVIRONMENTS_OFF,
+        message: links.disabled,
       });
     }
     const link = yield* links.get(input.environmentId).pipe(
@@ -195,38 +196,20 @@ const make = Effect.gen(function* () {
         Effect.map(decodeRefusal),
         Effect.orElseSucceed(() => Option.none()),
       );
-      const refusalError = Option.getOrUndefined(refusal)?.error;
-      if (response.status === 401 || refusalError === "not_a_link_session") {
-        yield* links.requireRelink(input.environmentId, {
-          expectedLinkedAt: resolved.link.linkedAt,
-        });
-      }
-      const failure = fromStatus(response.status, refusalError, label);
+      const failure = fromStatus(response.status, Option.getOrUndefined(refusal)?.error, label);
       // A refusal is still an answer: the link reached the peer, except where it was turned away.
-      yield* links.recordOutcome(
-        input.environmentId,
-        { error: failure.reason === "thread_not_found" ? null : failure.message },
-        { expectedLinkedAt: resolved.link.linkedAt },
-      );
+      yield* links.recordOutcome(input.environmentId, {
+        error: failure.reason === "thread_not_found" ? null : failure.message,
+      });
       return yield* failure;
     }
-    yield* links.recordOutcome(
-      input.environmentId,
-      { error: null },
-      {
-        expectedLinkedAt: resolved.link.linkedAt,
-      },
-    );
+    yield* links.recordOutcome(input.environmentId, { error: null });
     // A peer renews a link each time it is used, and says when it now ends.
     const renewed = Option.flatMap(
       Option.fromNullishOr(response.headers[McpInvocationContext.LINK_EXPIRES_AT_HEADER]),
       DateTime.make,
     );
-    if (Option.isSome(renewed)) {
-      yield* links.recordExpiry(input.environmentId, renewed.value, {
-        expectedLinkedAt: resolved.link.linkedAt,
-      });
-    }
+    if (Option.isSome(renewed)) yield* links.recordExpiry(input.environmentId, renewed.value);
     return { label, response, timeout };
   });
 
@@ -249,8 +232,11 @@ const make = Effect.gen(function* () {
   const subscribe: PeerThreadRelay["Service"]["subscribe"] = (input) =>
     Stream.unwrap(
       open(input, PEER_LINK_THREAD_STREAM_ROUTE, {
+        ...(input.ifSnapshotMatches ? { ifSnapshotMatches: input.ifSnapshotMatches } : {}),
         ...(input.acceptCompactTurnItems === true ? { compactTurnItems: "1" } : {}),
         ...(input.acceptDedupedBodies === true ? { dedupeBodies: "1" } : {}),
+        ...(input.acceptTextDeltas === true ? { textDeltas: "1" } : {}),
+        ...(input.acceptCompactItemBodies === true ? { compactItemBodies: "1" } : {}),
         compactIds: "1",
       }).pipe(
         Effect.map(({ label, response }) =>
@@ -265,9 +251,18 @@ const make = Effect.gen(function* () {
             // That includes an event type from a newer peer, which cannot be encoded again.
             Stream.filterMap((event) => {
               const item = decodeStreamItem(event.data);
-              return Option.isSome(item) && item.value.kind !== "unknown-event"
-                ? Result.succeed(item.value)
-                : Result.failVoid;
+              if (Option.isNone(item) || item.value.kind === "unknown-event")
+                return Result.failVoid;
+              if (item.value.kind !== "snapshot" || input.ifSnapshotMatches === undefined) {
+                return Result.succeed(item.value);
+              }
+              // An older owner still sends its full snapshot. Save the client hop in that case too.
+              const snapshotHash = linkedSnapshotHash(event.data);
+              return Result.succeed(
+                snapshotHash === input.ifSnapshotMatches
+                  ? { kind: "synchronized" as const }
+                  : { ...item.value, snapshotHash },
+              );
             }),
             Stream.mapError((error) =>
               error._tag === "PeerLinkThreadReadError" ? error : unreachable(label, error),

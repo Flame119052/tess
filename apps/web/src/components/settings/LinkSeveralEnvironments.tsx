@@ -37,8 +37,6 @@ import {
   DialogTitle,
 } from "../ui/dialog";
 import { LinkAccessPicker } from "./LinkAccessPicker";
-import { useHomeLinkPolicy } from "./EnvironmentsHomeMapSettings";
-import { homeLinkBackAllowed, homeLinkSourceAllowed } from "./environmentsHomeMap.logic";
 
 const NO_MACHINES: ReadonlySet<EnvironmentId> = new Set();
 const NO_OUTCOMES: ReadonlyMap<EnvironmentId, LinkBatchOutcome> = new Map();
@@ -128,11 +126,7 @@ export function LinkSeveralEnvironmentsDialog({
     selectable.map((machine) => machine.environmentId),
     open,
   );
-  const policy = useHomeLinkPolicy();
-  // Home mode: links start only at a chosen home, and a machine links back only if it is one.
-  const startsLinks = homeLinkSourceAllowed(policy, environmentId);
   const canLinkBack = (machine: { readonly environmentId: EnvironmentId }) =>
-    homeLinkBackAllowed(policy, environmentId, machine.environmentId) &&
     linkBack.offerFor(machine.environmentId).kind === "offered";
   const backOffered = linkBack.source !== null && selectable.some(canLinkBack);
   const oneWayOnly = chosen.filter((machine) => !canLinkBack(machine)).length;
@@ -163,7 +157,7 @@ export function LinkSeveralEnvironmentsDialog({
       return next;
     });
   const submit = async () => {
-    if (inFlight.current || chosen.length === 0 || !startsLinks) return;
+    if (inFlight.current || chosen.length === 0) return;
     inFlight.current = true;
     setLinking(new Set(chosen.map((machine) => machine.environmentId)));
     const results = await runLinkBatch({
@@ -238,11 +232,6 @@ export function LinkSeveralEnvironmentsDialog({
               void submit();
             }}
           >
-            {startsLinks ? null : (
-              <p className="text-xs text-muted-foreground">
-                {gt`Only your machines start agent links.`}
-              </p>
-            )}
             {candidates.length === 0 ? (
               <p className="text-sm text-muted-foreground">
                 {presetOnly ? (
@@ -338,7 +327,9 @@ export function LinkSeveralEnvironmentsDialog({
                             className="size-4 shrink-0 text-muted-foreground"
                           />
                           <span className="min-w-0 flex-1">
-                            <span className="block truncate font-medium">{machine.label}</span>
+                            <span dir="auto" className="block truncate font-medium">
+                              {machine.label}
+                            </span>
                             {outcome?.kind === "failed" && outcome.detail !== null ? (
                               <span className="block text-xs text-destructive">
                                 {outcome.detail}
@@ -435,11 +426,7 @@ export function LinkSeveralEnvironmentsDialog({
             {outcomes.size > 0 ? gt`Done` : gt`Cancel`}
           </DialogClose>
           {outcomes.size > 0 && !busy && chosen.length === 0 ? null : (
-            <Button
-              form={formId}
-              type="submit"
-              disabled={busy || chosen.length === 0 || !startsLinks}
-            >
+            <Button form={formId} type="submit" disabled={busy || chosen.length === 0}>
               {busy
                 ? gt`Linking…`
                 : gt`${plural(

@@ -4,9 +4,10 @@ export function providerAuthReturnUrl(value: string | undefined): string | undef
   if (!value) return undefined;
   try {
     const url = new URL(value);
-    const desktop =
-      ["tess:", "tess-dev:", "t3code:", "t3code-dev:"].includes(url.protocol) && url.host === "app";
-    const web = ["http:", "https:"].includes(url.protocol) && isLoopbackHost(url.hostname);
+    const desktop = ["t3code:", "t3code-dev:"].includes(url.protocol) && url.host === "app";
+    const web =
+      ["http:", "https:"].includes(url.protocol) &&
+      (isLoopbackHost(url.hostname) || url.origin === "https://app.t3.codes");
     if (
       url.username ||
       url.password ||

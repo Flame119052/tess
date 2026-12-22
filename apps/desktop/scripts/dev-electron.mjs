@@ -76,11 +76,6 @@ NodeChildProcess.execFileSync(
   [NodePath.join(desktopDir, "scripts/build-apple-speech.mjs")],
   { stdio: "inherit" },
 );
-NodeChildProcess.execFileSync(
-  process.execPath,
-  [NodePath.join(desktopDir, "scripts/build-tess-workspace.mjs")],
-  { stdio: "inherit" },
-);
 
 await waitForResources({
   baseDir: desktopDir,
@@ -119,15 +114,18 @@ function log(message) {
   console.error(`[dev-electron] ${message}`);
 }
 
+// Side-by-side dev windows (each with its own T3CODE_DESKTOP_USER_DATA_DIR) keep each other.
+const keepOtherDevApps = process.env.T3CODE_DESKTOP_KEEP_OTHER_DEV_APPS === "1";
+
 // Checkout-scoped cleanup; Windows has no pgrep/pkill, as before.
 function findDevApps() {
-  return hostPlatform === "win32"
+  return hostPlatform === "win32" || keepOtherDevApps
     ? Promise.resolve([])
     : DevAppCleanup.runDevAppCleanup(DevAppCleanup.findDevApps(desktopDir));
 }
 
 function terminateDevApps() {
-  return hostPlatform === "win32"
+  return hostPlatform === "win32" || keepOtherDevApps
     ? Promise.resolve()
     : DevAppCleanup.runDevAppCleanup(DevAppCleanup.terminateDevApps(desktopDir));
 }
@@ -140,6 +138,8 @@ function startApp() {
   const electronArgs = [
     devSupervisedLaunchFlag,
     ...(remoteDebuggingPort ? [`--remote-debugging-port=${remoteDebuggingPort}`] : []),
+    // e.g. --use-mock-keychain, so a test instance never touches the login keychain.
+    ...(process.env.T3CODE_DESKTOP_EXTRA_ELECTRON_ARGS?.trim().split(/\s+/).filter(Boolean) ?? []),
   ];
   const launchArgs = devProtocolClient
     ? electronArgs
@@ -202,17 +202,17 @@ async function restartAfterUnexpectedExit(reason) {
   }
   const holderNote =
     holders.length > 0
-      ? `; Tess (Dev) pid ${holders.join(", ")} is still running and holds the single-instance lock`
+      ? `; T3 Code (Dev) pid ${holders.join(", ")} is still running and holds the single-instance lock`
       : "";
   if (quickExits >= maxQuickExits) {
     log(
-      `Tess (Dev) ${reason} ${quickExits} times within ${quickExitWindowMs / 1000}s of starting${holderNote}. ` +
+      `T3 Code (Dev) ${reason} ${quickExits} times within ${quickExitWindowMs / 1000}s of starting${holderNote}. ` +
         "Not relaunching until the next rebuild.",
     );
     return;
   }
   const delay = quickExitBackoffMs * 2 ** (quickExits - 1);
-  log(`Tess (Dev) ${reason}${holderNote}; relaunching in ${delay / 1000}s`);
+  log(`T3 Code (Dev) ${reason}${holderNote}; relaunching in ${delay / 1000}s`);
   scheduleRestart(delay);
 }
 

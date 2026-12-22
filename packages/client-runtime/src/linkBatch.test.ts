@@ -10,6 +10,7 @@ const machine = (name: string, overrides: Partial<LinkableMachine> = {}): Linkab
   label: name,
   machine: "server",
   connected: true,
+  connectOnly: false,
   linked: false,
   saved: null,
   urls: [`https://${name}.example.ts.net`, `http://100.64.0.1:3773`],
@@ -23,7 +24,7 @@ describe("linkBatchCandidates", () => {
       machine("ready"),
       machine("linked", { linked: true, connected: false }),
       machine("offline", { connected: false }),
-      machine("connect", { connected: false }),
+      machine("connect", { connected: false, connectOnly: true }),
       machine("viewer"),
       machine("loopback", { urls: [] }),
     ];
@@ -161,6 +162,25 @@ describe("linkBackOffer", () => {
     ]) {
       expect(hidden).toEqual({ kind: "hidden" });
     }
+  });
+
+  it("reports no source blocker once the target is linked back", () => {
+    const linkedBack = [{ environmentId: id("source"), status: "reachable" as const }];
+    const expired = [{ environmentId: id("source"), status: "expired" as const }];
+    expect(offer({ source: { writable: false }, target: { links: linkedBack } })).toEqual({
+      kind: "hidden",
+    });
+    expect(offer({ source: { urls: [] }, target: { links: linkedBack } })).toEqual({
+      kind: "hidden",
+    });
+    expect(offer({ source: { writable: false }, target: { links: expired } })).toEqual({
+      kind: "blocked",
+      reason: "source_no_access",
+    });
+    expect(offer({ source: { urls: [] }, target: { links: null } })).toEqual({
+      kind: "blocked",
+      reason: "source_no_address",
+    });
   });
 });
 

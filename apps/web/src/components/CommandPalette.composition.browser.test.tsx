@@ -1,7 +1,6 @@
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 import { DEFAULT_RESOLVED_KEYBINDINGS } from "@t3tools/shared/keybindings";
-import { TESS_INK_THEME, type ThemeDefinition } from "@t3tools/shared/themePalettes";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import { EnvironmentId, ProjectId } from "@t3tools/contracts";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
@@ -10,7 +9,6 @@ import { act, render, stubGlobal } from "../../test/render";
 import { CommandPalette } from "./CommandPalette";
 import { toastManager } from "./ui/toast";
 import { openCommandPalette } from "../commandPaletteBus";
-import { dispatchCommandPalette } from "../commandPaletteStore";
 import { DraftId } from "../composerDraftStore";
 import { primaryServerKeybindingsAtom } from "../state/server";
 import { filesystemEnvironment } from "../state/filesystem";
@@ -23,8 +21,6 @@ const createdProject = {
 } as const;
 
 const scopes = vi.hoisted(() => ({
-  custom: [] as ThemeDefinition[],
-  published: [] as ThemeDefinition[],
   denied: undefined as string | undefined,
   sourceControl: undefined as unknown,
   isBrowsePending: false,
@@ -45,8 +41,6 @@ const scopes = vi.hoisted(() => ({
   waitForProject: vi.fn<() => Promise<EnvironmentProject | undefined>>(),
 }));
 const setup = (deniedScope?: string, sourceControl?: unknown, isBrowsePending = false) => {
-  scopes.custom = [];
-  scopes.published = [];
   scopes.denied = deniedScope;
   scopes.sourceControl = sourceControl;
   scopes.hasRemote = false;
@@ -72,10 +66,8 @@ vi.mock("../hooks/useTheme", () => ({
   useRenderedAppearance: () => "light",
   useTheme: () => ({ theme: "t3-chat", resolvedTheme: "light", appearanceMode: "light" }),
 }));
-vi.mock("../hooks/useCustomThemes", () => ({ useCustomThemes: () => scopes.custom }));
-vi.mock("../hooks/useEnvironmentTheme", () => ({
-  useEnvironmentThemeDefinitions: () => scopes.published,
-}));
+vi.mock("../hooks/useCustomThemes", () => ({ useCustomThemes: () => [] }));
+vi.mock("../hooks/useEnvironmentTheme", () => ({ useEnvironmentThemeDefinitions: () => [] }));
 vi.mock("../hooks/useSettings", async (original) => ({
   ...(await original<typeof import("../hooks/useSettings")>()),
   useClientSettings: () => DEFAULT_CLIENT_SETTINGS,
@@ -151,12 +143,13 @@ vi.mock("../state/environments", async (original) => ({
 vi.mock("../state/entities", async (original) => ({
   ...(await original<typeof import("../state/entities")>()),
   useProjects: () => scopes.projects,
-  useThreadShells: () => [],
-  useVisibleThreadShells: () => [],
+  usePaletteThreadShells: () => [],
+  readVisibleThreadShells: () => [],
   useHiddenThreadKeys: () => new Set(),
   useAnyEnvironmentHiding: () => false,
   useEnvironmentThreadRefs: () => [],
   useServerConfigs: () => new Map(),
+  useProjectOrganizationEnvironmentIds: () => new Set(),
   waitForProject: scopes.waitForProject,
 }));
 vi.mock("../state/queries", async (original) => ({
@@ -246,24 +239,6 @@ it("rejects a picked POSIX folder whose name ends in a space instead of adding i
   expect(scopes.addProject).not.toHaveBeenCalled();
   expect(scopes.openDraft).not.toHaveBeenCalled();
 });
-
-it.each([true, false])(
-  "shows the same theme as Settings when an earlier palette owns the ID (local %s)",
-  async (local) => {
-    setup();
-    scopes.published = [{ ...TESS_INK_THEME, label: "Studio ink" }];
-    if (local) scopes.custom = [{ ...TESS_INK_THEME, label: "My ink" }];
-    await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
-    await act(() => dispatchCommandPalette({ _tag: "OpenChangeTheme" }));
-    await expect.element(page.getByRole("option", { name: /Tess Jade/ })).toBeInTheDocument();
-    await expect
-      .element(page.getByRole("option", { name: local ? /My ink/ : /Studio ink/ }))
-      .toBeInTheDocument();
-    await expect
-      .element(page.getByRole("option", { name: local ? /Tess Ink|Studio ink/ : /Tess Ink/ }))
-      .not.toBeInTheDocument();
-  },
-);
 
 it.each([
   {

@@ -4,7 +4,6 @@ import * as Effect from "effect/Effect";
 import * as OrchestratorV2 from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as PullRequestService from "../pullRequest/PullRequestService.ts";
-import { volumeAwareProjectPathKeySync } from "../workspace/volumeRelocation.ts";
 
 export const refreshPushedPullRequests = Effect.fn("refreshPushedPullRequests")(
   function* (
@@ -26,9 +25,8 @@ export const refreshPushedPullRequests = Effect.fn("refreshPushedPullRequests")(
       return;
     }
     const projects = yield* (yield* ProjectStore.ProjectStoreV2).listShells();
-    const cwdKey = volumeAwareProjectPathKeySync(input.cwd);
     yield* Effect.forEach(
-      projects.filter((project) => volumeAwareProjectPathKeySync(project.workspaceRoot) === cwdKey),
+      projects.filter((project) => project.workspaceRoot === input.cwd),
       (project) => pullRequests.refreshAfterTurn(project.id, { pushed: true }),
       { discard: true },
     );

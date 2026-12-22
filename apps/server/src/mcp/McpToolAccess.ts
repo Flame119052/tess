@@ -4,6 +4,7 @@ import {
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
   type ProviderInteractionMode,
+  type RunId,
   type RuntimeMode,
   type ThreadId,
 } from "@t3tools/contracts";
@@ -24,6 +25,7 @@ import {
   type DispatchModeRefusal,
 } from "../orchestration-v2/DispatchModeLimit.ts";
 import * as PeerForwarding from "../peer/PeerForwarding.ts";
+import * as ToolFailures from "./ToolFailures.ts";
 import {
   assertFullAccessNamingLink,
   assertNotLinked,
@@ -39,7 +41,6 @@ import {
   assertTargetWithinLimits,
   type Caller,
   loadCaller,
-  PreloadedMcpCaller,
   readCaller,
   unavailable,
 } from "./threadAccess.ts";
@@ -166,14 +167,14 @@ export const readsHistory = <P, A, E, R>(handle: (params: P) => Effect.Effect<A,
 export const readsAsCaller = <P, A, E, R>(handle: (params: P) => Effect.Effect<A, E, R>) =>
   declare((params: P) => requireThreadCaller.pipe(Effect.flatMap(() => handle(params))), undefined);
 
-export const actsAsCaller = <P, A, E, R>(handle: (params: P) => Effect.Effect<A, E, R>) =>
+export const actsAsCaller = <P, A, E, R>(
+  handle: (params: P, activeRunId: RunId | null) => Effect.Effect<A, E, R>,
+) =>
   declare(
     (params: P) =>
-      handle(params).pipe(
-        Effect.provideServiceEffect(
-          PreloadedMcpCaller,
-          requireThreadCaller.pipe(Effect.andThen(writingCaller)),
-        ),
+      requireThreadCaller.pipe(
+        Effect.andThen(writingCaller),
+        Effect.flatMap(({ caller }) => handle(params, caller?.activeRunId ?? null)),
       ),
     undefined,
   );
@@ -187,22 +188,21 @@ export const writes = <P, A, E, R>(
   handle: (params: P) => Effect.Effect<A, E, R>,
   options?: {
     /** Whether a linked caller may make it, as for uploads its own sends need. */
-    readonly linkedCallers?: "allowed";
+    readonly linkedCallers?: "allowed" | { readonly refused: string };
   },
 ) =>
   declare(
     (params: P) =>
-      handle(params).pipe(
-        Effect.provideServiceEffect(
-          PreloadedMcpCaller,
-          orchestratingCaller.pipe(
-            Effect.tap((caller) =>
-              options?.linkedCallers === "allowed"
-                ? Effect.void
-                : assertNotLinked(caller, "change this environment's scheduled tasks"),
-            ),
-          ),
+      orchestratingCaller.pipe(
+        Effect.tap((caller) =>
+          options?.linkedCallers === "allowed"
+            ? Effect.void
+            : assertNotLinked(
+                caller,
+                options?.linkedCallers?.refused ?? "change this environment's scheduled tasks",
+              ),
         ),
+        Effect.flatMap(() => handle(params)),
       ),
     () => orchestratingCaller,
   );
@@ -220,7 +220,7 @@ export const writesOwnerWork = <P, A, E, R>(
     Effect.tap((caller) => assertBroadestAccess(caller, what)),
   );
   return declare(
-    (params: P) => handle(params).pipe(Effect.provideServiceEffect(PreloadedMcpCaller, check)),
+    (params: P) => check.pipe(Effect.flatMap(() => handle(params))),
     () => check,
   );
 };
@@ -229,15 +229,9 @@ export const writesOwnerWork = <P, A, E, R>(
 export const writesWithCapability = <P, A, E, R>(handle: (params: P) => Effect.Effect<A, E, R>) =>
   declare(
     (params: P) =>
-      handle(params).pipe(
-        Effect.provideServiceEffect(
-          PreloadedMcpCaller,
-          writingCaller.pipe(
-            Effect.tap((caller) =>
-              assertNotLinked(caller, "start work here that is not its link's"),
-            ),
-          ),
-        ),
+      writingCaller.pipe(
+        Effect.tap((caller) => assertNotLinked(caller, "start work here that is not its link's")),
+        Effect.flatMap(() => handle(params)),
       ),
     () => writingCaller,
   );
@@ -250,32 +244,19 @@ export const writesThreads = <P, A, E, R>(
     (params: P) =>
       Effect.gen(function* () {
         const caller = yield* writingCaller;
-        const targetThreadIds = Array.from(
-          new Set(
-            threads(params).filter(
-              (threadId): threadId is ThreadId =>
-                threadId !== undefined && threadId !== caller.scope.thread?.threadId,
-            ),
-          ),
-        );
-        yield* Effect.forEach(
-          targetThreadIds,
-          (threadId) =>
-            Effect.gen(function* () {
-              const target = yield* caller.threads
-                .getThreadShell(threadId)
-                .pipe(Effect.mapError(unavailable));
-              if (target !== null && target.deletedAt === null) {
-                yield* assertTargetWithinLimits(caller.limits, target, caller.scope.client);
-                yield* assertSameLink(caller, target);
-              }
-            }),
-          { concurrency: targetThreadIds.length > 1 ? "unbounded" : 1, discard: true },
-        );
+        for (const threadId of threads(params)) {
+          if (threadId === undefined || threadId === caller.scope.thread?.threadId) continue;
+          const target = yield* caller.threads
+            .getThreadShell(threadId)
+            .pipe(Effect.mapError(unavailable));
+          if (target !== null && target.deletedAt === null) {
+            yield* assertTargetWithinLimits(caller.limits, target, caller.scope.client);
+            yield* assertSameLink(caller, target);
+          }
+        }
         // Modes can rise after this check; the orchestrator rechecks under lock and records refusal before handlers wrap errors.
         const refused = yield* Ref.make<DispatchModeRefusal | undefined>(undefined);
         return yield* handle(params).pipe(
-          Effect.provideService(PreloadedMcpCaller, caller),
           Effect.provideService(DispatchModeLimit, { ...caller.limits, refused }),
           Effect.catch((error) =>
             Effect.flatMap(Ref.get(refused), (refusal) =>
@@ -334,9 +315,7 @@ export const startsThreads = <P, A, E, R>(
       Effect.gen(function* () {
         const caller = yield* writingCaller;
         if (linked !== "stamped") yield* assertNotLinked(caller, linked.refused);
-        return yield* handle(params, yield* started(caller, params)).pipe(
-          Effect.provideService(PreloadedMcpCaller, caller),
-        );
+        return yield* handle(params, yield* started(caller, params));
       }),
     (params: P) => Effect.flatMap(writingCaller, (caller) => started(caller, params)),
   );
@@ -397,24 +376,18 @@ export const writesEnvironment = <P, A, E, R>(
     readonly linkedCallers?: "allowed";
   },
 ) => {
-  const checkWith = (fresh: boolean) =>
-    refuseReadOnlyClient.pipe(
-      Effect.andThen(readCaller({ fresh })),
-      Effect.tap(assertLiveCaller),
-      Effect.tap((caller) =>
-        options?.linkedCallers === "allowed"
-          ? Effect.void
-          : assertNotLinked(caller, changesEnvironment),
-      ),
-      Effect.tap((caller) =>
-        assertFullAccessNamingLink(caller, fullAccessRequired, changesEnvironment),
-      ),
-    );
-  const check = checkWith(false);
-  const freshCheck = checkWith(true);
+  const check = orchestratingCaller.pipe(
+    Effect.tap((caller) =>
+      options?.linkedCallers === "allowed"
+        ? Effect.void
+        : assertNotLinked(caller, changesEnvironment),
+    ),
+    Effect.tap((caller) =>
+      assertFullAccessNamingLink(caller, fullAccessRequired, changesEnvironment),
+    ),
+  );
   return declare(
-    (params: P) =>
-      handle(params, freshCheck).pipe(Effect.provideServiceEffect(PreloadedMcpCaller, check)),
+    (params: P) => check.pipe(Effect.flatMap(() => handle(params, check))),
     // Linked work never reaches a link at all; that is checked as the call goes.
     () =>
       orchestratingCaller.pipe(
@@ -531,6 +504,21 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
         });
         return forwarded === undefined ? result : yield* forwarded(params, target, result);
       });
+  }
+  // The MCP result of a declared failure is its message, so its code is noted here for analytics.
+  for (const [name, handle] of Object.entries(handlers)) {
+    handlers[name] = (params: unknown) =>
+      (handle as (params: unknown) => Effect.Effect<unknown, Tool.Failure<Tools[keyof Tools]>>)(
+        params,
+      ).pipe(
+        Effect.tapError(
+          Effect.fnUntraced(function* (error) {
+            const failure = yield* ToolFailures.ToolCallFailure;
+            const code = ToolFailures.declaredFailureCode(error);
+            if (failure !== undefined && code !== undefined) failure.code = code;
+          }),
+        ),
+      );
   }
   return handlers as Toolkit.HandlersFrom<Tools>;
 });

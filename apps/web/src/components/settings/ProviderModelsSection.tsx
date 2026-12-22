@@ -1,9 +1,7 @@
 import { ArrowDownIcon, ArrowUpIcon, PencilIcon, PlusIcon, StarIcon, XIcon } from "lucide-react";
 import { msg, T, useGT, useMessages, plural, part } from "gt-react";
-import { memo, useEffect, useRef, useState } from "react";
+import { memo, useEffect, useId, useRef, useState } from "react";
 import {
-  NEXUS_DRIVER_KIND,
-  OPENDESIGN_DRIVER_KIND,
   ProviderDriverKind,
   type ProviderInstanceId,
   type ServerProviderModel,
@@ -26,7 +24,7 @@ const CUSTOM_MODEL_PLACEHOLDER_BY_KIND: Partial<Record<ProviderDriverKind, strin
   [ProviderDriverKind.make("codex")]: "gpt-6.7-codex-ultra-preview",
   [ProviderDriverKind.make("claudeAgent")]: "claude-sonnet-5",
   [ProviderDriverKind.make("cursor")]: "claude-sonnet-4-6",
-  [ProviderDriverKind.make("opencode")]: "opencode/…",
+  [ProviderDriverKind.make("opencode")]: "openai/gpt-5",
   [ProviderDriverKind.make("pi")]: "anthropic/claude-sonnet-5",
 };
 
@@ -148,6 +146,7 @@ export function ProviderModelsSection({
   const addAttemptRef = useRef(0);
   const [filter, setFilter] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const errorId = useId();
   const [editingSlug, setEditingSlug] = useState<string | null>(null);
   const editAttemptRef = useRef(0);
   const listRef = useRef<HTMLDivElement>(null);
@@ -208,21 +207,12 @@ export function ProviderModelsSection({
   const builtInModels = models.filter((model) => !model.isCustom);
   const allBuiltInModelsHidden =
     builtInModels.length > 0 && builtInModels.every((model) => hiddenModels.includes(model.slug));
-  const canAddCustomModel =
-    canManageCustomModels &&
-    driverKind !== "antigravity" &&
-    driverKind !== OPENDESIGN_DRIVER_KIND &&
-    driverKind !== NEXUS_DRIVER_KIND;
 
   const handleAdd = async () => {
-    if (!canAddCustomModel || isSaving) return;
+    if (!canManageCustomModels || driverKind === "antigravity" || isSaving) return;
     const normalized = normalizeCustomModelSlug(input);
     if (!normalized) {
       setError(gt`Enter a model slug.`);
-      return;
-    }
-    if (driverKind === "opencode" && !/^opencode(?:-go)?\/[^/\s]/.test(normalized)) {
-      setError(gt`Use an OpenCode model ID starting with opencode/ or opencode-go/.`);
       return;
     }
     if (models.some((model) => !model.isCustom && model.slug === normalized)) {
@@ -362,7 +352,6 @@ export function ProviderModelsSection({
       <div className="flex flex-wrap items-center justify-between gap-2">
         {showFilter ? (
           <Input
-            dir="auto"
             value={filter}
             onChange={(event) => setFilter(event.target.value)}
             onKeyDown={(event) => {
@@ -423,13 +412,13 @@ export function ProviderModelsSection({
               : ""}
           </span>
         </div>
-        {canAddCustomModel && !isAdding ? (
+        {driverKind !== "antigravity" && !isAdding ? (
           <Button
             type="button"
-            size="xs"
+            size="xs-multiline"
             variant="ghost-muted"
             // The ghost padding would inset the label from the column edge the toggles align to.
-            className="-me-2 ml-auto"
+            className="-me-2 ml-auto max-w-full"
             onClick={() => setIsAdding(true)}
           >
             <PlusIcon className="size-3" />
@@ -488,10 +477,13 @@ export function ProviderModelsSection({
         })}
       </div>
 
-      {!canAddCustomModel ? null : isAdding ? (
+      {driverKind === "antigravity" || !canManageCustomModels ? null : isAdding ? (
         <div className="mt-3 flex flex-col gap-2 sm:flex-row">
           <Input
             id={`provider-instance-${instanceId}-custom-model`}
+            aria-label={gt`Model ID`}
+            aria-invalid={error !== null}
+            aria-describedby={error ? errorId : undefined}
             size="sm"
             autoFocus
             readOnly={isSaving}
@@ -527,7 +519,9 @@ export function ProviderModelsSection({
       ) : null}
 
       {driverKind !== "antigravity" && error ? (
-        <p className="mt-2 text-xs text-destructive">{error}</p>
+        <p id={errorId} role="alert" className="mt-2 text-xs text-destructive">
+          {error}
+        </p>
       ) : null}
     </div>
   );

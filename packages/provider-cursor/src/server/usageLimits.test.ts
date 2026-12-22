@@ -27,7 +27,7 @@ describe("Cursor usage limits", () => {
         {
           id: "autoPercentUsed",
           kind: "monthly",
-          label: "Grok Build Models",
+          label: "Cursor Models",
           usedPercent: 69.5,
           resetsAt: "2026-09-20T03:53:06.000Z",
         },
@@ -40,69 +40,6 @@ describe("Cursor usage limits", () => {
         },
       ]),
     );
-  });
-
-  it("labels a ~7 day cycle weekly, including the owner's spent unified shape", () => {
-    const limits = cursorUsageResponseToLimits(
-      {
-        // Exactly 7 days before billingCycleEnd 1789876386000.
-        billingCycleStart: "1789271586000",
-        billingCycleEnd: "1789876386000",
-        planUsage: { totalPercentUsed: 100, autoPercentUsed: 100 },
-      },
-      checkedAt,
-    );
-    expect(limits.windows.map((window) => window.id)).not.toContain("apiPercentUsed");
-    expect(limits.windows).toEqual(
-      expect.arrayContaining([
-        {
-          id: "totalPercentUsed",
-          kind: "weekly",
-          label: "Overall",
-          usedPercent: 100,
-          resetsAt: "2026-09-20T03:53:06.000Z",
-          windowDurationMins: 10_080,
-        },
-        {
-          id: "autoPercentUsed",
-          kind: "weekly",
-          label: "Grok Build Models",
-          usedPercent: 100,
-          resetsAt: "2026-09-20T03:53:06.000Z",
-          windowDurationMins: 10_080,
-        },
-      ]),
-    );
-  });
-
-  it("labels a ~30 day cycle monthly", () => {
-    const limits = cursorUsageResponseToLimits(
-      {
-        // 30 days before billingCycleEnd 1789876386000.
-        billingCycleStart: "1787284386000",
-        billingCycleEnd: "1789876386000",
-        planUsage: { autoPercentUsed: 25, apiPercentUsed: 50 },
-      },
-      checkedAt,
-    );
-    expect(limits.windows).toEqual([
-      {
-        id: "apiPercentUsed",
-        kind: "monthly",
-        label: "Other Models",
-        usedPercent: 50,
-        resetsAt: "2026-09-20T03:53:06.000Z",
-        windowDurationMins: 43_200,
-      },
-      {
-        id: "autoPercentUsed",
-        kind: "monthly",
-        label: "Grok Build Models",
-        usedPercent: 25,
-        resetsAt: "2026-09-20T03:53:06.000Z",
-        windowDurationMins: 43_200,
-      },
-    ]);
   });
 
   it.effect("exchanges an API key to read its account limits", () =>

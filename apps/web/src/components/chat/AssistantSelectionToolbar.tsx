@@ -7,11 +7,19 @@ import {
 } from "@t3tools/contracts";
 import { useGT } from "gt-react";
 import { MessagesSquareIcon, QuoteIcon, Volume2Icon } from "lucide-react";
-import { use, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
+import {
+  type MouseEvent,
+  use,
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { createPortal } from "react-dom";
 import { resolveShortcutCommand, type ShortcutMatchContext } from "~/keybindings";
 import {
-  captureAssistantTextSelections,
+  captureAssistantTextSelection,
   type AssistantCitationSourceAnchor,
 } from "~/lib/assistantTextSelection";
 import { isEditableFocused } from "~/lib/editableFocus";
@@ -20,6 +28,7 @@ import {
   observeSelectionActions,
   resolveSelectionToolbarMaxWidth,
   resolveSelectionToolbarPosition,
+  type SelectionPoint,
 } from "~/lib/selectionActions";
 import { useOwnerWindow } from "~/lib/ownerWindow";
 import { primaryServerKeybindingsAtom } from "~/state/server";
@@ -29,6 +38,7 @@ import { BackgroundThreadContext, HiddenThreadContext } from "./backgroundThread
 
 export function AssistantSelectionToolbar({
   viewport,
+  isWorking,
   threadRef,
   onCite,
   getShortcutContext,
@@ -36,14 +46,12 @@ export function AssistantSelectionToolbar({
   readFromHere,
 }: {
   viewport: HTMLElement | null;
+  isWorking: boolean;
   threadRef: ScopedThreadRef;
-  onCite?: (
-    citations: AssistantCitation[],
-    sourceAnchors: AssistantCitationSourceAnchor[],
-  ) => boolean;
+  onCite?: (citation: AssistantCitation, sourceAnchor: AssistantCitationSourceAnchor) => boolean;
   getShortcutContext?: ((target?: EventTarget | null) => ShortcutMatchContext) | undefined;
   /** Starts a side chat whose unsent draft cites the selection; false keeps the selection. */
-  onAskInSideChat?: (citations: AssistantCitation[]) => boolean;
+  onAskInSideChat?: (citation: AssistantCitation) => boolean;
   /** Reads a reply aloud from the start of the selection. */
   readFromHere?: {
     readonly canRead: (messageId: MessageId) => boolean;
@@ -51,12 +59,12 @@ export function AssistantSelectionToolbar({
   };
 }) {
   const [selection, setSelection] = useState<{
-    citations: AssistantCitation[];
+    citation: AssistantCitation;
     placement: Pick<
       Parameters<typeof resolveSelectionToolbarPosition>[0],
-      "bounds" | "selection" | "anchorLeft"
+      "bounds" | "selection" | "anchorLeft" | "release"
     >;
-    sourceAnchors: AssistantCitationSourceAnchor[];
+    sourceAnchor: AssistantCitationSourceAnchor;
   } | null>(null);
   const toolbarRef = useRef<HTMLDivElement>(null);
   const citeButtonRef = useRef<HTMLButtonElement>(null);
@@ -79,7 +87,7 @@ export function AssistantSelectionToolbar({
         resolveShortcutCommand(event, keybindings, { context }) === "chat.citeSelection" &&
         // Screen readers can select reply text while focus stays in the composer.
         (!context.editableFocus ||
-          (viewport !== null && captureAssistantTextSelections(viewport, view.getSelection())))
+          (viewport !== null && captureAssistantTextSelection(viewport, view.getSelection())))
       ) {
         event.preventDefault();
         event.stopPropagation();
@@ -116,6 +124,7 @@ export function AssistantSelectionToolbar({
     toolbar.style.maxWidth = `${resolveSelectionToolbarMaxWidth({ bounds: selection.placement.bounds, viewport })}px`;
     const position = resolveSelectionToolbarPosition({
       ...selection.placement,
+      release: onCite ? (selection.placement.release ?? null) : null,
       size: { width: toolbar.offsetWidth, height: toolbar.offsetHeight },
       viewport,
     });
@@ -123,30 +132,20 @@ export function AssistantSelectionToolbar({
     toolbar.style.top = `${position.y}px`;
   });
 
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the working row can move the selection without a scroll or selectionchange
+  useEffect(() => {
+    if (!isWorking && toolbarRef.current) actionsRef.current?.selectionChanged();
+  }, [isWorking]);
+
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to document selectionchange and keydown to track text selections in the viewport
   useEffect(() => {
     if (!viewport) return;
     const clear = () => setSelection(null);
-    const update = () => {
+    const update = (release: SelectionPoint | null) => {
       const nativeSelection = view.getSelection();
-      const captured = captureAssistantTextSelections(viewport, nativeSelection);
-      const first = captured?.selections[0];
-      const messageIds = captured?.selections.map(
-        (entry) => entry.source.dataset.assistantCitationSource,
-      );
-      if (
-        !captured ||
-        !first ||
-        !messageIds ||
-        !messageIds.every(Boolean) ||
-        captured.selections.some(
-          ({ source }) =>
-            (source.dataset.assistantCitationThread &&
-              source.dataset.assistantCitationThread !== threadRef.threadId) ||
-            (source.dataset.assistantCitationEnvironment &&
-              source.dataset.assistantCitationEnvironment !== threadRef.environmentId),
-        )
-      ) {
+      const captured = captureAssistantTextSelection(viewport, nativeSelection);
+      const messageId = captured?.source.dataset.assistantCitationSource;
+      if (!captured || !messageId) {
         clear();
         return;
       }
@@ -203,22 +202,19 @@ export function AssistantSelectionToolbar({
         return;
       }
       setSelection({
-        sourceAnchors: captured.selections.map((entry) => ({
-          source: entry.source,
-          range: entry.range,
-          viewport,
-        })),
-        citations: captured.selections.map((entry, index) => ({
-          version: 1 as const,
+        sourceAnchor: { source: captured.source, range: captured.range, viewport },
+        citation: {
+          version: 1,
           ...threadRef,
-          messageId: MessageId.make(messageIds[index]!),
-          ...entry.selector,
-        })),
+          messageId: MessageId.make(messageId),
+          ...captured.selector,
+        },
         placement: {
           bounds: viewportRect,
           selection: rect,
-          // The message's own edge, so every selection in it shows the actions in one column.
-          anchorLeft: first.source.getBoundingClientRect().left,
+          // The message's own edge, so selections without a release point share one column.
+          anchorLeft: captured.source.getBoundingClientRect().left,
+          release,
         },
       });
     };
@@ -243,28 +239,38 @@ export function AssistantSelectionToolbar({
   }, [hiddenThread, threadRef, view, viewport]);
 
   if (!selection) return null;
-  const tooLong = selection.citations.some(
-    (citation) => citation.text.length > ASSISTANT_CITATION_MAX_TEXT_LENGTH,
-  );
+  const tooLong = selection.citation.text.length > ASSISTANT_CITATION_MAX_TEXT_LENGTH;
   const dismiss = () => {
     actionsRef.current?.cancel();
     setSelection(null);
   };
-  const cite = () => {
-    if (tooLong || !onCite?.(selection.citations, selection.sourceAnchors)) return false;
+  const cite = (event: MouseEvent<HTMLButtonElement>) => {
+    let { sourceAnchor } = selection;
+    // Keyboard activation reports detail 0. Keep the editor clear of a tapping finger.
+    if (
+      event.detail > 0 &&
+      !("pointerType" in event.nativeEvent && event.nativeEvent.pointerType === "touch")
+    ) {
+      const source = sourceAnchor.source.getBoundingClientRect();
+      sourceAnchor = {
+        ...sourceAnchor,
+        clickedAt: { x: event.clientX - source.left, y: event.clientY - source.top },
+      };
+    }
+    if (tooLong || !onCite?.(selection.citation, sourceAnchor)) return false;
     view.getSelection()?.removeAllRanges();
     dismiss();
     return true;
   };
   const askInSideChat = () => {
-    if (tooLong || !onAskInSideChat?.(selection.citations)) return;
+    if (tooLong || !onAskInSideChat?.(selection.citation)) return;
     view.getSelection()?.removeAllRanges();
     dismiss();
   };
-  const { messageId } = selection.citations[0]!;
+  const { messageId } = selection.citation;
   const readable = readFromHere?.canRead(messageId) === true;
   const read = () => {
-    const { range } = selection.sourceAnchors[0]!;
+    const { range } = selection.sourceAnchor;
     readFromHere?.read(messageId, range.startContainer, range.startOffset);
     view.getSelection()?.removeAllRanges();
     dismiss();

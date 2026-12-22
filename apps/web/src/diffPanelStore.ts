@@ -215,11 +215,9 @@ export const useDiffPanelStore = create<DiffPanelStoreState>()(
         const threadKey = scopedThreadKey(ref);
         const previous = state.byThreadKey[threadKey];
         const latestTurnId = availableTurnIds[0];
-        if (
-          previous?.kind !== "turn" ||
-          latestTurnId === undefined ||
-          availableTurnIds.includes(previous.turnId)
-        ) {
+        if (previous?.kind !== "turn" || availableTurnIds.includes(previous.turnId)) return;
+        if (latestTurnId === undefined) {
+          set(withScope(state, ref, state.defaultScope));
           return;
         }
         set({
@@ -248,7 +246,7 @@ export const useDiffPanelStore = create<DiffPanelStoreState>()(
         }),
     }),
     {
-      name: "tess:diff-panel-state:v1",
+      name: "t3code:diff-panel-state:v1",
       version: 2,
       storage: createJSONStorage(() =>
         resolveStorage(typeof window !== "undefined" ? window.localStorage : undefined),

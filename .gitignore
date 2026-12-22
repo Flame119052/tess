@@ -16,8 +16,6 @@ build/
 release/
 release-mock/
 .t3
-.tess
-.opencode
 .idea/
 apps/web/.playwright
 apps/web/playwright-report

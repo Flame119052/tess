@@ -17,7 +17,6 @@ import {
   isVersionExecutable,
   readPosixLauncherTarget,
   recordPinnedRuntimeLauncher,
-  replacePosixCliAlias,
   writePosixLauncher,
 } from "../cloud/pinnedRuntime.ts";
 import {
@@ -46,12 +45,10 @@ const standaloneRuntime = Effect.gen(function* () {
   if (path.basename(versionsDir) !== "versions" || path.basename(runtimeDir) !== "runtime") {
     return Option.none();
   }
-  return isVersionExecutable(path, versionsDir, executable)
-    ? Option.some({ executable, versionsDir, runtimeDir })
-    : Option.none();
+  return Option.some({ executable, versionsDir, runtimeDir });
 });
 
-/** Installs this runtime as the `tess` command the way the install scripts do, replacing only our own launcher. */
+/** Installs this runtime as the `t3` command the way the install scripts do, replacing only our own launcher. */
 export const installCli = Effect.fn("cli.install.install")(function* () {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -62,73 +59,98 @@ export const installCli = Effect.fn("cli.install.install")(function* () {
   const windows = platform === "win32";
   if (Option.isNone(runtime)) {
     const script = windows
-      ? "irm https://raw.githubusercontent.com/Flame119052/tess/main/scripts/install.ps1 | iex"
-      : "curl -fsSL https://raw.githubusercontent.com/Flame119052/tess/main/scripts/install.sh | sh";
+      ? "irm https://t3.codes/install.ps1 | iex"
+      : "curl -fsSL https://t3.codes/install.sh | sh";
     return yield* new CliInstallError({
-      reason: `Only the standalone Tess CLI can install itself. Use \`${script}\`, or Settings in the desktop app.`,
+      reason: `Only the standalone t3 can install itself. Use \`${script}\`, or Settings in the desktop app.`,
     });
   }
   const { executable, versionsDir, runtimeDir } = runtime.value;
   // cmd.exe expands `%` and reads the shim in the OEM code page, so such a path would not run.
   if (windows && /[%\u0080-\uffff]/.test(executable)) {
     return yield* new CliInstallError({
-      reason: `A tess.cmd cannot run ${executable}, because the path has % or non-ASCII characters. Choose an ASCII installation path.`,
+      reason: `A t3.cmd cannot run ${executable}, because the path has % or non-ASCII characters. Keep using npx t3.`,
     });
   }
   // Absolute, so the PATH hint never adds a folder that changes with the working directory.
   const binDir = path.resolve(
     environment.T3CODE_INSTALL_BIN_DIR?.trim() || path.join(home, ".local", "bin"),
   );
-  const name = windows ? "tess.cmd" : "tess";
+  const name = windows ? "t3.cmd" : "t3";
   const link = path.join(binDir, name);
   const failed = (reason: string) => (cause: unknown) => new CliInstallError({ reason, cause });
 
-  // Resolve fully so a link through a symlinked T3 home still counts as ours; a dangling one
-  // (a pruned version) falls back to its own text.
+  // Walk the target a segment at a time from a real directory, as the kernel does, so `..` after
+  // a symlinked directory leaves that symlink's target. Past the first missing segment nothing can
+  // be resolved (a pruned version), so a `..` there is refused rather than guessed.
+  const baseDir = path.dirname(runtimeDir);
   const realVersionsDir = yield* fs
     .realPath(versionsDir)
     .pipe(Effect.orElseSucceed(() => versionsDir));
-  const launcherTarget = (file: string) =>
-    windows
-      ? fs.readFileString(file).pipe(
-          Effect.map(generatedWindowsShimTarget),
-          Effect.flatMap((target) =>
-            target === undefined
-              ? Effect.undefined
-              : fs.realPath(target).pipe(Effect.orElseSucceed(() => target)),
-          ),
-          Effect.option,
-        )
-      : fs.readLink(file).pipe(
-          Effect.flatMap((target) =>
-            fs.realPath(file).pipe(Effect.orElseSucceed(() => path.resolve(binDir, target))),
-          ),
-          Effect.catch(() =>
-            readPosixLauncherTarget(file).pipe(
-              Effect.flatMap((target) =>
-                target === undefined
-                  ? Effect.undefined
-                  : fs.realPath(target).pipe(Effect.orElseSucceed(() => target)),
-              ),
-            ),
-          ),
-          Effect.option,
-          Effect.map(Option.filter((target) => target !== undefined)),
-        );
-  const owned = (target: string | undefined, launcherName: string) =>
-    target !== undefined &&
-    (isVersionExecutable(path, versionsDir, target) ||
-      isVersionExecutable(path, realVersionsDir, target) ||
-      target === path.join(path.dirname(runtimeDir), "bin", launcherName));
-  const current = yield* launcherTarget(link);
+  const realBaseDir = yield* fs.realPath(baseDir).pipe(Effect.orElseSucceed(() => baseDir));
+  const resolveTarget = Effect.fn("cli.install.resolve_target")(function* (
+    target: string | undefined,
+    from = ".",
+  ) {
+    if (target === undefined) return undefined;
+    const root = path.parse(target).root;
+    const start = yield* fs.realPath(root === "" ? from : root).pipe(Effect.option);
+    if (Option.isNone(start)) return undefined;
+    let resolved = start.value;
+    let missing = false;
+    // A backslash is an ordinary filename character on POSIX.
+    for (const segment of target.slice(root.length).split(windows ? /[\\/]/ : "/")) {
+      if (segment === "" || segment === ".") continue;
+      if (segment === "..") {
+        if (missing) return undefined;
+        resolved = path.dirname(resolved);
+        continue;
+      }
+      const next = path.join(resolved, segment);
+      if (!missing) {
+        const real = yield* fs.realPath(next).pipe(Effect.option);
+        if (Option.isSome(real)) {
+          resolved = real.value;
+          continue;
+        }
+        // A dangling link points somewhere else, not at this path.
+        if (Option.isSome(yield* fs.readLink(next).pipe(Effect.option))) return undefined;
+        missing = true;
+      }
+      resolved = next;
+    }
+    return resolved;
+  });
+  const current = windows
+    ? yield* fs
+        .readFileString(link)
+        .pipe(Effect.map(generatedWindowsShimTarget), Effect.flatMap(resolveTarget), Effect.option)
+    : yield* fs.readLink(link).pipe(
+        Effect.flatMap((target) => resolveTarget(target, binDir)),
+        // Not a link: the script this command and the install scripts write.
+        Effect.catch(() => readPosixLauncherTarget(link).pipe(Effect.flatMap(resolveTarget))),
+        Effect.option,
+        Effect.map(Option.filter((target) => target !== undefined)),
+      );
   // A dangling symlink is occupied too: writing the shim would follow it.
   const occupied =
-    Option.getOrUndefined(current) !== undefined ||
+    Option.isSome(current) ||
     (yield* fs.exists(link)) ||
     Option.isSome(yield* fs.readLink(link).pipe(Effect.option));
-  if (occupied && !owned(Option.getOrUndefined(current), name)) {
+  if (
+    occupied &&
+    !(
+      Option.isSome(current) &&
+      current.value !== undefined &&
+      (isVersionExecutable(path, versionsDir, current.value) ||
+        isVersionExecutable(path, realVersionsDir, current.value) ||
+        // This home's desktop launcher, which install.sh also replaces.
+        current.value === path.join(baseDir, "bin", name) ||
+        current.value === path.join(realBaseDir, "bin", name))
+    )
+  ) {
     return yield* new CliInstallError({
-      reason: `Another tess is already at ${link}. Remove it, then run this again.`,
+      reason: `Another t3 is already at ${link}. Remove it, then run this again.`,
     });
   }
 
@@ -146,37 +168,11 @@ export const installCli = Effect.fn("cli.install.install")(function* () {
     );
   }
 
-  const legacyName = windows ? "t3.cmd" : "t3";
-  const legacy = path.join(binDir, legacyName);
-  const legacyTarget = Option.getOrUndefined(yield* launcherTarget(legacy));
-  const migrateLegacy = owned(legacyTarget, legacyName);
-  if (migrateLegacy && legacyTarget !== link) {
-    if (windows) {
-      yield* fs
-        .writeFileString(legacy, `@echo off\r\n"%~dp0tess.cmd" %*`)
-        .pipe(Effect.mapError(failed(`Could not forward ${legacy} to ${link}.`)));
-    } else {
-      yield* replacePosixCliAlias(legacy).pipe(
-        Effect.mapError(failed(`Could not forward ${legacy} to ${link}.`)),
-      );
-    }
-  }
-
   // Pruning keeps what recorded launchers point at; a background service cannot see binDir otherwise.
   const recorded = path.join(
     yield* fs.realPath(binDir).pipe(Effect.orElseSucceed(() => binDir)),
     name,
   );
-  if (
-    !windows &&
-    (migrateLegacy ||
-      (yield* fs.readLink(legacy).pipe(Effect.option)).pipe(Option.contains("tess")))
-  ) {
-    yield* recordPinnedRuntimeLauncher({
-      baseDir: path.dirname(runtimeDir),
-      launcher: legacy,
-    }).pipe(Effect.ignore);
-  }
   yield* recordPinnedRuntimeLauncher({
     baseDir: path.dirname(runtimeDir),
     launcher: recorded,
@@ -200,18 +196,31 @@ export const installCli = Effect.fn("cli.install.install")(function* () {
   const firstOther = Effect.gen(function* () {
     for (const entry of entries) {
       const absolute = path.isAbsolute(entry);
-      if ((windows || absolute) && same(entry)) return null;
-      const dir = absolute ? entry : windows || !cwd ? undefined : path.resolve(cwd, entry);
-      if (dir === undefined || detectCliRunner(`${dir}/`) !== null) continue;
-      for (const name of windows ? ["tess.cmd", "tess.exe"] : ["tess"]) {
-        const candidate = path.join(dir, name);
-        if (!(yield* resolveCommandPath(candidate, { env: environment }))) continue;
-        if (windows) return candidate;
-        const resolved = yield* fs.realPath(candidate).pipe(Effect.orElseSucceed(() => candidate));
-        if (normalize(resolved) !== normalize(recorded)) return candidate;
-        if (absolute) return null;
-        cwd = undefined; // Ours already won in cwd; later relative entries lose.
+      const isBinDir = (windows || absolute) && same(entry);
+      const dir =
+        absolute || isBinDir
+          ? path.resolve(entry)
+          : windows || !cwd
+            ? undefined
+            : path.resolve(cwd, entry);
+      if (dir !== undefined && (isBinDir || detectCliRunner(`${dir}/`) === null)) {
+        const candidate = yield* resolveCommandPath(path.join(dir, "t3"), { env: environment });
+        if (candidate !== null) {
+          const resolved = yield* fs
+            .realPath(candidate)
+            .pipe(Effect.orElseSucceed(() => candidate));
+          if (
+            normalize(resolved) !== normalize(recorded) &&
+            normalize(candidate) !== normalize(link)
+          ) {
+            return candidate;
+          }
+          if (absolute || isBinDir) return null;
+          cwd = undefined; // Ours already won in cwd; later relative entries lose.
+          continue;
+        }
       }
+      if (isBinDir) return null;
     }
     return undefined;
   });
@@ -245,34 +254,34 @@ export const installCli = Effect.fn("cli.install.install")(function* () {
 const reportInstalled = Effect.fn("cli.install.report")(function* (
   installed: Effect.Success<ReturnType<typeof installCli>>,
 ) {
-  yield* Console.log(`Installed Tess ${packageJson.version} at ${installed.link}.`);
+  yield* Console.log(`Installed t3 ${packageJson.version} at ${installed.link}.`);
   if (installed.shadowedBy !== undefined) {
     const platform = yield* HostProcess.Platform;
     // Command Prompt and PowerShell share no quoted form, so Windows keeps the bare path.
     const launcher =
       platform === "win32" ? installed.link : hostShellWord(platform, installed.link);
     return yield* Console.log(
-      `Another tess at ${installed.shadowedBy} runs first, so run ${launcher} to use this one.`,
+      `Another t3 at ${installed.shadowedBy} runs first, so run ${launcher} to use this one.`,
     );
   }
-  if (installed.onPath) return yield* Console.log("Run `tess` to get started.");
+  if (installed.onPath) return yield* Console.log("Run `t3` to get started.");
   if (installed.pathCommand === undefined) {
-    return yield* Console.log(`Add ${installed.binDir} to your PATH, then run \`tess\`.`);
+    return yield* Console.log(`Add ${installed.binDir} to your PATH, then run \`t3\`.`);
   }
   if ((yield* HostProcess.Platform) === "win32") {
     yield* Console.log(
       `${installed.binDir} is not on your PATH yet. In this PowerShell window, run:`,
     );
     yield* Console.log(`  ${installed.pathCommand}`);
-    return yield* Console.log("Then run `tess`. For new windows, add the folder to your PATH.");
+    return yield* Console.log("Then run `t3`. For new windows, add the folder to your PATH.");
   }
   yield* Console.log(`${installed.binDir} is not on your PATH yet. Add it with:`);
   yield* Console.log(`  ${installed.pathCommand}`);
-  yield* Console.log("Then open a new terminal and run `tess`.");
+  yield* Console.log("Then open a new terminal and run `t3`.");
 });
 
 export const installCommand = Command.make("install").pipe(
-  Command.withDescription("Install this version as the `tess` command."),
+  Command.withDescription("Install this version as the `t3` command."),
   Command.withHandler(() => installCli().pipe(Effect.flatMap(reportInstalled))),
 );
 
@@ -307,19 +316,19 @@ const topLevelCommand = (args: ReadonlyArray<string>) => {
 const PROMPT_TIMEOUT = Duration.seconds(30);
 
 /** `/proc/<pid>/stat` fields after the parenthesized command name: state ppid pgrp session tty_nr tpgid. */
-export const isForegroundProcStat = (stat: string) => {
+const isForegroundProcStat = (stat: string) => {
   const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
   return fields[2] !== undefined && fields[2] !== "" && fields[2] === fields[5];
 };
 
 /** Output of `ps -o tpgid=,pgid=`; tpgid is -1 without a controlling terminal. */
-export const isForegroundPs = (output: string) => {
+const isForegroundPs = (output: string) => {
   const [tpgid, pgid] = output.trim().split(/\s+/);
   return tpgid !== undefined && tpgid !== "" && tpgid === pgid;
 };
 
 /**
- * A background job (`npx tess serve &`) that reads the terminal is stopped by the shell, so only
+ * A background job (`npx t3 serve &`) that reads the terminal is stopped by the shell, so only
  * the terminal's foreground process group may prompt. Unknown counts as background.
  */
 export const inTerminalForeground = Effect.gen(function* () {
@@ -346,7 +355,7 @@ export const inTerminalForeground = Effect.gen(function* () {
 });
 
 /**
- * Before a command run through npx, pnpm dlx, or bunx at a terminal, asks to install the `tess`
+ * Before a command run through npx, pnpm dlx, or bunx at a terminal, asks to install the `t3`
  * command. Yes is the default. No, no answer, or a failed install is saved in the T3 home until
  * the next minor release. Returns false when the user quits the prompt, so the command does not run.
  */
@@ -377,7 +386,7 @@ export const offerCliInstall = Effect.fn("cli.install.offer")(function* <E, R, E
   // Any t3 already installed means no prompt: ours (even when off PATH) or another on PATH.
   // Runners put their own cache's node_modules/.bin on PATH, so skip those.
   const windows = platform === "win32";
-  const names = windows ? ["tess.cmd", "tess.exe"] : ["tess"];
+  const names = windows ? ["t3.cmd", "t3.exe"] : ["t3"];
   const launchers = yield* fs
     .readFileString(path.join(runtimeDir, "launchers"))
     .pipe(Effect.orElseSucceed(() => ""));
@@ -406,7 +415,7 @@ export const offerCliInstall = Effect.fn("cli.install.offer")(function* <E, R, E
   const answer = yield* input.confirm.pipe(Effect.timeoutOption(PROMPT_TIMEOUT));
   if (Option.isNone(answer)) {
     yield* saveDecline;
-    yield* Console.log(`\nNo answer, so Tess was not installed. ${installHint}\n`);
+    yield* Console.log(`\nNo answer, so t3 was not installed. ${installHint}\n`);
     return true;
   }
   if (answer.value === undefined) return false;
@@ -418,7 +427,7 @@ export const offerCliInstall = Effect.fn("cli.install.offer")(function* <E, R, E
   yield* installCli().pipe(
     Effect.flatMap(reportInstalled),
     Effect.catch((error) =>
-      Effect.andThen(saveDecline, Console.error(`Could not install Tess: ${error.message}`)),
+      Effect.andThen(saveDecline, Console.error(`Could not install t3: ${error.message}`)),
     ),
   );
   yield* Console.log("");
@@ -427,7 +436,7 @@ export const offerCliInstall = Effect.fn("cli.install.offer")(function* <E, R, E
 
 export const confirmCliInstall = Prompt.run(
   Prompt.Confirm({
-    message: "Install the tess command? Then you can run `tess` directly.",
+    message: "Install the t3 command? Then you can run `t3` directly.",
     initial: true,
   }),
 ).pipe(Effect.catchTags({ QuitError: () => Effect.void }));

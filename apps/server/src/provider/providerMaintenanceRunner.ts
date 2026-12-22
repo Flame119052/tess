@@ -35,11 +35,9 @@ import {
   HOMEBREW_UPDATE_LOCK_KEY,
   invalidateLatestProviderVersion,
   makeTargetedProviderUpdateAction,
-  providerUpdateLockKey,
   resolveLatestProviderUpdateAction,
   resolveLatestProviderVersion,
   type ProviderMaintenanceCommandAction,
-  type ProviderSelfUpdateAction,
 } from "@t3tools/provider-core/server/maintenanceResolver";
 import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
 import type { ProviderMaintenanceCapabilities } from "@t3tools/provider-core/server/maintenanceResolver";
@@ -52,6 +50,9 @@ const UPDATE_PROGRESS_INTERVAL = Duration.seconds(1);
 const UPDATE_PROGRESS_MAX_LENGTH = 200;
 // An installer may write for minutes without a line ending; only its tail matters.
 const UPDATE_PARTIAL_LINE_MAX_LENGTH = 4_096;
+const UPDATE_DRAIN_TIMEOUT = Duration.seconds(5);
+const UPDATE_BUSY_MESSAGE =
+  "Active turns or a running server are using this provider. Finish or stop them, then try updating again.";
 
 export interface ProviderMaintenanceCommandResult {
   readonly stdout: string;
@@ -69,8 +70,14 @@ export interface ProviderMaintenanceRunnerShape {
           readonly provider: ProviderDriverKind;
           readonly instanceId?: ProviderInstanceId | undefined;
           readonly targetVersion?: string | undefined;
-          /** Unattended updates install only a freshly checked, explicitly supported latest version. */
-          readonly requireSupportedLatest?: boolean | undefined;
+          /**
+           * Read once the update holds its lock, with the version it would install; false drops it
+           * without installing and puts back the update state it replaced.
+           */
+          readonly canStart?:
+            | ((candidateVersion: string | null) => Effect.Effect<boolean>)
+            | undefined;
+          readonly dropIfBusy?: boolean | undefined;
         },
   ) => Effect.Effect<ServerProviderUpdatedPayload, ServerProviderUpdateError>;
 }
@@ -237,7 +244,7 @@ const runProviderMaintenanceCommandWithSpawner = Effect.fn("ProviderMaintenanceR
   },
 );
 
-export function splitOutputLines(
+function splitOutputLines(
   partialLine: string,
   text: string,
 ): { readonly lines: ReadonlyArray<string>; readonly partialLine: string } {
@@ -245,7 +252,7 @@ export function splitOutputLines(
   return { partialLine: (parts.pop() ?? "").slice(-UPDATE_PARTIAL_LINE_MAX_LENGTH), lines: parts };
 }
 
-export function toProgressLine(line: string): string | null {
+function toProgressLine(line: string): string | null {
   if (/\x1b(?:\[[0-9]*)?$/.test(line)) {
     return null;
   }
@@ -258,11 +265,15 @@ export function toProgressLine(line: string): string | null {
     : `${text.slice(0, UPDATE_PROGRESS_MAX_LENGTH - 1)}…`;
 }
 
-function installationTargetKey(
+function updateLockKey(capabilities: ProviderMaintenanceCapabilities): string | null {
+  return capabilities.update?.lockKey ?? capabilities.managedUpdate?.lockKey ?? null;
+}
+
+export function installationTargetKey(
   provider: ProviderDriverKind,
   capabilities: ProviderMaintenanceCapabilities,
 ): string | null {
-  const lockKey = providerUpdateLockKey(capabilities);
+  const lockKey = updateLockKey(capabilities);
   if (lockKey === null) {
     return null;
   }
@@ -302,9 +313,13 @@ function commandOutput(result: ProviderMaintenanceCommandResult): string | null 
   return truncateText(output, UPDATE_OUTPUT_MAX_BYTES);
 }
 
+const NPM_ERROR_DETAIL =
+  /^npm (?:error|ERR!)(?: (?:code|syscall|path|dest|errno|file) | A complete log of this run|$)/;
+
 // Updaters report on stderr, but may follow their error with hints (`claude update`
-// ends with "Try running claude doctor") or emit npm warnings (`npm warn ...`), so prefer the
-// last line naming an error and skip warning noise when falling back.
+// ends with "Try running claude doctor"), so prefer the last line naming an error.
+// npm instead opens with `code E…` and its syscall/path details, then the error, then
+// hints and "npm error A complete log of this run can be found in …".
 function failureReason(result: ProviderMaintenanceCommandResult): string | null {
   const streams = [result.stderr, result.stdout].map((output) =>
     output
@@ -312,14 +327,20 @@ function failureReason(result: ProviderMaintenanceCommandResult): string | null 
       .map(toProgressLine)
       .filter((line) => line !== null),
   );
-  const withoutNpmWarnings = streams.map((lines) =>
-    lines.filter((line) => !/^npm\s+warn\b/i.test(line)),
-  );
+  const [stderr = []] = streams;
+  const npmCodeLine = stderr.findIndex((line) => /^npm (?:error|ERR!) code E/.test(line));
+  const npmError =
+    npmCodeLine === -1
+      ? undefined
+      : stderr.slice(npmCodeLine + 1).find((line) => !NPM_ERROR_DETAIL.test(line));
+  const lastMatching = (matches: (line: string) => boolean) =>
+    streams.map((lines) => lines.findLast(matches)).find(Boolean);
   return (
-    withoutNpmWarnings
-      .map((lines) => lines.findLast((line) => /error|fail/i.test(line)))
-      .find(Boolean) ??
-    withoutNpmWarnings.map((lines) => lines.at(-1)).find(Boolean) ??
+    npmError ??
+    lastMatching((line) => /\bE(?!RROR\b)[A-Z]{2,}: /.test(line)) ??
+    lastMatching(
+      (line) => /error|fail/i.test(line) && !/A complete log of this run can be found/.test(line),
+    ) ??
     streams.map((lines) => lines.at(-1)).find(Boolean) ??
     null
   );
@@ -381,28 +402,6 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
       onProgress,
       ...(update.env ? { env: update.env } : {}),
     });
-  // A failed self-update reports like a failed command so the row shows one message shape.
-  const runSelfUpdateAction = (
-    selfUpdate: ProviderSelfUpdateAction,
-  ): Effect.Effect<ProviderMaintenanceCommandResult> =>
-    selfUpdate.run.pipe(
-      Effect.map((outcome) => ({
-        stdout: outcome.stdout,
-        stderr: outcome.stderr,
-        exitCode: outcome.exitCode,
-        stdoutTruncated: false,
-        stderrTruncated: false,
-      })),
-      Effect.catchCause((cause) =>
-        Effect.succeed({
-          stdout: "",
-          stderr: Cause.pretty(cause),
-          exitCode: 1,
-          stdoutTruncated: false,
-          stderrTruncated: false,
-        }),
-      ),
-    );
   const siblingInstances = Effect.fn("ProviderMaintenanceRunner.siblingInstances")(function* (
     instanceId: ProviderInstanceId,
     provider: ProviderDriverKind,
@@ -433,11 +432,14 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
     instanceId: ProviderInstanceId,
     provider: ProviderDriverKind,
     lockKey: string,
+    installPath: string | undefined,
   ) =>
     siblingInstances(
       instanceId,
       provider,
-      (capabilities) => providerUpdateLockKey(capabilities) === lockKey,
+      (capabilities) =>
+        capabilities.update?.lockKey === lockKey ||
+        (installPath !== undefined && capabilities.installPath === installPath),
     );
   const commandCoordinator = yield* makeProviderMaintenanceCommandCoordinator({
     makeAlreadyRunningError: () =>
@@ -513,22 +515,18 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
         ? defaultInstanceIdForDriver(provider)
         : (target.instanceId ?? defaultInstanceIdForDriver(provider));
     const targetVersion = typeof target === "string" ? undefined : target.targetVersion;
-    const requireSupportedLatest =
-      typeof target === "string" ? false : target.requireSupportedLatest === true;
+    const canStart = typeof target === "string" ? undefined : target.canStart;
+    const dropIfBusy = typeof target === "string" ? false : target.dropIfBusy === true;
     const capabilities = yield* providerRegistry.getProviderMaintenanceCapabilitiesForInstance(
       instanceId,
       provider,
     );
-    const update = capabilities.update;
-    const selfUpdate = capabilities.selfUpdate;
-    const managedUpdate = capabilities.managedUpdate;
+    const lockKey = updateLockKey(capabilities);
     const targetKey = installationTargetKey(provider, capabilities);
-    const lockKey = providerUpdateLockKey(capabilities);
-    if (lockKey === null || targetKey === null || (!update && !selfUpdate && !managedUpdate)) {
+    if (lockKey === null || targetKey === null) {
       return yield* new ServerProviderUpdateError({
         provider,
-        reason:
-          capabilities.configuredUpdateError ?? "This provider does not support one-click updates.",
+        reason: "This provider does not support one-click updates.",
       });
     }
     // Enabled siblings on the same installation show this update's progress; disabled ones are
@@ -541,6 +539,10 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
         { enabledOnly: true },
       );
     const stateRecipientsRef = yield* Ref.make(yield* siblingsOnInstallation(targetKey));
+    const previousUpdateState =
+      (yield* providerRegistry.getProviders).find(
+        (candidate) => candidate.instanceId === instanceId,
+      )?.updateState ?? null;
 
     const startedAtRef = yield* Ref.make<string | null>(null);
     const settled = yield* Ref.make(false);
@@ -567,14 +569,8 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
     const runProviderUpdate = Effect.fn("ProviderMaintenanceRunner.runProviderUpdate")(
       function* () {
         // Uninterruptible, so a dropped request cannot leave settled set without the state.
-        const finish = (state: ServerProviderUpdateState) =>
-          Effect.annotateCurrentSpan({
-            "provider.update.provider": provider,
-            "provider.update.instanceId": instanceId,
-            "provider.update.status": state.status,
-            ...(state.message ? { "provider.update.message": state.message } : {}),
-          }).pipe(
-            Effect.andThen(Ref.set(settled, true)),
+        const finish = (state: ServerProviderUpdateState | null) =>
+          Ref.set(settled, true).pipe(
             Effect.andThen(setUpdateState(state)),
             Effect.map((providers) => ({ providers })),
             Effect.uninterruptible,
@@ -601,7 +597,7 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
               provider,
               { fresh: true },
             );
-            if (providerUpdateLockKey(fresh) !== lockKey) {
+            if (updateLockKey(fresh) !== lockKey) {
               return yield* finish(
                 makeUpdateState({
                   status: "failed",
@@ -653,33 +649,20 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
             });
 
             const { candidateVersion, advisory, unverifiedLatest } = yield* resolveCandidate;
-            const selfUpdateAction = fresh.selfUpdate;
             const command =
-              selfUpdateAction !== undefined
-                ? null
-                : targetVersion !== undefined
-                  ? makeTargetedProviderUpdateAction(fresh, targetVersion)
-                  : resolveLatestProviderUpdateAction(fresh, candidateVersion);
+              targetVersion !== undefined
+                ? makeTargetedProviderUpdateAction(fresh, targetVersion)
+                : resolveLatestProviderUpdateAction(fresh, candidateVersion);
             const managedUpdate = targetVersion === undefined ? fresh.managedUpdate : undefined;
-            const describe = selfUpdateAction?.command ?? (command && describeCommand(command));
-            const latestNotProvenSupported =
-              targetVersion === undefined &&
-              requireSupportedLatest &&
-              (candidateVersion === null || advisory?.status !== "supported");
             const rejected =
               targetVersion !== undefined
                 ? !command ||
                   advisory?.recommendedVersion !== targetVersion ||
                   advisory.status !== "supported"
-                : latestNotProvenSupported ||
-                  unverifiedLatest ||
+                : unverifiedLatest ||
                   advisory?.status === "broken" ||
                   advisory?.status === "unsupported";
-            // A self-update replaces Tess's own copy, so it has no command to resolve.
-            if (
-              rejected ||
-              (!command && selfUpdateAction === undefined && managedUpdate === undefined)
-            ) {
+            if (rejected || (!command && !managedUpdate)) {
               return yield* finish(
                 makeUpdateState({
                   status: "failed",
@@ -688,15 +671,16 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
                   message:
                     targetVersion !== undefined
                       ? "This version is no longer recommended or this installer cannot install a specific version. Refresh provider settings."
-                      : unverifiedLatest && !requireSupportedLatest
+                      : unverifiedLatest
                         ? "Could not verify the latest provider version. Check the network connection and try again."
-                        : latestNotProvenSupported
-                          ? candidateVersion === null
-                            ? "Could not check the latest provider version. Try the update again when the provider version lookup works."
-                            : "The latest provider version is not confirmed compatible with this Tess release. Review provider settings."
-                          : "The latest provider version is incompatible with this Tess release. Review provider settings.",
+                        : "The latest provider version is incompatible with this T3 Code release. Review provider settings.",
                 }),
               );
+            }
+            // The wait for another installer can outlast the reason an automatic update was
+            // started, and a newer release can land after it was chosen.
+            if (canStart && !(yield* canStart(candidateVersion))) {
+              return yield* finish(previousUpdateState);
             }
 
             if (targetVersion === undefined) {
@@ -736,9 +720,13 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
             }
 
             let postDrainFailure: string | null = null;
-            const result = yield* command || selfUpdateAction
+            // The drain can also outlast the reason an automatic update was started.
+            let drainedOut = false;
+            const result = yield* command
               ? setRunningMessage("Waiting for running provider work to finish.").pipe(
-                  Effect.andThen(instancesSharingInstallation(instanceId, provider, lockKey)),
+                  Effect.andThen(
+                    instancesSharingInstallation(instanceId, provider, lockKey, fresh.installPath),
+                  ),
                   Effect.flatMap((sharingInstances) =>
                     installationGate.update(
                       sharingInstances,
@@ -751,7 +739,7 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
                             { fresh: true },
                           );
                         if (
-                          providerUpdateLockKey(current) !== lockKey ||
+                          updateLockKey(current) !== lockKey ||
                           installationTargetKey(provider, current) !==
                             installationTargetKey(provider, fresh)
                         ) {
@@ -761,41 +749,54 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
                         }
                         if (
                           targetVersion === undefined &&
-                          (fresh.requireVerifiedLatestVersion === true || requireSupportedLatest)
+                          fresh.requireVerifiedLatestVersion === true
                         ) {
                           yield* setRunningMessage("Checking for the latest version");
                           const rechecked = yield* resolveCandidate;
-                          if (
-                            rechecked.unverifiedLatest ||
-                            (requireSupportedLatest && rechecked.candidateVersion === null)
-                          ) {
+                          if (rechecked.unverifiedLatest) {
                             postDrainFailure =
                               "Could not verify the latest provider version. Check the network connection and try again.";
                             return MANAGED_UPDATE_SUCCEEDED;
                           }
                           if (
-                            (requireSupportedLatest &&
-                              rechecked.advisory?.status !== "supported") ||
                             rechecked.advisory?.status === "broken" ||
                             rechecked.advisory?.status === "unsupported"
                           ) {
                             postDrainFailure =
-                              "The latest provider version is incompatible with this Tess release. Review provider settings.";
+                              "The latest provider version is incompatible with this T3 Code release. Review provider settings.";
                             return MANAGED_UPDATE_SUCCEEDED;
                           }
                         }
+                        // The latest release can change while the drain runs.
+                        if (
+                          canStart &&
+                          !(yield* canStart((yield* resolveCandidate).candidateVersion))
+                        ) {
+                          drainedOut = true;
+                          return MANAGED_UPDATE_SUCCEEDED;
+                        }
                         yield* providerRegistry.prepareUpdate(sharingInstances);
-                        yield* setRunningMessage(`Running ${describe ?? "the provider update"}`);
-                        if (selfUpdateAction) return yield* runSelfUpdateAction(selfUpdateAction);
-                        return yield* runMaintenanceCommand(command!, setRunningMessage);
+                        yield* setRunningMessage(`Running ${describeCommand(command)}`);
+                        return yield* runMaintenanceCommand(command, setRunningMessage);
                       }),
+                      ProviderInstallationGate.installingIdentity(fresh),
+                      {
+                        drainTimeout: UPDATE_DRAIN_TIMEOUT,
+                        onTimeout: Effect.sync(() => {
+                          if (dropIfBusy) drainedOut = true;
+                          else postDrainFailure = UPDATE_BUSY_MESSAGE;
+                          return MANAGED_UPDATE_SUCCEEDED;
+                        }),
+                      },
                     ),
                   ),
                 )
-              : setRunningMessage("Installing the latest version").pipe(
+              : // A managed install lands beside the runtime that open sessions hold, so nothing drains.
+                setRunningMessage("Installing the latest version").pipe(
                   Effect.andThen(managedUpdate!.run(setRunningMessage)),
                   Effect.as(MANAGED_UPDATE_SUCCEEDED),
                 );
+            if (drainedOut) return yield* finish(previousUpdateState);
             const finishedAt = yield* nowIso;
             if (postDrainFailure !== null) {
               return yield* finish(
@@ -810,7 +811,7 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
             if (result.exitCode !== 0) {
               yield* Effect.logWarning("Provider update command failed", {
                 provider,
-                command: describe ?? null,
+                command: command && describeCommand(command),
                 exitCode: result.exitCode,
                 output: commandOutput(result),
               });
@@ -873,9 +874,9 @@ export const make = Effect.fn("ProviderMaintenanceRunner.make")(function* () {
                 message: couldNotVerify
                   ? startupFailure
                     ? `Update command completed, but the provider cannot start: ${startupFailure.trim()}`
-                    : "Update command completed, but Tess could not verify the provider version."
+                    : "Update command completed, but T3 Code could not verify the provider version."
                   : stillOutdated
-                    ? "Update command completed, but Tess still detects an outdated provider version."
+                    ? "Update command completed, but T3 Code still detects an outdated provider version."
                     : needsOpenCodeServerRestart(verifiedProviders)
                       ? OPENCODE_SERVER_RESTART_MESSAGE
                       : "Provider updated.",

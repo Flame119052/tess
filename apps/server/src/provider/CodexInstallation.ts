@@ -26,7 +26,6 @@ import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http";
-import { classifyProviderProbeFailure } from "@t3tools/provider-core/server/snapshotProbe";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import * as NodeCrypto from "node:crypto";
 import * as ServerConfig from "../config.ts";
@@ -392,7 +391,7 @@ export const makeCodexInstallation = Effect.fn("makeCodexInstallation")(function
       return executable;
     },
     Effect.mapError(
-      wrapFailure("resolve", "Codex is not installed in Tess. Install it to continue."),
+      wrapFailure("resolve", "Codex is not installed in T3 Code. Install it to continue."),
     ),
   );
   const acquire = Effect.fn("CodexInstallation.acquire")(function* () {
@@ -478,31 +477,20 @@ export const makeCodexInstallation = Effect.fn("makeCodexInstallation")(function
     return null;
   });
   // A failed or timed-out check can be temporary, so it is retried instead of cached until restart.
-  const localProbeCache = makeLocalBinaryProbeCache<string | { readonly cause: unknown }>({
+  const localProbeCache = makeLocalBinaryProbeCache({
     probePath: localProbePath,
     fs,
     path,
-    shouldRetry: (version) => typeof version !== "string",
-    toPersisted: (value) => (typeof value === "string" ? value : null),
-    fromPersisted: (version) => version,
+    shouldRetry: (version) => version === null,
   });
-  type LocalProbeOutcome =
-    | { readonly _tag: "found"; readonly executable: CodexExecutable }
-    | { readonly _tag: "absent" }
-    | { readonly _tag: "unverified" }
-    | { readonly _tag: "invalid"; readonly cause: unknown };
-  // "unverified" is a binary on PATH whose version probe could not finish (busy machine,
-  // timeout, unreadable file): present, but nothing may claim it is unsupported or missing.
-  const probeLocal: () => Effect.Effect<LocalProbeOutcome> = Effect.fn(
-    "CodexInstallation.probeLocal",
-  )(
+  const resolveLocal = Effect.fn("CodexInstallation.resolveLocal")(
     function* () {
       const executablePath = yield* resolveCommandPath("codex", { env: environment }).pipe(
         Effect.provideService(HostProcess.Platform, platform),
         Effect.provideService(FileSystem.FileSystem, fs),
         Effect.provideService(Path.Path, path),
       );
-      if (executablePath === null) return { _tag: "absent" } as const;
+      if (executablePath === null) return null;
       // Keep launcher symlinks intact: version-manager shims dispatch by their invoked name.
       const realExecutablePath = yield* fs.realPath(executablePath);
       const realManaged = yield* fs.realPath(managedDirectory).pipe(Effect.option);
@@ -511,9 +499,9 @@ export const makeCodexInstallation = Effect.fn("makeCodexInstallation")(function
           `${Option.getOrElse(realManaged, () => managedDirectory)}${path.sep}`,
         )
       )
-        return { _tag: "absent" } as const;
+        return null;
       const kind = yield* localKind(realExecutablePath);
-      if (kind === null) return { _tag: "absent" } as const;
+      if (kind === null) return null;
       // A launcher's own file cannot show a Codex switch, so only a native binary or npm's package persists.
       const npmVersion =
         kind === "launcher" ? yield* npmCodexVersion(executablePath, realExecutablePath) : null;
@@ -532,60 +520,25 @@ export const makeCodexInstallation = Effect.fn("makeCodexInstallation")(function
           return parsed;
         }).pipe(
           Effect.timeout("5 seconds"),
-          Effect.orElseSucceed((cause) =>
-            classifyProviderProbeFailure(cause) === "permission" ? { cause } : null,
-          ),
+          Effect.orElseSucceed(() => null),
         ),
       });
-      if (!version) return { _tag: "unverified" } as const;
-      if (typeof version !== "string") return { _tag: "invalid", cause: version.cause } as const;
+      if (!version) return null;
       const advisory = yield* compatibility(version);
       return advisory?.status === "supported"
-        ? {
-            _tag: "found" as const,
-            executable: {
-              executablePath,
-              source: "local",
-              version,
-              managedVersionDirectory: null,
-            } satisfies CodexExecutable,
-          }
-        : ({ _tag: "absent" } as const);
+        ? ({
+            executablePath,
+            source: "local",
+            version,
+            managedVersionDirectory: null,
+          } satisfies CodexExecutable)
+        : null;
     },
-    Effect.catch((cause): Effect.Effect<LocalProbeOutcome> => {
-      const failure = classifyProviderProbeFailure(cause);
-      if (failure === "transient") return Effect.succeed({ _tag: "unverified" });
-      if (failure === "missing") return Effect.succeed({ _tag: "absent" });
-      return Effect.succeed({ _tag: "invalid", cause });
-    }),
+    Effect.orElseSucceed(() => null),
   );
-  const resolveLocal = Effect.fn("CodexInstallation.resolveLocal")(function* () {
-    const outcome = yield* probeLocal();
-    return outcome._tag === "found" ? outcome.executable : null;
-  });
   const resolve = Effect.fn("CodexInstallation.resolve")(function* () {
-    const local = yield* probeLocal();
-    if (local._tag === "found") return local.executable;
-    const managed = yield* resolveManaged().pipe(Effect.result);
-    if (managed._tag === "Success") return managed.success;
-    // A local binary that could not be verified is present: a missing managed
-    // install must not turn that into "Codex is not installed".
-    if (local._tag === "invalid") {
-      return yield* installationError(
-        "resolve",
-        "Could not read or run the local Codex executable.",
-        local.cause,
-      );
-    }
-    if (local._tag === "unverified") {
-      return yield* new CodexInstallationError({
-        operation: "resolve",
-        detail:
-          "Couldn't verify the local Codex install just now. The machine may be busy. Refresh to try again.",
-        cause: managed.failure,
-      });
-    }
-    return yield* managed.failure;
+    const local = yield* resolveLocal();
+    return local ?? (yield* resolveManaged());
   });
   const reuseLocal = Effect.fn("CodexInstallation.reuseLocal")(function* () {
     const local = yield* resolveLocal();

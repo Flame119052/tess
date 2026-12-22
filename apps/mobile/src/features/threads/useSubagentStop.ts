@@ -10,8 +10,6 @@ import {
   type OrchestrationV2ThreadShell,
   type ThreadId,
 } from "@t3tools/contracts";
-import { squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
-import { cancelTaskErrorMessage } from "@t3tools/client-runtime/state/subagent-display";
 import { useGT, useMessages } from "gt-react-native";
 import { useState } from "react";
 
@@ -48,7 +46,6 @@ export function useSubagentStop(props: {
   );
   const canInterrupt = useEnvironmentScope(props.environmentId, AuthOrchestrationOperateScope);
   const stopWorkflow = useAtomCommand(orchestrationEnvironment.stopWorkflow);
-  const cancelTask = useAtomCommand(orchestrationEnvironment.cancelTask);
   const interruptTurn = useAtomCommand(threadEnvironment.interruptTurn);
   const [phase, setPhase] = useState<"idle" | "confirming" | "stopping">("idle");
 
@@ -67,17 +64,10 @@ export function useSubagentStop(props: {
     const result = await (
       target.kind === "workflow"
         ? stopWorkflow({ environmentId: props.environmentId, input: target.input })
-        : target.kind === "task"
-          ? cancelTask({ environmentId: props.environmentId, input: target.input })
-          : interruptTurn({ environmentId: props.environmentId, input: target.input })
+        : interruptTurn({ environmentId: props.environmentId, input: target.input })
     ).finally(() => setPhase("idle"));
     if (result._tag === "Failure") {
-      Dialog.alert(
-        workflow ? gt`Could not stop workflow` : gt`Could not stop agent`,
-        target.kind === "task"
-          ? cancelTaskErrorMessage(squashAtomCommandFailure(result), messages)
-          : undefined,
-      );
+      Dialog.alert(workflow ? gt`Could not stop workflow` : gt`Could not stop agent`);
     }
   };
 

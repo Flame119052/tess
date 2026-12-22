@@ -15,13 +15,13 @@
       "types": "./src/server/adapterDriver.ts",
       "import": "./src/server/adapterDriver.ts"
     },
-    "./server/agentUsageLimits": {
-      "types": "./src/server/agentUsageLimits.ts",
-      "import": "./src/server/agentUsageLimits.ts"
-    },
     "./server/attachmentPrompt": {
       "types": "./src/server/attachmentPrompt.ts",
       "import": "./src/server/attachmentPrompt.ts"
+    },
+    "./server/promptSuggestion": {
+      "types": "./src/server/promptSuggestion.ts",
+      "import": "./src/server/promptSuggestion.ts"
     },
     "./server/compatibility": {
       "types": "./src/server/compatibility.ts",
@@ -62,6 +62,10 @@
     "./server/instanceIdentity": {
       "types": "./src/server/instanceIdentity.ts",
       "import": "./src/server/instanceIdentity.ts"
+    },
+    "./server/lazyAdapter": {
+      "types": "./src/server/lazyAdapter.ts",
+      "import": "./src/server/lazyAdapter.ts"
     },
     "./server/maintenance": {
       "types": "./src/server/maintenance.ts",
@@ -194,14 +198,9 @@
     "./server/usageLimits": {
       "types": "./src/server/usageLimits.ts",
       "import": "./src/server/usageLimits.ts"
-    },
-    "./server/tess": {
-      "types": "./src/server/tess.ts",
-      "import": "./src/server/tess.ts"
     }
   },
   "scripts": {
-    "typecheck": "effect-tsgo tsrs --noEmit",
     "test": "vp test run --config ../../vite.config.ts --dir ."
   },
   "dependencies": {

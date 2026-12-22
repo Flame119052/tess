@@ -1,17 +1,15 @@
-import {
-  type EnvironmentId,
-  type ProjectId,
-  repositoryIdentityKeysOf,
-  type ScopedThreadRef,
-  selectRepositoryIdentityMatches,
-  type ThreadHandoffProjectChoice,
+import type {
+  EnvironmentId,
+  ProjectId,
+  ScopedThreadRef,
+  ThreadHandoffProjectChoice,
 } from "@t3tools/contracts";
 import { useGT } from "gt-react";
 import { useState } from "react";
 
 import { useAddProjectTargets } from "~/hooks/useAddProjectTargets";
 import { useLogicalProjectEnvironments } from "~/hooks/useLogicalProjectEnvironments";
-import { useProject, useProjects, useThreadShell } from "~/state/entities";
+import { useProject, useProjects, useThreadWorkspace } from "~/state/entities";
 import { openAddProjectToMachine } from "../AddProjectToMachineDialog";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 
@@ -23,9 +21,9 @@ export function useHandoffProject(
   projectChoices?: ReadonlyArray<ThreadHandoffProjectChoice>,
 ) {
   const gt = useGT();
-  const thread = useThreadShell(threadRef);
+  const workspace = useThreadWorkspace(threadRef);
   const source = useProject(
-    thread ? { environmentId: threadRef.environmentId, projectId: thread.projectId } : null,
+    workspace ? { environmentId: threadRef.environmentId, projectId: workspace.projectId } : null,
   );
   const projects = useProjects();
   const cloneTargets = useAddProjectTargets(source, useLogicalProjectEnvironments(source, false));
@@ -40,18 +38,11 @@ export function useHandoffProject(
           ...synced.filter((project) => !projectChoices.some(({ id }) => id === project.id)),
         ]
       : synced;
-  // A fork's checkout records either the fork or the upstream, so either may name this one; the
-  // repository's own checkout wins over a fork that only names it.
-  const sourceKeys =
-    source?.repositoryIdentity == null ? null : repositoryIdentityKeysOf(source.repositoryIdentity);
+  const key = source?.repositoryIdentity?.canonicalKey;
   const matches =
-    sourceKeys === null || projectChoices
-      ? []
-      : selectRepositoryIdentityMatches(
-          synced,
-          (project) => project.repositoryIdentity,
-          sourceKeys,
-        );
+    key && !projectChoices
+      ? synced.filter((project) => project.repositoryIdentity?.canonicalKey === key)
+      : [];
   const project =
     candidates.find(
       (candidate) => picked?.environmentId === targetId && picked?.projectId === candidate.id,

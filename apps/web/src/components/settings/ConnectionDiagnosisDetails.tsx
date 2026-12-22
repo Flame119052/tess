@@ -1,20 +1,21 @@
+import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { useAtomValue } from "@effect/atom-react";
 import {
   AVAILABLE_CONNECTION_STATE,
   type ConnectionDiagnosis,
   connectionDiagnosisText,
+  connectionRoutes,
+  hasRelayRoute,
   presentConnectionDiagnosis,
 } from "@t3tools/client-runtime/connection";
+import * as Option from "effect/Option";
 import { AsyncResult } from "effect/reactivity";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import { ChevronRightIcon } from "lucide-react";
 
 import { APP_VERSION } from "~/branding";
 import { environmentCatalog } from "~/connection/catalog";
-import type { EnvironmentPresentation } from "~/state/environments";
-import type { AddEnvironmentPrefill } from "~/state/linkedThreadView";
-import { useAtomCommand } from "~/state/use-atom-command";
-import { shouldPairAgain } from "./ConnectionsSettings.logic";
+import { type EnvironmentPresentation, useRelayEnvironmentDiscovery } from "~/state/environments";
 import { useCopyToClipboard } from "../../hooks/useCopyToClipboard";
 import { useDeadlinePassed } from "../../hooks/useDeadline";
 import { useNowSecond } from "../../hooks/useNowSecond";
@@ -29,7 +30,14 @@ import { stackedThreadToast, toastManager } from "../ui/toast";
  */
 export function useConnectionDiagnosis(environment: EnvironmentPresentation) {
   const m = useMessages();
-  const state = useConnectionState(environment);
+  const environmentId = environment.environmentId;
+  const state = AsyncResult.getOrElse(
+    useAtomValue(environmentCatalog.stateAtom(environmentId)),
+    () => AVAILABLE_CONNECTION_STATE,
+  );
+  const relayStatus = useRelayEnvironmentDiscovery().environments.get(environmentId)?.status;
+  const routes = connectionRoutes(environment.entry);
+  const relayOnly = routes.length === 1 && hasRelayRoute(environment.entry);
   const phase = environment.connection.phase;
   const diagnosis =
     environment.entry.enabled && phase !== "connected" && phase !== "unsupported"
@@ -37,60 +45,16 @@ export function useConnectionDiagnosis(environment: EnvironmentPresentation) {
           {
             hostLabel: environment.label,
             state,
+            via: relayOnly ? "relay" : "direct",
+            // With a direct route as well, the relay's health says nothing about the route in use.
+            relayStatus: relayOnly ? Option.getOrNull(relayStatus ?? Option.none()) : null,
             clientVersion: APP_VERSION,
             serverVersion: environment.serverConfig?.environment.serverVersion,
           },
           m,
         )
       : null;
-  return { diagnosis, state };
-}
-
-function useConnectionState(environment: EnvironmentPresentation) {
-  return AsyncResult.getOrElse(
-    useAtomValue(environmentCatalog.stateAtom(environment.environmentId)),
-    () => AVAILABLE_CONNECTION_STATE,
-  );
-}
-
-export function RepairConnectionButton({
-  environment,
-  onPair,
-  disabled,
-  size = "xs",
-  retryLabel,
-}: {
-  readonly environment: EnvironmentPresentation;
-  readonly onPair: (target: AddEnvironmentPrefill) => void;
-  readonly disabled?: boolean;
-  readonly size?: "xs" | "sm";
-  readonly retryLabel?: string;
-}) {
-  const gt = useGT();
-  const retry = useAtomCommand(environmentCatalog.retryNow);
-  const state = useConnectionState(environment);
-  const pair = shouldPairAgain(environment.entry.target._tag, state);
-  return (
-    <Button
-      type="button"
-      size={size}
-      variant="outline"
-      disabled={disabled || environment.connection.phase === "connecting"}
-      onClick={() => {
-        if (pair) {
-          onPair({
-            environmentId: environment.environmentId,
-            label: environment.label,
-            host: environment.displayUrl,
-          });
-        } else {
-          void retry(environment.environmentId);
-        }
-      }}
-    >
-      {pair ? gt`Pair again` : (retryLabel ?? gt`Reconnect`)}
-    </Button>
-  );
+  return { diagnosis, state, relayOnly };
 }
 
 /** The failure headline alone, for banners outside Settings. */
@@ -173,12 +137,12 @@ export function ConnectionDiagnosisSummary({
 export function ConnectionDiagnosisPanel({
   hostLabel,
   diagnosis,
-  repair,
+  onRetry,
   onAddRoute,
 }: {
   readonly hostLabel: string;
   readonly diagnosis: ConnectionDiagnosis;
-  readonly repair: React.ReactNode;
+  readonly onRetry: () => void;
   readonly onAddRoute: (() => void) | null;
 }) {
   const gt = useGT();
@@ -194,7 +158,7 @@ export function ConnectionDiagnosisPanel({
         stackedThreadToast({
           type: "error",
           title: gt`Could not copy diagnostics`,
-          description: error.message,
+          description: thrownErrorMessage(error, m) ?? error.message,
         }),
       ),
   });
@@ -226,6 +190,16 @@ export function ConnectionDiagnosisPanel({
             <li key={step}>{step}</li>
           ))}
         </ol>
+        {diagnosis.moreInfoUrl ? (
+          <a
+            href={diagnosis.moreInfoUrl}
+            target="_blank"
+            rel="noreferrer"
+            className="text-muted-foreground underline underline-offset-2 hover:text-foreground"
+          >
+            <T>More info</T>
+          </a>
+        ) : null}
       </div>
       <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 font-mono text-muted-foreground">
         {diagnosis.facts.map(([label, value]) => (
@@ -236,7 +210,9 @@ export function ConnectionDiagnosisPanel({
         ))}
       </dl>
       <div className="flex flex-wrap gap-2">
-        {repair}
+        <Button type="button" size="xs" variant="outline" onClick={onRetry}>
+          <T>Retry now</T>
+        </Button>
         <Button
           type="button"
           size="xs"

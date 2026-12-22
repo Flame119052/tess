@@ -9,11 +9,9 @@ import type {
 } from "@t3tools/contracts";
 import {
   resolveSubagentMetadata,
-  subagentDetailPreview,
-  subagentResultNotDeliveredLabel,
-  subagentStopPendingLabel,
+  subagentCardPreview,
 } from "@t3tools/client-runtime/state/subagent-display";
-import { readSelectedEffortValue } from "@t3tools/client-runtime/state/thread-execution";
+import { formatSelectedEffort } from "@t3tools/client-runtime/state/thread-execution";
 import { resolveSelectableModel } from "@t3tools/shared/model";
 import { getTraitsSpeedDisplay, TraitsSpeedIcon } from "./TraitsSpeed";
 import { useGT, useMessages } from "gt-react";
@@ -50,8 +48,6 @@ export function SubagentTooltipContent(props: {
   parentProject?: Pick<OrchestrationProjectShell, "workspaceRoot"> | undefined;
   childProject?: Pick<OrchestrationProjectShell, "id" | "title" | "workspaceRoot"> | undefined;
   status: OrchestrationV2TurnItemStatus;
-  stopPending?: boolean | undefined;
-  resultNotDelivered?: boolean | undefined;
   result?: string | null | undefined;
   progress?: string | null | undefined;
 }) {
@@ -69,7 +65,7 @@ export function SubagentTooltipContent(props: {
     props.parentThread !== undefined &&
     props.childProject !== undefined &&
     props.childProject.id !== props.parentThread.projectId;
-  const preview = subagentDetailPreview(props);
+  const preview = subagentCardPreview(props);
   const providerModel = props.provider?.models.find((candidate) => candidate.slug === modelSlug);
   const childModel = props.provider
     ? (resolveSelectableModel(
@@ -83,7 +79,7 @@ export function SubagentTooltipContent(props: {
     childModel === modelSlug && childSelection?.instanceId === props.providerInstanceId
       ? childSelection
       : undefined;
-  const effort = readSelectedEffortValue(
+  const effort = formatSelectedEffort(
     matchingSelection,
     providerModel?.capabilities?.optionDescriptors,
   );
@@ -126,20 +122,15 @@ export function SubagentTooltipContent(props: {
   const entries = deriveProviderInstanceEntries(props.providers ?? []);
   const entry = entries.find((candidate) => candidate.instanceId === props.provider?.instanceId);
   const showInstanceBadge = entry !== undefined && shouldShowInstanceBadge(entry, entries);
-  const stopPending = props.stopPending === true;
-  const resultNotDelivered = props.resultNotDelivered === true && !stopPending;
-  const working =
-    !stopPending && ["running", "in_progress", "pending", "waiting"].includes(props.status);
-  const failed = !stopPending && ["failed", "error"].includes(props.status);
-  const StatusIcon = stopPending
+  const working = ["running", "in_progress", "pending", "waiting"].includes(props.status);
+  const failed = ["failed", "error"].includes(props.status);
+  const StatusIcon = working
     ? CircleDashedIcon
-    : working
-      ? CircleDashedIcon
-      : failed
-        ? CircleXIcon
-        : props.status === "completed"
-          ? CheckIcon
-          : CircleDashedIcon;
+    : failed
+      ? CircleXIcon
+      : props.status === "completed"
+        ? CheckIcon
+        : CircleDashedIcon;
   return (
     <ThreadHoverCard title={props.title}>
       <div className="flex min-w-0 items-center gap-2">
@@ -176,39 +167,33 @@ export function SubagentTooltipContent(props: {
         <span
           className={cn(
             "inline-flex items-center gap-1 rounded-sm font-medium capitalize",
-            stopPending || working
+            working
               ? "text-info"
               : failed
                 ? "text-error"
-                : resultNotDelivered
-                  ? "text-muted-foreground"
-                  : props.status === "completed"
-                    ? "text-success"
-                    : "text-muted-foreground",
+                : props.status === "completed"
+                  ? "text-success"
+                  : "text-muted-foreground",
           )}
         >
           <StatusIcon aria-hidden className="size-3 shrink-0" />
-          {stopPending
-            ? subagentStopPendingLabel(messages)
-            : resultNotDelivered
-              ? subagentResultNotDeliveredLabel(props.status, messages)
-              : props.status === "idle"
-                ? gt({ context: "subagent status" })`idle`
-                : props.status === "pending"
-                  ? gt({ context: "subagent status" })`pending`
-                  : props.status === "running"
-                    ? gt({ context: "subagent status" })`running`
-                    : props.status === "waiting"
-                      ? gt({ context: "subagent status" })`waiting`
-                      : props.status === "completed"
-                        ? gt({ context: "subagent status" })`completed`
-                        : props.status === "failed"
-                          ? gt({ context: "subagent status" })`failed`
-                          : props.status === "cancelled"
-                            ? gt({ context: "subagent status" })`cancelled`
-                            : props.status === "interrupted"
-                              ? gt({ context: "subagent status" })`interrupted`
-                              : (props.status as string).replaceAll("_", " ")}
+          {props.status === "idle"
+            ? gt({ context: "subagent status" })`idle`
+            : props.status === "pending"
+              ? gt({ context: "subagent status" })`pending`
+              : props.status === "running"
+                ? gt({ context: "subagent status" })`running`
+                : props.status === "waiting"
+                  ? gt({ context: "subagent status" })`waiting`
+                  : props.status === "completed"
+                    ? gt({ context: "subagent status" })`completed`
+                    : props.status === "failed"
+                      ? gt({ context: "subagent status" })`failed`
+                      : props.status === "cancelled"
+                        ? gt({ context: "subagent status" })`cancelled`
+                        : props.status === "interrupted"
+                          ? gt({ context: "subagent status" })`interrupted`
+                          : (props.status as string).replaceAll("_", " ")}
         </span>
         {props.elapsed}
       </div>

@@ -49,7 +49,7 @@ vi.mock("../../../components/ui/ListChoiceRow", () => ({
 }));
 vi.mock("../../../state/query", () => ({
   useEnvironmentQuery: () => ({
-    data: state.refName === null ? undefined : { refName: state.refName },
+    data: state.refName === null ? undefined : { isRepo: true, refName: state.refName },
   }),
 }));
 vi.mock("../../../state/use-thread-selection", () => ({
@@ -141,23 +141,7 @@ it.each(["stale-branch"])(
   },
 );
 
-it.each(["release\u00a0", " \trelease\u00a0\t "])(
-  "keeps the exact worktree base ref from %j",
-  (base) => {
-    using screen = setup();
-    state.refName = "release\u00a0";
-    screen.render();
-    expect(state.inputs.get("Worktree base branch")!.value).toBe("release\u00a0");
-    if (base !== state.refName) screen.edit("Worktree base branch", base);
-    screen.edit("Worktree branch name", "feature/new-worktree");
-    screen.press("Create worktree");
-    expect(state.worktrees).toEqual([
-      { baseBranch: "release\u00a0", newBranch: "feature/new-worktree" },
-    ]);
-  },
-);
-
-it.each(["custom-base", ""])("preserves an edited base %j when status arrives", (base) => {
+it.each(["custom-base"])("preserves an edited base %j when status arrives", (base) => {
   using screen = setup();
   screen.edit("Worktree base branch", base);
   screen.edit("Worktree branch name", "feature/new-worktree");

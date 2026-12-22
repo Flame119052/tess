@@ -9,9 +9,6 @@ import {
   type ServerSettings,
   type SettingsSecretValue,
   SimlockDeviceHostConfig,
-  // tess: redact and isolate Tess runtime API key in server secret store
-  TessRuntimeConfig,
-  type TessConnectorConfig,
   TextGeneratorConfig,
   UsageLimitSourceConfig,
   type UsageLimitSourceId,
@@ -21,13 +18,10 @@ import {
 import * as Predicate from "effect/Predicate";
 import { acpRegistryClient } from "@t3tools/provider-acp-registry/client";
 import { cursorClient } from "@t3tools/provider-cursor/client";
-import { devinClient } from "@t3tools/provider-devin/client";
 import { kiroClient } from "@t3tools/provider-kiro/client";
-import { mistralClient } from "@t3tools/provider-mistral/client";
 import { museClient } from "@t3tools/provider-muse/client";
-import { openCodeClient, openDesignClient } from "@t3tools/provider-opencode/client";
+import { openCodeClient } from "@t3tools/provider-opencode/client";
 import { piClient } from "@t3tools/provider-pi/client";
-import { qoderClient } from "@t3tools/provider-qoder/client";
 import {
   readSecretFieldValues,
   SOURCE_CONTROL_HOST_SECRET_FIELDS,
@@ -41,18 +35,7 @@ const providerSecretFields = new Map([
   ["codex", secretSettingsFields(CodexSettings)],
   ["claudeAgent", secretSettingsFields(ClaudeSettings)],
   ["antigravity", secretSettingsFields(AntigravitySettings)],
-  ...[
-    cursorClient,
-    devinClient,
-    kiroClient,
-    qoderClient,
-    mistralClient,
-    museClient,
-    openCodeClient,
-    openDesignClient,
-    piClient,
-    acpRegistryClient,
-  ].map(
+  ...[cursorClient, kiroClient, museClient, openCodeClient, piClient, acpRegistryClient].map(
     (definition) =>
       [definition.driverKind, secretSettingsFields(definition.settingsSchema)] as const,
   ),
@@ -60,15 +43,9 @@ const providerSecretFields = new Map([
 const usageLimitSecretFields = secretSettingsFields(UsageLimitSourceConfig);
 const textGeneratorSecretFields = secretSettingsFields(TextGeneratorConfig);
 const voiceSecretFields = secretSettingsFields(CloudSpeechCredentials);
-// tess: secret fields on TessRuntimeConfig
-const tessRuntimeSecretFields = secretSettingsFields(TessRuntimeConfig);
 const easDeviceHostSecretFields = secretSettingsFields(EasDeviceHostConfig);
 const simlockDeviceHostSecretFields = secretSettingsFields(SimlockDeviceHostConfig);
 const encode = (value: string) => Buffer.from(value, "utf8").toString("base64url");
-
-export const tessRuntimeSecretName = (field: string) => `tess-runtime-${encode(field)}`;
-const tessEnvironmentRuntimeSecretName = (field: string) =>
-  `tess-environment-runtime-${encode(field)}`;
 
 export interface SettingsSecret {
   readonly secretName: string;
@@ -170,73 +147,6 @@ export function mapSettingsSecretValues(
   });
 }
 
-type TessConnectorSecretLeaf = {
-  readonly field: string;
-  readonly secretName: string;
-  readonly value: unknown;
-} & ({ readonly kind: "env" | "header"; readonly key: string } | { readonly kind: "bearer-token" });
-
-const tessConnectorSecretLeaves = (
-  connector: TessConnectorConfig,
-): ReadonlyArray<TessConnectorSecretLeaf> => {
-  const prefix = `tess-connector-${encode(connector.id)}`;
-  return [
-    ...Object.entries(connector.env).map(([key, value], index): TessConnectorSecretLeaf => ({
-      field: `env-${index}`,
-      kind: "env",
-      key,
-      value,
-      secretName: `${prefix}-env-${encode(key)}`,
-    })),
-    ...Object.entries(connector.headers).map(([key, value], index): TessConnectorSecretLeaf => ({
-      field: `header-${index}`,
-      kind: "header",
-      key,
-      value,
-      secretName: `${prefix}-header-${encode(key)}`,
-    })),
-    ...(connector.auth?.type === "bearer"
-      ? [
-          {
-            field: "bearer-token",
-            kind: "bearer-token" as const,
-            value: connector.auth.token,
-            secretName: `${prefix}-bearer-token`,
-          },
-        ]
-      : []),
-  ];
-};
-
-/** Maps every credential leaf in one connector while keeping connector ids and keys stable. */
-const mapTessConnectorSecrets = (
-  connector: TessConnectorConfig,
-  mapFields: SecretFieldsMapper,
-): TessConnectorConfig => {
-  const leaves = tessConnectorSecretLeaves(connector);
-  if (leaves.length === 0) return connector;
-  const names = new Map(leaves.map((leaf) => [leaf.field, leaf.secretName]));
-  const mapped = mapFields(
-    Object.fromEntries(leaves.map((leaf) => [leaf.field, leaf.value])),
-    leaves.map((leaf) => leaf.field),
-    (field) => names.get(field) ?? `tess-connector-${encode(connector.id)}-${encode(field)}`,
-  );
-  const env = { ...connector.env };
-  const headers = { ...connector.headers };
-  let auth = connector.auth;
-  for (const leaf of leaves) {
-    const value = mapped[leaf.field] as SettingsSecretValue;
-    if (leaf.kind === "env") {
-      env[leaf.key] = value;
-    } else if (leaf.kind === "header") {
-      headers[leaf.key] = value;
-    } else if (auth?.type === "bearer") {
-      auth = { type: "bearer", token: value };
-    }
-  }
-  return { ...connector, env, headers, auth };
-};
-
 function mapSecretFieldGroups(
   settings: ServerSettings,
   mapFields: SecretFieldsMapper,
@@ -331,36 +241,13 @@ function mapSecretFieldGroups(
       ) as SimlockDeviceHostConfig,
   );
 
-  const tessConnectors = settings.tessConnectors.map((connector) =>
-    mapTessConnectorSecrets(connector, mapFields),
-  );
-
   return {
     ...settings,
-    tessConnectors,
     cloudSpeechCredentials: mapFields(
       settings.cloudSpeechCredentials,
       voiceSecretFields,
       (provider) => `voice-cloud-${provider}`,
     ) as ServerSettings["cloudSpeechCredentials"],
-    // tess: map Tess runtime secret slot
-    tessRuntime: mapFields(
-      settings.tessRuntime,
-      tessRuntimeSecretFields,
-      tessRuntimeSecretName,
-    ) as ServerSettings["tessRuntime"],
-    tessEnvironmentOverrides: {
-      ...settings.tessEnvironmentOverrides,
-      ...(settings.tessEnvironmentOverrides.tessRuntime === undefined
-        ? {}
-        : {
-            tessRuntime: mapFields(
-              settings.tessEnvironmentOverrides.tessRuntime,
-              tessRuntimeSecretFields,
-              tessEnvironmentRuntimeSecretName,
-            ),
-          }),
-    } as ServerSettings["tessEnvironmentOverrides"],
     providerInstances,
     sourceControlHosts,
     usageLimitSources,
@@ -479,20 +366,5 @@ export function withoutRedirectedSecrets(
     simlockDeviceHosts: next.simlockDeviceHosts.map((host) =>
       rebound(host, simlockHosts.get(host.id), "agentToken", "gatewayUrl"),
     ),
-    // tess: clear saved Tess API key if baseUrl changes
-    tessRuntime: rebound(next.tessRuntime, current.tessRuntime, "apiKey", "baseUrl"),
-    tessEnvironmentOverrides: {
-      ...next.tessEnvironmentOverrides,
-      ...(next.tessEnvironmentOverrides.tessRuntime === undefined
-        ? {}
-        : {
-            tessRuntime: rebound(
-              next.tessEnvironmentOverrides.tessRuntime,
-              current.tessEnvironmentOverrides.tessRuntime,
-              "apiKey",
-              "baseUrl",
-            ),
-          }),
-    },
   };
 }

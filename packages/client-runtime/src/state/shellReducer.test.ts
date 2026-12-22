@@ -20,7 +20,7 @@ import {
   applyShellStreamEvents,
   applyShellStreamEventsWithStatus,
   applyShellStreamThreadPatch,
-  getShellThreadReplacementHint,
+  getShellArrayReplacementIndex,
   type ShellStreamEvent,
   mergeShellSnapshotProjects,
   reuseUnchangedThreadShells,
@@ -295,6 +295,13 @@ describe("applyShellStreamEvents", () => {
         patch: { archivedAt: later },
       },
     ];
+    const single = applyShellStreamEvents(seed, [
+      ...mixed.slice(0, 2),
+      { kind: "cursor", sequence: 8 },
+    ]);
+    expect(single.snapshotSequence).toBe(8);
+    expect(getShellArrayReplacementIndex(seed.threads, single.threads)).toBe(0);
+
     const batched = applyShellStreamEvents(seed, mixed);
     const sequential = mixed.reduce(applyShellStreamEvent, seed);
     expect(batched).toEqual(sequential);
@@ -304,42 +311,6 @@ describe("applyShellStreamEvents", () => {
     expect(batched.threads[0]?.visibleItemCount).toBe(3);
     expect(batched.threads[0]?.lastVisitedAt).toEqual(later);
     expect(batched.threads[0]?.providerInstanceHistory).toEqual([ProviderInstanceId.make("codex")]);
-  });
-
-  it("records single-thread replacement hints for individual and batched patches", () => {
-    const seed = {
-      ...v2ShellSnapshot,
-      snapshotSequence: 4,
-      threads: [a, b],
-      archivedThreads: [archived],
-    };
-    const patch = (sequence: number): ShellStreamEvent => ({
-      kind: "thread.patched",
-      sequence,
-      location: "active",
-      threadId: a.id,
-      patch: { title: `Patched ${sequence}` },
-    });
-
-    const single = applyShellStreamEvent(seed, patch(5));
-    const singleHint = getShellThreadReplacementHint(seed.threads, single.threads);
-    expect(singleHint?.threadId).toBe(a.id);
-    expect(singleHint?.index).toBe(0);
-    expect(singleHint?.previousThread).toBe(a);
-    expect(singleHint?.nextThread.title).toBe("Patched 5");
-    expect(single.archivedThreads).toBe(seed.archivedThreads);
-
-    const batched = applyShellStreamEvents(seed, [
-      { kind: "cursor", sequence: 5 },
-      patch(6),
-      { kind: "cursor", sequence: 7 },
-    ]);
-    const batchedHint = getShellThreadReplacementHint(seed.threads, batched.threads);
-    expect(batchedHint?.threadId).toBe(a.id);
-    expect(batchedHint?.index).toBe(0);
-    expect(batchedHint?.previousThread).toBe(a);
-    expect(batchedHint?.nextThread.title).toBe("Patched 6");
-    expect(batched.threads[1]).toBe(b);
   });
 
   it("flags missing active thread.patched targets without advancing snapshotSequence past them", () => {
@@ -503,4 +474,43 @@ describe("decodeShellSnapshotDeferringPullRequests with compact wire", () => {
         expect(replacedWithEmpty.threads[0]?.pullRequests).toEqual([]);
       }),
   );
+
+  it("indexes batched thread updates in O(N) and ignores unknown future event kinds", () => {
+    let rowVisits = 0;
+    const makeCountingRow = (index: number, title?: string) => ({
+      ...v2ThreadShell,
+      ...(title === undefined ? {} : { title }),
+      get id() {
+        rowVisits += 1;
+        return ThreadId.make(`thread-${index}`);
+      },
+    });
+    const indexed = applyShellStreamEventsWithStatus(
+      {
+        ...v2ShellSnapshot,
+        snapshotSequence: 1,
+        threads: Array.from({ length: 50 }, (_, index) => makeCountingRow(index)),
+      },
+      Array.from({ length: 50 }, (_, index) => ({
+        kind: "thread.updated" as const,
+        sequence: 2 + index,
+        location: "active" as const,
+        thread: makeCountingRow(index, "Indexed"),
+      })),
+    );
+    expect(indexed.snapshot.snapshotSequence).toBe(51);
+    expect(rowVisits).toBeLessThanOrEqual(50 * 6);
+
+    const withUnknown = applyShellStreamEventsWithStatus(indexed.snapshot, [
+      { kind: "future.event", sequence: 99 } as never,
+      {
+        kind: "thread.removed",
+        sequence: 52,
+        location: "active",
+        threadId: ThreadId.make("thread-0"),
+      },
+    ]);
+    expect(withUnknown.missingPatchTarget).toBe(false);
+    expect(withUnknown.snapshot.snapshotSequence).toBe(52);
+  });
 });

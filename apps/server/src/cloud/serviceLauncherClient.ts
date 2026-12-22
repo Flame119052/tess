@@ -8,11 +8,14 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Ref from "effect/Ref";
+import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 
 import packageJson from "../../package.json" with { type: "json" };
+import * as DatabaseMigrationProgress from "../persistence/DatabaseMigrationProgress.ts";
 import { boundServiceLog, SERVICE_LOG_CHECK_INTERVAL_MS } from "../serviceLauncher.ts";
 import { bootServiceUnitPath } from "./bootService.ts";
 import {
@@ -20,7 +23,6 @@ import {
   isVersionExecutable,
   launcherOwnsVersionsDir,
   pinnedRuntimePaths,
-  preferTessRuntime,
   pinnedRuntimeVersionsDir,
   readPosixLauncherTarget,
   writePosixLauncher,
@@ -56,7 +58,7 @@ export class ServiceLauncherClientError extends Schema.TaggedError<ServiceLaunch
       case "decode-context":
         return "The service launcher supplied invalid startup context.";
       case "version-mismatch":
-        return "The service launcher started a different Tess version.";
+        return "The service launcher started a different t3 version.";
       case "unmanaged":
         return "This server is not managed by the launcher.";
       case "send":
@@ -237,21 +239,34 @@ export const repointLaunchers = Effect.fn("cloud.service_launcher_client.repoint
       environment["T3CODE_INSTALL_BIN_DIR"] ||
       (environment["HOME"] ? path.join(environment["HOME"], ".local", "bin") : undefined);
     const candidates = new Set<string>();
+    if (installBinDir !== undefined) candidates.add(path.join(installBinDir, "t3"));
     const searchPath = environment["PATH"] ?? "";
     const cwd = yield* HostProcess.WorkingDirectory;
-    for (const name of ["tess", "t3"]) {
-      if (installBinDir !== undefined) candidates.add(path.join(installBinDir, name));
-      for (const directory of searchPath === "" ? [] : searchPath.split(":")) {
-        const candidate = path.resolve(cwd, directory || ".", name);
+    for (const directory of searchPath.split(":")) {
+      // Like the shell, an empty entry of a nonempty PATH is the working directory.
+      if (directory.length === 0 && searchPath.length === 0) continue;
+      const candidate = path.join(directory || cwd, "t3");
+      if (directory.length === 0) {
+        // The shell passes over a working-directory entry it cannot run and keeps searching.
         const info = yield* fs.stat(candidate).pipe(Effect.option);
-        if (
-          Option.isSome(info) &&
-          info.value.type === "File" &&
-          (directory !== "" || (info.value.mode & 0o111) !== 0)
-        ) {
-          candidates.add(candidate);
-          break;
+        if (Option.isNone(info) || info.value.type !== "File" || (info.value.mode & 0o111) === 0) {
+          continue;
         }
+        candidates.add(candidate);
+        break;
+      }
+      if (
+        yield* fs.exists(candidate).pipe(
+          Effect.catch((cause) =>
+            Effect.logWarning("Could not check the t3 command on PATH", {
+              launchedAs: candidate,
+              cause,
+            }).pipe(Effect.as(false)),
+          ),
+        )
+      ) {
+        candidates.add(candidate);
+        break;
       }
     }
     const versionsDir = pinnedRuntimeVersionsDir(path, input.baseDir);
@@ -263,16 +278,11 @@ export const repointLaunchers = Effect.fn("cloud.service_launcher_client.repoint
       .readFileString(path.join(path.dirname(versionsDir), "launchers"))
       .pipe(Effect.orElseSucceed(() => ""));
     for (const launcher of recorded.split(/\r?\n/)) {
-      if (path.isAbsolute(launcher) && ["tess", "t3"].includes(path.basename(launcher))) {
+      if (path.isAbsolute(launcher) && path.basename(launcher) === "t3") {
         candidates.add(path.resolve(launcher));
       }
     }
-    const target = yield* preferTessRuntime(
-      fs,
-      path,
-      pinnedRuntimePaths(path, input.baseDir, input.targetVersion, platform),
-      platform,
-    );
+    const target = pinnedRuntimePaths(path, input.baseDir, input.targetVersion, platform);
     for (const launchedAs of candidates) {
       yield* Effect.scoped(
         Effect.gen(function* () {
@@ -310,7 +320,7 @@ export const repointLaunchers = Effect.fn("cloud.service_launcher_client.repoint
         Effect.catchCause((cause) =>
           Cause.hasInterrupts(cause)
             ? Effect.interrupt
-            : Effect.logWarning("Could not move the Tess command to the updated version", {
+            : Effect.logWarning("Could not move the t3 command to the updated version", {
                 launchedAs,
                 cause,
               }),
@@ -506,5 +516,31 @@ export const make = Effect.fn("cloud.service_launcher_client.make")(function* (o
     prepareTrial,
   });
 });
+
+// Well inside the launcher's prepared deadline.
+const MIGRATING_REPORT_INTERVAL = "1 minute";
+
+/**
+ * The launcher restarts its prepared deadline on each report, so a long migration is not rolled
+ * back. Built before persistence, unlike the client, so it runs while migrations do.
+ */
+export const layerReportTrialMigrations = Layer.effectDiscard(
+  Effect.gen(function* () {
+    const { host, context } = yield* resolveStartup();
+    const pending = context?.update?.status === "pending" ? context.update : undefined;
+    if (pending === undefined) return;
+    const migration = yield* DatabaseMigrationProgress.DatabaseMigrationProgress;
+    yield* Ref.get(migration.current).pipe(
+      Effect.flatMap((step) =>
+        step === null
+          ? Effect.void
+          : // A closed channel reaches the callback instead of throwing.
+            Effect.sync(() => host.send({ type: "migrating", updateId: pending.id }, () => {})),
+      ),
+      Effect.repeat(Schedule.spaced(MIGRATING_REPORT_INTERVAL)),
+      Effect.forkScoped,
+    );
+  }).pipe(Effect.ignore),
+);
 
 export const layer = Layer.effect(ServiceLauncherClient, make());

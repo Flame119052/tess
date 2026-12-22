@@ -4,13 +4,6 @@ import { T } from "gt-react";
 /** What turning on usage access lets T3 Code read for this agent. Keep in step with its usage reader. */
 export function UsageAccessReads({ driver }: { readonly driver: ProviderDriverKind }) {
   switch (driver) {
-    case "qoder":
-      return (
-        <T>
-          Checks credits and model rates. Records tokens and credits for new turns while access is
-          on.
-        </T>
-      );
     case "claudeAgent":
       return (
         <T>
@@ -18,16 +11,12 @@ export function UsageAccessReads({ driver }: { readonly driver: ProviderDriverKi
           Anthropic for your reset credits.
         </T>
       );
-    case "nexus":
-      return <T>Counts Nexus turns in OpenCode history.</T>;
-    case "minimaxCode":
-      return <T>Reads token counts and model names from MiniMax Code.</T>;
     case "opencode":
       return <T>Reads its usage database, and its Go key to ask OpenCode for your Go limits.</T>;
     case "antigravity":
       return <T>Reads its conversation history, and its sign-in to ask Google for your limits.</T>;
     case "cursor":
-      return <T>Asks Grok Build for your account's usage, using the API key you gave Tess.</T>;
+      return <T>Asks Grok Build for your account's usage, using the API key you gave T3 Code.</T>;
     default:
       return <T>Reads its session history.</T>;
   }

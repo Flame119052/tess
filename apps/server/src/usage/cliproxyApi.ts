@@ -7,6 +7,7 @@ import {
   type UsageLimitSourceConfig,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as Digest from "effect/crypto/Digest";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -21,7 +22,7 @@ import {
   HttpClientResponse,
 } from "effect/http";
 
-import { codexHubSignIn } from "@t3tools/shared/codexSignInUrl";
+import { transportErrorCode, UNTRUSTED_CERTIFICATE_CODES } from "../httpClientErrors.ts";
 import { codexPlanLabel } from "../provider/CodexProvider.ts";
 import { codexRateLimitsToLimits } from "../provider/codexUsageLimits.ts";
 import { claudeUsageResponseToLimits } from "../provider/claudeUsageLimits.ts";
@@ -39,13 +40,9 @@ export interface CliproxyHub {
 
 const AuthFile = Schema.Struct({
   id: Schema.String,
-  name: Schema.optional(Schema.String),
   auth_index: Schema.String,
   provider: Schema.String,
   email: Schema.optional(Schema.String),
-  account_id: Schema.optional(Schema.String),
-  chatgpt_account_id: Schema.optional(Schema.String),
-  plan_type: Schema.optional(Schema.String),
   disabled: Schema.optional(Schema.Boolean),
   id_token: Schema.optional(
     Schema.Struct({
@@ -60,9 +57,11 @@ const AuthFileModels = Schema.Struct({
   models: Schema.Array(Schema.Struct({ id: Schema.String })),
 });
 const ApiResponse = Schema.Struct({ status_code: Schema.Number, body: Schema.String });
+const isResetDelay = Schema.is(Schema.Int.check(Schema.isGreaterThan(0)));
 const CodexWindow = Schema.Struct({
   used_percent: Schema.Number,
   reset_at: Schema.optional(Schema.NullOr(Schema.Number)),
+  reset_after_seconds: Schema.optional(Schema.Unknown),
   limit_window_seconds: Schema.optional(Schema.Number),
 });
 const CodexUsage = Schema.Struct({
@@ -123,9 +122,6 @@ const CreditList = Schema.Struct({
 });
 
 const decodeAuthFiles = Schema.decodeUnknownEffect(AuthFiles);
-const SignInStart = Schema.Struct({ url: Schema.String, state: Schema.optional(Schema.String) });
-const decodeSignInStart = Schema.decodeUnknownEffect(SignInStart);
-const decodeSignInStatus = Schema.decodeUnknownEffect(Schema.Struct({ status: Schema.String }));
 const decodeAuthFileModels = Schema.decodeUnknownEffect(AuthFileModels);
 const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 const decodeApiResponse = Schema.decodeUnknownEffect(ApiResponse);
@@ -199,24 +195,6 @@ function grokUsageResponseToLimits(response: typeof GrokUsageResponse.Type, chec
 const decodeGrokUsage = Schema.decodeUnknownEffect(Schema.fromJsonString(GrokUsageResponse));
 const isUsageLimitSourceError = Schema.is(UsageLimitSourceError);
 
-// Extra CAs can fix untrusted chains; expiry/hostname failures report codes only.
-const UNTRUSTED_CERTIFICATE_CODES = new Set([
-  "DEPTH_ZERO_SELF_SIGNED_CERT",
-  "SELF_SIGNED_CERT_IN_CHAIN",
-  "UNABLE_TO_GET_ISSUER_CERT_LOCALLY",
-  "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
-]);
-
-// fetch wraps Node error codes in generic TypeErrors.
-const nodeErrorCode = (cause: unknown) => {
-  for (let error = cause, depth = 0; error instanceof Error && depth < 3; depth += 1) {
-    const code = (error as { readonly code?: unknown }).code;
-    if (typeof code === "string" && /^[A-Z0-9_]{1,64}$/.test(code)) return code;
-    error = error.cause;
-  }
-  return undefined;
-};
-
 // Hub responses can contain credentials; expose only failure kind, HTTP status or Node code.
 const describeManagementFailure = (error: unknown) => {
   if (Cause.isTimeoutError(error)) return "The hub did not answer within 15 seconds.";
@@ -225,7 +203,7 @@ const describeManagementFailure = (error: unknown) => {
     if (reason._tag === "StatusCodeError") {
       return `The hub answered with HTTP ${reason.response.status}.`;
     }
-    const code = reason._tag === "TransportError" ? nodeErrorCode(reason.cause) : undefined;
+    const code = transportErrorCode(error);
     if (code !== undefined && UNTRUSTED_CERTIFICATE_CODES.has(code)) {
       return `The hub's TLS certificate is not trusted (${code}). If it comes from a private CA, add that CA to NODE_EXTRA_CA_CERTS.`;
     }
@@ -282,21 +260,12 @@ interface HubProvider {
   }) => Effect.Effect<HubReading, UsageLimitSourceError | Schema.SchemaError>;
 }
 
-const authFileWorkspaceId = (account: AuthFile): string | undefined => {
-  const value =
-    account.id_token?.chatgpt_account_id?.trim() ||
-    account.chatgpt_account_id?.trim() ||
-    account.account_id?.trim();
-  return value || undefined;
-};
-
-const listedIdentity = (account: AuthFile) => {
-  const workspaceId = authFileWorkspaceId(account);
-  return {
-    ...(account.email?.trim() ? { email: account.email.trim() } : {}),
-    ...(workspaceId ? { workspaceId } : {}),
-  };
-};
+const listedIdentity = (account: AuthFile) => ({
+  ...(account.email ? { email: account.email } : {}),
+  ...(account.id_token?.chatgpt_account_id?.trim()
+    ? { workspaceId: account.id_token.chatgpt_account_id.trim() }
+    : {}),
+});
 
 const credits = Effect.fn("CliproxyApi.credits")(function* (call: HubCall) {
   const response = yield* decodeCreditList(yield* call(CREDIT_URL));
@@ -313,20 +282,22 @@ const credits = Effect.fn("CliproxyApi.credits")(function* (call: HubCall) {
 
 const CODEX_HUB: HubProvider = {
   driver: ProviderDriverKind.make("codex"),
-  header: (account) => {
-    const workspaceId = authFileWorkspaceId(account);
-    return {
-      Authorization: "Bearer $TOKEN$",
-      "Content-Type": "application/json",
-      "OpenAI-Beta": "codex-1",
-      Originator: "Codex Desktop",
-      ...(workspaceId ? { "Chatgpt-Account-Id": workspaceId } : {}),
-    };
-  },
+  header: (account) => ({
+    Authorization: "Bearer $TOKEN$",
+    "Content-Type": "application/json",
+    "OpenAI-Beta": "codex-1",
+    Originator: "Codex Desktop",
+    ...(account.id_token?.chatgpt_account_id
+      ? { "Chatgpt-Account-Id": account.id_token.chatgpt_account_id }
+      : {}),
+  }),
   read: Effect.fnUntraced(function* ({ account, call, checkedAt }) {
-    const [usage, available] = yield* Effect.all(
+    const [[usage, receivedAtMs], available] = yield* Effect.all(
       [
-        call(`${CODEX_BASE}/usage`).pipe(Effect.flatMap(decodeCodexUsage)),
+        call(`${CODEX_BASE}/usage`).pipe(
+          Effect.flatMap(decodeCodexUsage),
+          Effect.zip(Clock.currentTimeMillis),
+        ),
         credits(call).pipe(
           Effect.timeoutOption(OPTIONAL_HUB_CALL_TIMEOUT),
           Effect.map(Option.getOrUndefined),
@@ -339,7 +310,11 @@ const CODEX_HUB: HubProvider = {
       window
         ? {
             usedPercent: window.used_percent,
-            resetsAt: window.reset_at ?? null,
+            resetsAt:
+              window.reset_at ??
+              (isResetDelay(window.reset_after_seconds)
+                ? receivedAtMs / 1000 + window.reset_after_seconds
+                : null),
             ...(window.limit_window_seconds === undefined
               ? {}
               : { windowDurationMins: window.limit_window_seconds / 60 }),
@@ -347,10 +322,7 @@ const CODEX_HUB: HubProvider = {
         : null;
     const next = available?.[0];
     const planType =
-      usage.plan_type ??
-      account.id_token?.plan_type ??
-      account.id_token?.chatgpt_plan_type ??
-      account.plan_type;
+      usage.plan_type ?? account.id_token?.plan_type ?? account.id_token?.chatgpt_plan_type;
     return {
       ...listedIdentity(account),
       plan: codexPlanLabel(planType),
@@ -432,7 +404,8 @@ const HUB_PROVIDERS = new Map<string, HubProvider>([
   [
     "xai",
     {
-      driver: ProviderDriverKind.make("grok"),
+      // Grok Build logins report as the cursor driver; the legacy grok driver is retired.
+      driver: ProviderDriverKind.make("cursor"),
       header: () => ({
         Authorization: "Bearer $TOKEN$",
         "x-xai-token-auth": "xai-grok-cli",
@@ -458,7 +431,6 @@ export const makeCliproxyApi = Effect.gen(function* () {
     hub: CliproxyHub,
     path: string,
     body?: unknown,
-    method: "GET" | "POST" | "DELETE" = body === undefined ? "GET" : "POST",
   ) {
     const url = yield* Effect.try({
       try: () => {
@@ -470,11 +442,7 @@ export const makeCliproxyApi = Effect.gen(function* () {
       catch: () => new UsageLimitSourceError({ detail: "The hub URL is not valid." }),
     });
     const request = (
-      method === "GET"
-        ? HttpClientRequest.get(url)
-        : method === "DELETE"
-          ? HttpClientRequest.delete(url)
-          : HttpClientRequest.post(url)
+      body === undefined ? HttpClientRequest.get(url) : HttpClientRequest.post(url)
     ).pipe(HttpClientRequest.setHeader("Authorization", `Bearer ${hub.managementKey}`));
     const response = yield* client
       .execute(body === undefined ? request : request.pipe(HttpClientRequest.bodyJsonUnsafe(body)))
@@ -633,7 +601,7 @@ export const makeCliproxyApi = Effect.gen(function* () {
         `${CREDIT_URL}/consume`,
         {
           redeem_request_id: yield* creditRedeemRequestId(
-            authFileWorkspaceId(account) ?? account.id,
+            account.id_token?.chatgpt_account_id ?? account.id,
             creditId,
           ).pipe(Effect.provideService(Digest.Digest, digest)),
           credit_id: creditId,
@@ -672,86 +640,5 @@ export const makeCliproxyApi = Effect.gen(function* () {
       ),
     );
   });
-  // Only Codex is offered: the documented manual callback names no provider for Claude.
-  const startSignIn = Effect.fn("CliproxyApi.startSignIn")(function* (hub: CliproxyHub) {
-    const response = yield* management(hub, "codex-auth-url?is_webui=true").pipe(
-      Effect.flatMap(decodeSignInStart),
-      Effect.mapError((error) =>
-        isUsageLimitSourceError(error)
-          ? error
-          : new UsageLimitSourceError({ detail: "The hub did not start a sign-in." }),
-      ),
-    );
-    const signIn = codexHubSignIn(response.url, response.state);
-    if (!signIn) {
-      return yield* new UsageLimitSourceError({ detail: "The hub did not start a sign-in." });
-    }
-    return signIn;
-  });
-
-  const checkSignIn = Effect.fn("CliproxyApi.checkSignIn")(function* (
-    hub: CliproxyHub,
-    state: string,
-    redirectUrl: string | undefined,
-  ) {
-    const failed = new UsageLimitSourceError({ detail: "The hub could not finish the sign-in." });
-    if (redirectUrl !== undefined) {
-      const callback = URL.parse(redirectUrl);
-      if (
-        !callback ||
-        !/^https?:$/.test(callback.protocol) ||
-        callback.searchParams.get("state") !== state
-      ) {
-        return yield* new UsageLimitSourceError({
-          detail: "Paste the full address from the browser after signing in.",
-        });
-      }
-      yield* management(hub, "oauth-callback", {
-        provider: "codex",
-        state,
-        redirect_url: redirectUrl,
-      }).pipe(Effect.mapError(() => failed));
-    }
-    const response = yield* management(
-      hub,
-      `get-auth-status?state=${encodeURIComponent(state)}`,
-    ).pipe(
-      Effect.flatMap(decodeSignInStatus),
-      Effect.mapError(() => failed),
-    );
-    const status =
-      response.status === "ok" ? "complete" : response.status === "wait" ? "waiting" : "failed";
-    return { status } as const;
-  });
-
-  const removeAccount = Effect.fn("CliproxyApi.removeAccount")(function* (
-    hub: CliproxyHub,
-    accountId: string,
-    email: string | undefined,
-  ) {
-    const missing = new UsageLimitSourceError({
-      detail: "That account is no longer on the hub. Refresh to see its current accounts.",
-    });
-    const files = yield* authFiles(hub).pipe(
-      Effect.mapError((error) =>
-        isUsageLimitSourceError(error)
-          ? error
-          : new UsageLimitSourceError({ detail: "The hub could not list accounts." }),
-      ),
-    );
-    const account = files.find((file) => file.id === accountId && HUB_PROVIDERS.has(file.provider));
-    if (!account || (email !== undefined && listedIdentity(account).email !== email)) {
-      return yield* missing;
-    }
-    // The hub deletes by file name; a listing without one cannot name the file safely.
-    const name = account.name?.trim();
-    if (!name || !name.toLowerCase().endsWith(".json")) {
-      return yield* new UsageLimitSourceError({
-        detail: "This hub does not name the account's file. Remove it in the hub's own panel.",
-      });
-    }
-    yield* management(hub, `auth-files?name=${encodeURIComponent(name)}`, undefined, "DELETE");
-  });
-
-  return { readAccounts, consume, startSignIn, checkSignIn, removeAccount };
+  return { readAccounts, consume };
 });

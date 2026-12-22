@@ -151,11 +151,9 @@ export function CaptureShortcutConfig({
           {recorder.input}
         </div>
       ) : null}
-      {recorder.recording ? (
-        <p role="status" className="text-xs text-muted-foreground">
-          <T>Press your shortcut. Esc cancels.</T>
-        </p>
-      ) : null}
+      <p role="status" className={recorder.recording ? "text-xs text-muted-foreground" : "sr-only"}>
+        {recorder.recording ? (recorder.hint ?? <T>Press your shortcut. Esc cancels.</T>) : null}
+      </p>
       {result ? (
         <p role="status">
           {result.warning
@@ -224,7 +222,7 @@ export function CaptureShortcutConfig({
         <>
           <p className="text-muted-foreground">
             <T>
-              Allow Tess to read your desktop settings. You'll review any changes here before
+              Allow T3 Code to read your desktop settings. You'll review any changes here before
               saving.
             </T>
           </p>
@@ -246,7 +244,7 @@ export function CaptureShortcutConfig({
         <p role="status" className="text-muted-foreground">
           {state.shortcutPending
             ? gt`Connecting to your desktop…`
-            : gt`Restart Tess to finish connecting your shortcut.`}
+            : gt`Restart T3 Code to finish connecting your shortcut.`}
         </p>
       ) : null}
       <details className="text-xs text-muted-foreground">
@@ -273,7 +271,7 @@ export function CaptureShortcutConfig({
             </p>
             {niri ? (
               <p>
-                <T>Tess also reads any files included by this file.</T>
+                <T>T3 Code also reads any files included by this file.</T>
               </p>
             ) : null}
             {preview && preview.resolvedPath !== preview.path ? (
@@ -343,8 +341,8 @@ export function CaptureShortcutConfig({
           </Button>
           <p>
             <T>
-              Turn capture off in Tess to stop it. Remove the shortcut from <Var>{desktop}</Var> to
-              free up the keys.
+              Turn capture off in T3 Code to stop it. Remove the shortcut from <Var>{desktop}</Var>{" "}
+              to free up the keys.
             </T>
           </p>
           {state.shortcutActionRegistered === false ? (

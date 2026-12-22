@@ -1,4 +1,3 @@
-import "@t3tools/shared/initializeTessEnvironment";
 // oxlint-disable effecttsgo/node-builtin-import -- The service launcher starts before the CLI runtime.
 import * as NodeFS from "node:fs";
 import * as NodeModule from "node:module";
@@ -7,18 +6,19 @@ import * as NodeURL from "node:url";
 
 import { isEntrypoint } from "./entrypoint.ts";
 
-// Keep the executable's module URL so its modules find the native packages beside it.
-function loadExecutableModule(source?: string): unknown {
+// Loads the CLI outside the launcher's module graph. Packaged builds embed it as a raw asset.
+async function loadCliMain(): Promise<typeof import("./binMain.ts")> {
+  if (!NodeSea.isSea()) return import("./binMain.ts");
+
+  // Keep the executable's module URL so the CLI finds the web client and native packages beside it.
   const require = NodeModule.createRequire(import.meta.url);
   // require() resolves links in the executable path, such as a Windows junction.
   const cliUrl = NodeURL.pathToFileURL(require.resolve(process.execPath)).href;
   // The CLI's chunks are assets that appear to sit beside the executable. The hooks stay
   // registered because the CLI imports most of its chunks lazily.
   const assets = new Map([[cliUrl, "binMain.mjs"]]);
-  if (source === undefined) {
-    for (const key of NodeSea.getAssetKeys()) {
-      if (key !== "binMain.mjs") assets.set(new URL(key, cliUrl).href, key);
-    }
+  for (const key of NodeSea.getAssetKeys()) {
+    if (key !== "binMain.mjs") assets.set(new URL(key, cliUrl).href, key);
   }
   NodeModule.registerHooks({
     resolve(specifier, context, next) {
@@ -35,17 +35,12 @@ function loadExecutableModule(source?: string): unknown {
       if (asset === undefined) return next(url, context);
       return {
         format: "module",
-        source: source ?? new Uint8Array(NodeSea.getRawAsset(asset)),
+        source: new Uint8Array(NodeSea.getRawAsset(asset)),
         shortCircuit: true,
       };
     },
   });
-  return require(process.execPath);
-}
-
-async function loadCliMain(): Promise<typeof import("./binMain.ts")> {
-  if (!NodeSea.isSea()) return import("./binMain.ts");
-  return loadExecutableModule() as typeof import("./binMain.ts");
+  return require(process.execPath) as typeof import("./binMain.ts");
 }
 
 function ignoreOutputError(): void {}
@@ -84,9 +79,6 @@ if (
     // Single executables host the launcher here; other builds run it with `node -e`.
     const { run } = await import("@effect/platform-node-shared/NodeChildProcessProxy");
     run();
-  } else if (process.argv[2] === "__tts-worker" && process.send !== undefined) {
-    const { ttsWorkerSource } = await import("./speech/ttsWorker.ts");
-    loadExecutableModule(`const baseUrl = ${JSON.stringify(import.meta.url)};\n${ttsWorkerSource}`);
   } else {
     const { runCliCommand } = await loadCliMain();
     await runCliCommand();

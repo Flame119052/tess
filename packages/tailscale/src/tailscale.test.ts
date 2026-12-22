@@ -15,9 +15,6 @@ import * as NetService from "@t3tools/shared/Net";
 
 import {
   ensureTailscaleServe,
-  parseTailscaleExitNode,
-  parseTailscalePeers,
-  tailscaleNodePlatform,
   manageTailscaleServe,
   parseTailscaleServeRootHolders,
   parseTailscaleServeRoutesTo,
@@ -274,30 +271,6 @@ describe("tailscale", () => {
     }),
   );
 
-  it.effect("names the exit node in use", () =>
-    Effect.gen(function* () {
-      const inUse = yield* parseTailscaleExitNode(
-        JSON.stringify({
-          ExitNodeStatus: { ID: "nX", Online: true, TailscaleIPs: ["100.101.102.103/32"] },
-          Peer: {
-            "nodekey:a": { HostName: "laptop", DNSName: "laptop.tail.ts.net.", ExitNode: false },
-            "nodekey:b": {
-              HostName: "raspberrypi",
-              DNSName: "home-pi.tail.ts.net.",
-              ExitNode: true,
-            },
-          },
-        }),
-      );
-      assert.deepEqual(inUse, { name: "home-pi", online: true });
-
-      const unnamed = yield* parseTailscaleExitNode(`{"ExitNodeStatus":{"Online":false}}`);
-      assert.deepEqual(unnamed, { name: null, online: false });
-
-      assert.equal(yield* parseTailscaleExitNode(tailscaleStatusJson), null);
-    }),
-  );
-
   it.effect("reads the HTTPS serve capability from the status capability map", () =>
     Effect.gen(function* () {
       const enabled = yield* parseTailscaleStatus(
@@ -419,6 +392,7 @@ describe("tailscale", () => {
     readonly failServeStatus?: (call: number) => boolean;
     readonly failServeBg?: (call: number) => boolean;
     readonly serveStatusDelay?: Duration.Input;
+    readonly stallOnShutdown?: "status" | "off";
   }) => {
     const state = { currentRoot: null as string | null, serveStatusCalls: 0, serveBgCalls: 0 };
     const layer = Layer.mergeAll(
@@ -445,6 +419,8 @@ describe("tailscale", () => {
                           },
                         }),
                 });
+            if (state.serveStatusCalls > 1 && input.stallOnShutdown === "status")
+              return Effect.never;
             return state.serveStatusCalls === 1 && input.serveStatusDelay !== undefined
               ? Effect.succeed(handle).pipe(Effect.delay(input.serveStatusDelay))
               : Effect.succeed(handle);
@@ -456,7 +432,10 @@ describe("tailscale", () => {
             }
             state.currentRoot = "http://127.0.0.1:3773";
           }
-          if (args[args.length - 1] === "off") state.currentRoot = null;
+          if (args[args.length - 1] === "off") {
+            if (input.stallOnShutdown === "off") return Effect.never;
+            state.currentRoot = null;
+          }
           return Effect.succeed(mockHandle({ stdout: "" }));
         }),
       ),
@@ -466,6 +445,41 @@ describe("tailscale", () => {
     );
     return { state, layer };
   };
+
+  it.effect("skips shutdown probes when Serve was unreachable and never claimed", () =>
+    Effect.gen(function* () {
+      const { state, layer } = layerEmptyServePort({ failServeStatus: () => true });
+      const scope = yield* Scope.make("sequential");
+      yield* manageTailscaleServe({ localPort: 3773, servePort: 8443 }).pipe(
+        Scope.provide(scope),
+        Effect.provide(layer),
+      );
+      yield* TestClock.adjust("30 seconds");
+      const checks = state.serveStatusCalls;
+      yield* Scope.close(scope, Exit.void);
+      assert.equal(state.serveStatusCalls, checks);
+    }),
+  );
+
+  it.effect.each(["status", "off"] as const)(
+    "macOS shutdown finishes if the daemon hangs during Serve %s",
+    (stallOnShutdown) =>
+      Effect.gen(function* () {
+        const { state, layer } = layerEmptyServePort({ stallOnShutdown });
+        const scope = yield* Scope.make("sequential");
+        yield* manageTailscaleServe({ localPort: 3773, servePort: 8443 }).pipe(
+          Scope.provide(scope),
+          Effect.provideService(HostProcess.Platform, "darwin"),
+          Effect.provide(layer),
+        );
+        const closing = yield* Scope.close(scope, Exit.void).pipe(Effect.forkChild);
+        yield* TestClock.adjust("1 second");
+        assert.isDefined(closing.pollUnsafe());
+        yield* Fiber.join(closing);
+        assert.equal(state.serveStatusCalls, 2);
+        assert.equal(state.currentRoot, "http://127.0.0.1:3773");
+      }),
+  );
 
   it.effect("manageTailscaleServe claims an empty Serve port after a failed startup read", () =>
     Effect.gen(function* () {
@@ -480,6 +494,7 @@ describe("tailscale", () => {
       yield* TestClock.adjust(Duration.seconds(30));
       assert.equal(state.currentRoot, "http://127.0.0.1:3773");
       yield* Scope.close(scope, Exit.void);
+      assert.isNull(state.currentRoot);
     }),
   );
 
@@ -500,6 +515,41 @@ describe("tailscale", () => {
     }),
   );
 
+  // regression: #55136 - setting the route again can fail (no Tailscale operator, Tailscale
+  // still connecting) although the route a previous run left already reaches this server.
+  it.effect("manageTailscaleServe counts a route already reaching this server as published", () =>
+    Effect.gen(function* () {
+      const layer = Layer.mergeAll(
+        layerMockSpawner((_command, args) => {
+          if (args[0] === "status") return { stdout: tailscaleStatusJson };
+          if (args[1] === "status") {
+            return {
+              stdout: JSON.stringify({
+                TCP: { "8443": { HTTPS: true } },
+                Web: {
+                  "desktop.tail.ts.net:8443": {
+                    Handlers: { "/": { Proxy: "http://127.0.0.1:3773" } },
+                  },
+                },
+              }),
+            };
+          }
+          return { code: 1, stderr: "Access denied: serve config denied" };
+        }),
+        Layer.mock(NetService.NetService, {
+          hasListenerOnHost: (port) => Effect.succeed(port === 3773),
+        }),
+      );
+      const scope = yield* Scope.make("sequential");
+      const published = yield* manageTailscaleServe({ localPort: 3773, servePort: 8443 }).pipe(
+        Scope.provide(scope),
+        Effect.provide(layer),
+      );
+      assert.isTrue(published);
+      yield* Scope.close(scope, Exit.void);
+    }),
+  );
+
   it.effect("manageTailscaleServe waits out a slow startup Serve status read", () =>
     Effect.gen(function* () {
       const { state, layer } = layerEmptyServePort({ serveStatusDelay: Duration.seconds(5) });
@@ -513,41 +563,6 @@ describe("tailscale", () => {
       assert.isTrue(yield* Fiber.join(fiber));
       assert.equal(state.currentRoot, "http://127.0.0.1:3773");
       yield* Scope.close(scope, Exit.void);
-    }),
-  );
-});
-
-describe("tailscale peer discovery", () => {
-  it.effect("parses computers and excludes phones", () =>
-    Effect.gen(function* () {
-      const peers = yield* parseTailscalePeers(
-        JSON.stringify({
-          BackendState: "Running",
-          Peer: {
-            a: {
-              ID: "a",
-              HostName: "imac",
-              DNSName: "imac.tailnet.",
-              OS: "macOS",
-              TailscaleIPs: ["100.64.0.1"],
-              Online: true,
-            },
-            b: {
-              ID: "b",
-              HostName: "phone",
-              DNSName: "phone.tailnet.",
-              OS: "iOS",
-              TailscaleIPs: ["100.64.0.2"],
-              Online: true,
-            },
-          },
-        }),
-      );
-      assert.deepStrictEqual(
-        peers.map((peer) => peer.hostName),
-        ["imac"],
-      );
-      assert.strictEqual(tailscaleNodePlatform("windows"), "windows");
     }),
   );
 });

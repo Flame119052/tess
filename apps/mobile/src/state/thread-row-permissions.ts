@@ -9,6 +9,8 @@ import {
 } from "@t3tools/contracts";
 import { AsyncResult, Atom } from "effect/reactivity";
 
+import { canShareWithGuest } from "@t3tools/client-runtime/state/guest-share";
+
 export interface ThreadRowPermissions {
   readonly canOperateThread: boolean;
   readonly triageOnly: boolean;
@@ -69,7 +71,10 @@ export function createThreadRowPermissionsAtom(input: {
       const computed: ThreadRowPermissions = {
         canOperateThread,
         triageOnly,
-        canShareWithGuest: false,
+        canShareWithGuest: canShareWithGuest(
+          get(input.guestSharePermissionAtom(environmentId)),
+          config,
+        ),
         canMoveThreads:
           get(input.moveThreadPermissionAtom(environmentId)) && offersLinkedEnvironments(config),
         canGroupThreads: canOperateThread && config?.settings.threadGroupsEnabled === true,

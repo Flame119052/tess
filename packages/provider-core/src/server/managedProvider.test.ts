@@ -144,40 +144,6 @@ const enrichedSnapshotSecond: ServerProvider = {
 
 describe("makeManagedServerProvider", () => {
   it.effect(
-    "retains the same instance's last usage window when a transient check cannot start",
-    () =>
-      Effect.scoped(
-        Effect.gen(function* () {
-          const limits = {
-            checkedAt: "2026-04-10T00:05:00.000Z",
-            windows: [
-              {
-                id: "five_hour",
-                kind: "session",
-                label: "Session",
-                usedPercent: 100,
-                resetsAt: "2026-04-10T04:05:00.000Z",
-              },
-            ],
-          } as const;
-          const provider = yield* makeManagedServerProvider<TestSettings>({
-            resolveMaintenance: () => Effect.die("unexpected maintenance"),
-            getSettings: Effect.succeed({ enabled: true }),
-            streamSettings: Stream.empty,
-            haveSettingsChanged: () => false,
-            initialSnapshot: () => Effect.succeed({ ...refreshedSnapshot, usageLimits: limits }),
-            checkProvider: Effect.succeed({ ...initialSnapshot, checkIssue: "transient" as const }),
-            refreshOnInterval: false,
-          });
-          yield* Stream.take(provider.streamChanges, 1).pipe(Stream.runDrain);
-          const failed = yield* provider.getSnapshot;
-          assert.equal(failed.checkIssue, "transient");
-          assert.deepStrictEqual(failed.usageLimits, limits);
-        }),
-      ).pipe(Effect.provide(layerAlwaysRunTest)),
-  );
-
-  it.effect(
     "runs the initial provider check in the background and streams the refreshed snapshot",
     () =>
       Effect.scoped(
@@ -613,6 +579,25 @@ describe("makeManagedServerProvider", () => {
     ).pipe(Effect.provide(layerAlwaysRunTest)),
   );
 
+  it.effect("refreshes a disabled provider without resolving maintenance", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const disabledSnapshot = { ...initialSnapshot, enabled: false };
+        const provider = yield* makeManagedServerProvider<TestSettings>({
+          resolveMaintenance: () => Effect.die("disabled providers must not look up versions"),
+          getSettings: Effect.succeed({ enabled: false }),
+          streamSettings: Stream.empty,
+          haveSettingsChanged: (previous, next) => previous.enabled !== next.enabled,
+          initialSnapshot: () => Effect.succeed(disabledSnapshot),
+          checkProvider: Effect.succeed(disabledSnapshot),
+          refreshInterval: "1 hour",
+        });
+
+        assert.deepStrictEqual(yield* provider.refresh, disabledSnapshot);
+      }),
+    ).pipe(Effect.provide(layerAlwaysRunTest)),
+  );
+
   it.effect("ignores stale enrichment callbacks after a newer refresh advances generation", () =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -738,150 +723,6 @@ describe("makeManagedServerProvider", () => {
         assert.deepStrictEqual(yield* provider.getSnapshot, update);
       }),
     ).pipe(Effect.provide(layerAlwaysRunTest)),
-  );
-
-  it.effect(
-    "reports a failed fresh quota check even when the Usage page retains a good reading",
-    () =>
-      Effect.scoped(
-        Effect.gen(function* () {
-          const cached = {
-            checkedAt: "2026-04-10T00:05:00.000Z",
-            windows: [{ id: "five_hour", kind: "session", label: "Session", usedPercent: 42 }],
-          } as const;
-          const invalidations = yield* Ref.make(0);
-          const limits = yield* Ref.make<ServerProvider["usageLimits"]>({
-            checkedAt: "2026-04-10T00:07:00.000Z",
-            windows: [],
-            unavailable: { reason: "probeFailed" },
-          });
-          const provider = yield* makeManagedServerProvider<TestSettings>({
-            resolveMaintenance: () => Effect.die("unexpected maintenance"),
-            getSettings: Effect.succeed({ enabled: true }),
-            streamSettings: Stream.empty,
-            haveSettingsChanged: () => false,
-            initialSnapshot: () => Effect.succeed(initialSnapshot),
-            checkProvider: Effect.succeed({ ...refreshedSnapshot, usageLimits: cached }),
-            checkUsageLimits: Ref.get(limits),
-            invalidateUsageCache: Ref.update(invalidations, (n) => n + 1),
-            refreshOnInterval: false,
-          });
-          yield* Stream.take(provider.streamChanges, 1).pipe(Stream.runDrain);
-          assert.equal(yield* provider.refreshUsage!({ fresh: true }), "probeFailed");
-          assert.deepEqual((yield* provider.getSnapshot).usageLimits, cached);
-          assert.equal(yield* Ref.get(invalidations), 1);
-          yield* Ref.set(limits, cached);
-          assert.equal(yield* provider.refreshUsage!(), undefined);
-          assert.equal(yield* Ref.get(invalidations), 1);
-        }),
-      ).pipe(Effect.provide(layerAlwaysRunTest)),
-  );
-
-  it.effect(
-    "joins a queued refresh and upgrades it to a single fresh usage check for overlapping sends",
-    () =>
-      Effect.scoped(
-        Effect.gen(function* () {
-          const reads = yield* Ref.make(0);
-          const invalidations = yield* Ref.make(0);
-          const started = yield* Deferred.make<void>();
-          const resume = yield* Deferred.make<void>();
-          const provider = yield* makeManagedServerProvider<TestSettings>({
-            resolveMaintenance: () => Effect.die("unexpected maintenance"),
-            getSettings: Effect.succeed({ enabled: true }),
-            streamSettings: Stream.empty,
-            haveSettingsChanged: () => false,
-            initialSnapshot: () => Effect.succeed(initialSnapshot),
-            checkProvider: Effect.succeed(refreshedSnapshot),
-            checkUsageLimits: Effect.gen(function* () {
-              yield* Ref.update(reads, (n) => n + 1);
-              yield* Deferred.succeed(started, undefined);
-              yield* Deferred.await(resume);
-              return {
-                checkedAt: "2026-04-10T00:05:00.000Z",
-                windows: [{ id: "hour", kind: "session", label: "Hour", usedPercent: 35 }],
-              } as const;
-            }),
-            invalidateUsageCache: Ref.update(invalidations, (n) => n + 1),
-            refreshOnInterval: false,
-          });
-          yield* Stream.take(provider.streamChanges, 1).pipe(Stream.runDrain);
-          const refresh = provider.refreshUsage!;
-          const first = yield* refresh().pipe(Effect.forkChild);
-          yield* Deferred.await(started);
-          const queued = yield* refresh().pipe(Effect.forkChild({ startImmediately: true }));
-          const sends = yield* Effect.forEach([1, 2], () =>
-            refresh({ fresh: true }).pipe(Effect.forkChild({ startImmediately: true })),
-          );
-          for (const send of sends) assert.isUndefined(send.pollUnsafe());
-          yield* Deferred.succeed(resume, undefined);
-          yield* Fiber.join(first);
-          yield* Fiber.join(queued);
-          for (const send of sends) assert.isUndefined(yield* Fiber.join(send));
-          assert.equal(yield* Ref.get(reads), 2);
-          assert.equal(yield* Ref.get(invalidations), 1);
-          assert.equal((yield* provider.getSnapshot).usageLimits?.windows[0]?.usedPercent, 35);
-        }),
-      ).pipe(Effect.provide(layerAlwaysRunTest)),
-  );
-
-  it.effect(
-    "keeps the shared usage read alive after the first send is cancelled, then shares real failures",
-    () =>
-      Effect.scoped(
-        Effect.gen(function* () {
-          const reads = yield* Ref.make(0);
-          const started = yield* Deferred.make<void>();
-          const resume = yield* Deferred.make<void>();
-          const resumeRetry = yield* Deferred.make<void>();
-          const provider = yield* makeManagedServerProvider<TestSettings>({
-            resolveMaintenance: () => Effect.die("unexpected maintenance"),
-            getSettings: Effect.succeed({ enabled: true }),
-            streamSettings: Stream.empty,
-            haveSettingsChanged: () => false,
-            initialSnapshot: () => Effect.succeed(initialSnapshot),
-            checkProvider: Effect.succeed(refreshedSnapshot),
-            checkUsageLimits: Effect.gen(function* () {
-              const read = yield* Ref.updateAndGet(reads, (n) => n + 1);
-              yield* Deferred.succeed(started, undefined);
-              if (read === 1) {
-                yield* Deferred.await(resume);
-                return {
-                  checkedAt: "2026-04-10T00:05:00.000Z",
-                  windows: [{ id: "hour", kind: "session", label: "Hour", usedPercent: 17 }],
-                } as const;
-              }
-              yield* Deferred.await(resumeRetry);
-              return {
-                checkedAt: "2026-04-10T00:05:00.000Z",
-                windows: [],
-                unavailable: { reason: "probeFailed" },
-              } as const;
-            }),
-            refreshOnInterval: false,
-          });
-          yield* Stream.take(provider.streamChanges, 1).pipe(Stream.runDrain);
-          const send = provider.refreshUsage!({ fresh: true }).pipe(
-            Effect.forkChild({ startImmediately: true }),
-          );
-          const first = yield* send;
-          yield* Deferred.await(started);
-          const waiting = yield* send;
-          yield* Fiber.interrupt(first);
-          assert.equal(yield* Ref.get(reads), 1);
-          assert.isUndefined(waiting.pollUnsafe());
-          yield* Deferred.succeed(resume, undefined);
-          assert.isUndefined(yield* Fiber.join(waiting));
-          assert.equal((yield* provider.getSnapshot).usageLimits?.windows[0]?.usedPercent, 17);
-          assert.equal(yield* Ref.get(reads), 1);
-          const retry = yield* send;
-          const other = yield* send;
-          yield* Deferred.succeed(resumeRetry, undefined);
-          assert.equal(yield* Fiber.join(retry), "probeFailed");
-          assert.equal(yield* Fiber.join(other), "probeFailed");
-          assert.equal(yield* Ref.get(reads), 2);
-        }),
-      ).pipe(Effect.provide(layerAlwaysRunTest)),
   );
 
   it.effect(

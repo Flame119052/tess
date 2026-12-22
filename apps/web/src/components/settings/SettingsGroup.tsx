@@ -1,5 +1,4 @@
 import type { ComponentProps } from "react";
-import { studio } from "../desk/experiment";
 
 import { cn } from "../../lib/utils";
 
@@ -18,7 +17,7 @@ export function SettingsGroup({
       {...props}
       className={cn(
         "relative overflow-visible text-foreground",
-        variant === "grouped" && !studio
+        variant === "grouped"
           ? "rounded-xl border border-border/60 bg-card/40 shadow-xs/5"
           : "space-y-1",
         variant === "grouped" &&

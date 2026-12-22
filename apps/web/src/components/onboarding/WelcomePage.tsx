@@ -1,3 +1,4 @@
+import { useAuth } from "@clerk/react";
 import { useAtomValue } from "@effect/atom-react";
 import type {
   AgentSessionProjectCandidate,
@@ -18,6 +19,8 @@ import {
 import {
   AgentSessionSource,
   AuthProvidersManageScope,
+  AuthRelayReadScope,
+  AuthRelayWriteScope,
   AuthTerminalOperateScope,
   CommandId,
   AuthOrchestrationOperateScope,
@@ -27,16 +30,32 @@ import {
   withProviderUsageAccess,
 } from "@t3tools/contracts";
 import { Link, useBlocker } from "@tanstack/react-router";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
-import { ChevronDownIcon, ChevronRightIcon, PlusIcon, TerminalIcon } from "lucide-react";
-import { msg, T, useGT, useLocale, useMessages, Var } from "gt-react";
-import { useEffect, useEffectEvent, useRef, useState, type ReactNode } from "react";
+import { Atom } from "effect/reactivity";
+import {
+  CheckIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
+  FolderSearchIcon,
+  PlusIcon,
+  SmartphoneIcon,
+  TerminalIcon,
+} from "lucide-react";
+import { msg, T, useGT, useLocale, useMessages, Var, plural, part } from "gt-react";
+import { useEffect, useEffectEvent, useId, useRef, useState, type ReactNode } from "react";
 
 import { TYPOGRAPHY_ADVANCED_STORAGE_KEY } from "../../appearanceFonts";
+import { MOBILE_APP_URL } from "../../branding";
 import { isElectron } from "../../env";
 import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { usePersistEnvironmentProviderInstanceMutation } from "../../hooks/useSettings";
+import { useCloudLinkState } from "../../cloud/cloudLinkState";
+import { hasCloudPublicConfig } from "../../cloud/publicConfig";
+import { PRIVACY_POLICY_URL } from "../../legalLinks";
 import { workspaceAreaProps } from "../../lib/workspaceFocus";
+import { retryClerkLoad, useClerkLoadFailed } from "../clerk/clerkLoadFailure";
+import { useT3ConnectAuthPrompt } from "../clerk/useT3ConnectAuthPrompt";
 import { completeOnboarding } from "../../onboarding/firstRun";
 import {
   groupOnboardingProjects,
@@ -55,6 +74,7 @@ import {
   isFirstClassAgentDriver,
   turnedOnInstance,
   welcomeAgentState,
+  welcomeOffersPhone,
 } from "../../onboarding/welcomePage.logic";
 import {
   openSetupAgent,
@@ -69,12 +89,16 @@ import {
 import { newProjectId, randomUUID } from "../../lib/utils";
 import { agentSessionImport } from "../../state/agentSessions";
 import { readProjects, useProjects, waitForProject } from "../../state/entities";
-import { useEnvironments, usePrimaryEnvironmentId } from "../../state/environments";
-import { managedInstanceLocks, useManagedPolicy } from "../../state/managedPolicy";
+import { useEnvironmentIdentities, usePrimaryEnvironmentId } from "../../state/environments";
+import {
+  managedInstanceLocks,
+  managedTelemetryOffMessage,
+  useManagedPolicy,
+} from "../../state/managedPolicy";
 import { appAtomRegistry } from "../../rpc/atomRegistry";
 import { useProjectScans } from "../../onboarding/useProjectScans";
 import { projectEnvironment } from "../../state/projects";
-import { serverEnvironment } from "../../state/server";
+import { environmentProvidersIgnoringCheckedAtAtom, serverEnvironment } from "../../state/server";
 import {
   readEnvironmentScope,
   useEnvironmentScope,
@@ -99,16 +123,14 @@ import { ACPRegistryIcon } from "../Icons";
 import { Button, InlineButton } from "../ui/button";
 import { Checkbox } from "../ui/checkbox";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "../ui/collapsible";
+import { QRCodeSvg } from "../ui/qr-code";
 import { ScrollArea } from "../ui/scroll-area";
 import { SidebarInset } from "../ui/sidebar";
 import { toastManager } from "../ui/toast";
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
 import { cn } from "../../lib/utils";
-import { formatRelativeTime } from "../../timestampFormat";
+import { formatCompactRelativeTime } from "@t3tools/client-runtime/relative-time";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
-import { plural } from "gt-react";
-import { part } from "gt-react";
-import { FolderSearchIcon } from "lucide-react";
 
 const AGENT_ONBOARDING_THREAD_ID = ThreadId.make("onboarding-agent-setup");
 const SCAN_LIMIT_MESSAGE = msg(
@@ -116,31 +138,44 @@ const SCAN_LIMIT_MESSAGE = msg(
 );
 
 /**
- * First-run page for one computer and the projects found in agent history. Every part is optional except one ready agent to start chatting.
+ * First-run page for one computer: its agents, the projects found in agent history, and the
+ * phone app. Every part is optional except one ready agent to start chatting.
  */
 export function WelcomePage({
   environmentId,
   onDone,
+  onCancel,
   reviewProjects = false,
   setupInstanceId,
 }: {
   readonly environmentId: EnvironmentId;
   readonly onDone: (projectRef?: ScopedProjectRef) => void | Promise<void>;
+  // Leaves without importing or finishing setup, such as back to Settings.
+  readonly onCancel?: (() => void) | undefined;
   readonly reviewProjects?: boolean;
   // An agent to start setting up on arrival, such as from a chat banner's Set up button.
   readonly setupInstanceId?: ProviderInstanceId | undefined;
 }) {
-  const { environments } = useEnvironments();
+  const environments = useEnvironmentIdentities();
   const gt = useGT();
   const label =
     environments.find((environment) => environment.environmentId === environmentId)?.label ??
     gt`this computer`;
   const { readyCount } = useWelcomeAgents(environmentId);
   const agentReady = readyCount > 0;
-  // Projects wait for an agent, unless Settings opened the page to import projects.
+  // Projects and the phone wait for an agent, unless Settings opened the page to import projects.
   const projectsOpen = agentReady || reviewProjects;
-  // Only the primary computer offers the local Tess launcher.
+  // The phone and `t3` on PATH belong to the primary computer, so only it offers them.
   const isPrimary = usePrimaryEnvironmentId() === environmentId;
+  // The same access Settings → Sharing & access checks.
+  const canReadRelay = useEnvironmentScope(environmentId, AuthRelayReadScope);
+  const canWriteRelay = useEnvironmentScope(environmentId, AuthRelayWriteScope);
+  const showPhone = welcomeOffersPhone({
+    isPrimary,
+    cloud: hasCloudPublicConfig(),
+    canShare: canReadRelay && canWriteRelay,
+    policy: useManagedPolicy(environmentId),
+  });
   const [storedSelection, storeSelection] = useLocalStorage(
     welcomeImportSelectionKey(environmentId),
     null,
@@ -268,6 +303,19 @@ export function WelcomePage({
     projectImport.setSelectedKeys(new Set(selected.map((candidate) => candidate.key)));
     void projectImport.runImport(selected);
   };
+  const cancelable = onCancel !== undefined;
+  const cancel = useEffectEvent((event: KeyboardEvent) => {
+    if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
+    if (isImporting || holdPageRef.current) return;
+    onCancel?.();
+  });
+  // On window so popups and the sign-in terminal, which handle Escape on document, go first.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- listens for Escape anywhere on the page, including with nothing focused
+  useEffect(() => {
+    if (!cancelable) return;
+    window.addEventListener("keydown", cancel);
+    return () => window.removeEventListener("keydown", cancel);
+  }, [cancelable]);
 
   return (
     <SidebarInset
@@ -306,6 +354,7 @@ export function WelcomePage({
                 )}
               </div>
             ) : null}
+            {projectsOpen && showPhone ? <PhoneSection environmentId={environmentId} /> : null}
             <div className="mt-6 flex flex-wrap items-center justify-between gap-3">
               {projectsOpen ? (
                 <span />
@@ -315,6 +364,11 @@ export function WelcomePage({
                 </span>
               )}
               <div className="flex items-center gap-3">
+                {onCancel === undefined ? null : (
+                  <InlineButton tone="muted" disabled={isImporting} onClick={onCancel}>
+                    <T context="verb, leaves without importing">Back</T>
+                  </InlineButton>
+                )}
                 {agentReady ? null : (
                   <InlineButton tone="muted" disabled={isImporting} onClick={start}>
                     <T>Start without an agent</T>
@@ -339,6 +393,7 @@ export function WelcomePage({
                 </Button>
               </div>
             </div>
+            <TelemetryNotice environmentId={environmentId} />
           </div>
         </div>
       </div>
@@ -387,6 +442,45 @@ function WelcomeHeadline({
   );
 }
 
+function TelemetryNotice({ environmentId }: { readonly environmentId: EnvironmentId }) {
+  const messages = useMessages();
+  const telemetryOff = managedTelemetryOffMessage(useManagedPolicy(environmentId), messages);
+  return (
+    <p className="mt-auto pt-12 text-2xs leading-relaxed text-muted-foreground/70">
+      {telemetryOff === undefined ? (
+        <T>
+          T3 Code collects pseudonymous product usage data to improve the app. To opt out, see the{" "}
+          <a
+            className="underline decoration-current/40 underline-offset-2 hover:text-muted-foreground"
+            href={PRIVACY_POLICY_URL}
+            target="_blank"
+            rel="noreferrer noopener"
+          >
+            privacy policy
+          </a>
+          .
+        </T>
+      ) : (
+        <>
+          {telemetryOff}{" "}
+          <T>
+            See the{" "}
+            <a
+              className="underline decoration-current/40 underline-offset-2 hover:text-muted-foreground"
+              href={PRIVACY_POLICY_URL}
+              target="_blank"
+              rel="noreferrer noopener"
+            >
+              privacy policy
+            </a>
+            .
+          </T>
+        </>
+      )}
+    </p>
+  );
+}
+
 // Each part of the page is one band: its label on the left, its rows on the right.
 function WelcomeSection({
   title,
@@ -418,7 +512,30 @@ interface AgentTerminalSession {
  * What the setup terminal types for an agent: the vendor's install script, or the CLI's sign-in
  * once installed. Null when the agent has no such command.
  */
-function terminalCommandFor(provider: ServerProvider, serverConfig: ServerConfig | null) {
+type WelcomeServerConfig = Pick<ServerConfig, "environment" | "managedPolicy" | "settings">;
+
+const welcomeServerConfigAtom = Atom.family((environmentId: EnvironmentId) =>
+  Atom.make((get): WelcomeServerConfig | null => {
+    const config = get(serverEnvironment.configValueAtom(environmentId));
+    if (config === null) return null;
+    const previous = Option.getOrNull(get.self<WelcomeServerConfig | null>());
+    if (
+      previous !== null &&
+      previous.environment === config.environment &&
+      previous.managedPolicy === config.managedPolicy &&
+      previous.settings === config.settings
+    ) {
+      return previous;
+    }
+    return {
+      environment: config.environment,
+      settings: config.settings,
+      ...(config.managedPolicy !== undefined ? { managedPolicy: config.managedPolicy } : {}),
+    };
+  }).pipe(Atom.withLabel(`web-welcome-server-config:${environmentId}`)),
+);
+
+function terminalCommandFor(provider: ServerProvider, serverConfig: WelcomeServerConfig | null) {
   if (serverConfig === null) return null;
   const os = serverConfig.environment.platform.os;
   if (provider.installed) {
@@ -431,8 +548,8 @@ function terminalCommandFor(provider: ServerProvider, serverConfig: ServerConfig
 
 // Shared by the page (to enable Start) and the agents section, so both agree on what is ready.
 function useWelcomeAgents(environmentId: EnvironmentId) {
-  const providers = useAtomValue(serverEnvironment.providersValueAtom(environmentId));
-  const serverConfig = useAtomValue(serverEnvironment.configValueAtom(environmentId));
+  const providers = useAtomValue(environmentProvidersIgnoringCheckedAtAtom(environmentId));
+  const serverConfig = useAtomValue(welcomeServerConfigAtom(environmentId));
   const managedPolicy = serverConfig?.managedPolicy;
   return {
     providers,
@@ -894,8 +1011,8 @@ function FindProjectsSection({
           </span>
           <span className="block text-xs text-muted-foreground">
             <T>
-              Tess can read your <Var>{importSourcesLabel}</Var> session history to find the folders
-              you worked in, and their git remotes.
+              T3 Code can read your <Var>{importSourcesLabel}</Var> session history to find the
+              folders you worked in, and their git remotes.
             </T>
           </span>
         </span>
@@ -1084,7 +1201,7 @@ function ProjectsSection({
               </Button>
             </div>
           </div>
-          <ScrollArea scrollFade className="mt-1 h-auto max-h-80">
+          <ScrollArea scrollFade chainVerticalScroll className="mt-1 h-auto max-h-80">
             <div className="space-y-0.5 pr-3">
               <ImportCandidateList
                 candidates={candidates}
@@ -1113,6 +1230,153 @@ function ProjectsSection({
         <p className="pt-1 pl-8 text-sm text-destructive">{m(visibleImportError)}</p>
       ) : null}
     </WelcomeSection>
+  );
+}
+
+function PhoneSection({ environmentId }: { readonly environmentId: EnvironmentId }) {
+  const gt = useGT();
+  const [open, setOpen] = useState(false);
+  return (
+    <WelcomeSection title={gt`Phone`}>
+      <Collapsible open={open} onOpenChange={setOpen}>
+        <div className="flex min-h-10 items-center gap-3 py-1">
+          <RowIcon>
+            <SmartphoneIcon className="size-4" />
+          </RowIcon>
+          <span className="min-w-0 flex-1 text-sm font-medium text-foreground">
+            <T>Use T3 Code on your phone</T>
+          </span>
+          <CollapsibleTrigger render={<Button variant="ghost-muted" size="xs" />}>
+            {open ? gt`Hide` : gt`Set up`}
+            <ChevronDownIcon className={cn("size-3.5", open && "rotate-180")} />
+          </CollapsibleTrigger>
+        </div>
+        <CollapsiblePanel>
+          <div className="flex items-center gap-8 pt-2 pb-3 pl-8">
+            <ol className="min-w-0 flex-1 space-y-5">
+              <PhoneStep step={1}>
+                <p className="text-sm text-foreground">
+                  <T>Scan with your phone to get the app.</T>
+                </p>
+              </PhoneStep>
+              <PhoneStep step={2}>
+                <PhoneConnectLink environmentId={environmentId} />
+              </PhoneStep>
+            </ol>
+            {/* One code for both stores: the link opens the store that matches the phone. */}
+            <div className="shrink-0 rounded-lg bg-white p-1.5">
+              <QRCodeSvg
+                value={MOBILE_APP_URL}
+                size={124}
+                level="M"
+                marginSize={2}
+                title={gt`T3 Code app for iPhone and Android`}
+              />
+            </div>
+          </div>
+        </CollapsiblePanel>
+      </Collapsible>
+    </WelcomeSection>
+  );
+}
+
+function PhoneStep({ step, children }: { readonly step: number; readonly children: ReactNode }) {
+  return (
+    <li className="flex gap-3">
+      <span className="w-3 shrink-0 text-sm text-muted-foreground tabular-nums">{step}</span>
+      <div className="flex min-w-0 flex-col items-start gap-2">{children}</div>
+    </li>
+  );
+}
+
+function PhoneConnectLink({ environmentId }: { readonly environmentId: EnvironmentId }) {
+  const { isLoaded, isSignedIn, userId } = useAuth({ treatPendingAsSignedOut: false });
+  const gt = useGT();
+  const loadFailed = useClerkLoadFailed();
+  const { openAuthPrompt } = useT3ConnectAuthPrompt();
+  const linkState = useCloudLinkState(environmentId);
+  const refreshLinkState = useEffectEvent(linkState.refresh);
+  // The server rechecks the tunnel every 30 s; read its latest result while this panel is open.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- 30 s interval that refreshes the cloud link reachability while mounted
+  useEffect(() => {
+    const interval = window.setInterval(() => refreshLinkState(), 30_000);
+    return () => window.clearInterval(interval);
+  }, []);
+  const link = linkState.data;
+  // The phone reaches this computer through its tunnel; older servers leave that flag out.
+  const shared =
+    link !== null &&
+    link.linked &&
+    link.linkRevoked !== true &&
+    link.cloudUserId === userId &&
+    link.managedTunnelActive !== false;
+  // The server checks the tunnel on its own; until it has, the result is unknown.
+  const reachability = shared ? link.reachability?.status : undefined;
+  const settingsLink = (label: string) => (
+    <Button variant="outline" size="xs" render={<Link to="/settings/access" />}>
+      {label}
+    </Button>
+  );
+  if (isSignedIn && link === null && linkState.isPending) {
+    return (
+      <p className="text-sm text-muted-foreground">
+        <T>Checking T3 Connect…</T>
+      </p>
+    );
+  }
+  if (isSignedIn && linkState.error !== null) {
+    return (
+      <>
+        <p className="text-sm text-foreground">
+          <T>Could not check T3 Connect.</T>
+        </p>
+        {settingsLink(gt`Check T3 Connect`)}
+      </>
+    );
+  }
+  if (isSignedIn && reachability === "reachable") {
+    return (
+      <p className="flex gap-1.5 text-sm text-foreground">
+        <CheckIcon className="mt-0.5 size-4 shrink-0 text-success-foreground" />
+        <T>Your phone can reach this computer. Sign in to the app with the same account.</T>
+      </p>
+    );
+  }
+  if (isSignedIn && shared && reachability === undefined) {
+    return (
+      <p className="text-sm text-foreground">
+        <T>T3 Connect is on for this computer. Sign in to the app with the same account.</T>
+      </p>
+    );
+  }
+  if (isSignedIn) {
+    // Signing in alone does not share this computer, for example after "Not now".
+    return (
+      <>
+        <p className="text-sm text-foreground">
+          {shared
+            ? gt`T3 Connect is on, but the app cannot reach this computer.`
+            : gt`Signed in. Share this computer so the app can reach it.`}
+        </p>
+        {settingsLink(shared ? gt`Check T3 Connect` : gt`Set up T3 Connect`)}
+      </>
+    );
+  }
+  return (
+    <>
+      <p className="text-sm text-foreground">
+        <T>Sign in to T3 Connect here, then in the app with the same account.</T>
+      </p>
+      {loadFailed ? (
+        <Button variant="outline" size="xs" onClick={retryClerkLoad}>
+          <T>Retry sign-in</T>
+        </Button>
+      ) : (
+        <Button variant="outline" size="xs" disabled={!isLoaded} onClick={openAuthPrompt}>
+          <T>Sign in to T3 Connect</T>
+        </Button>
+      )}
+    </>
   );
 }
 
@@ -1674,6 +1938,7 @@ function ImportCandidateList({
   readonly selectedKeys: ReadonlySet<string>;
   readonly onSelectionChange: (next: ReadonlySet<string>) => void;
 }) {
+  const otherLabelId = useId();
   const { repositories, other } = groupOnboardingProjects(candidates);
   const setKeys = (keys: ReadonlyArray<string>, checked: boolean) => {
     const next = new Set(selectedKeys);
@@ -1700,6 +1965,7 @@ function ImportCandidateList({
         <Collapsible>
           <div className="flex items-center gap-2.5 rounded-md px-2 py-1.5 hover:bg-muted/40">
             <Checkbox
+              aria-labelledby={otherLabelId}
               checked={otherSelected === other.length}
               indeterminate={otherSelected > 0 && otherSelected < other.length}
               onCheckedChange={(checked) =>
@@ -1711,7 +1977,7 @@ function ImportCandidateList({
             />
             <CollapsibleTrigger className="group flex min-w-0 flex-1 items-center gap-1.5 text-left">
               <ChevronRightIcon className="size-3.5 shrink-0 text-muted-foreground transition-transform group-data-panel-open:rotate-90" />
-              <span className="truncate text-sm text-muted-foreground">
+              <span id={otherLabelId} className="truncate text-sm text-muted-foreground">
                 <T>Other folders</T>
               </span>
               <span className="ml-auto shrink-0 text-xs text-muted-foreground tabular-nums">
@@ -1771,6 +2037,7 @@ function ImportRepositoryGroup({
     <Collapsible defaultOpen>
       <div className="flex items-center gap-2.5 rounded-md px-2 py-1.5 hover:bg-muted/40">
         <Checkbox
+          aria-label={group.label}
           checked={selectedCount === keys.length}
           indeterminate={selectedCount > 0 && selectedCount < keys.length}
           onCheckedChange={(checked) => onToggle(keys, checked === true)}
@@ -1869,7 +2136,7 @@ const IMPORT_SOURCE_NAMES: Record<AgentSessionSource, string> = {
 };
 // The scan reads only agents that are turned on, so name only those.
 function useImportSourcesLabel(environmentId: EnvironmentId) {
-  const providers = useAtomValue(serverEnvironment.providersValueAtom(environmentId));
+  const providers = useAtomValue(environmentProvidersIgnoringCheckedAtAtom(environmentId));
   const sources = AgentSessionSource.literals.filter((source) =>
     providers?.some((provider) => provider.enabled && provider.driver === source),
   );
@@ -1890,16 +2157,8 @@ function ImportRowMeta({
   readonly threadCount: number;
   readonly lastActiveAt: string | null;
 }) {
-  const gt = useGT();
   const messages = useMessages();
-  const relative =
-    lastActiveAt === null ? null : formatRelativeTime(lastActiveAt, undefined, messages);
-  const age =
-    relative === null
-      ? ""
-      : relative.suffix === null
-        ? gt({ context: "relative time" })`now`
-        : relative.value;
+  const age = lastActiveAt === null ? "" : formatCompactRelativeTime(lastActiveAt, messages);
   return (
     <span className="ml-auto grid shrink-0 grid-cols-[1rem_1rem_1rem_2.5rem_2.25rem] items-center gap-x-1 text-xs text-muted-foreground tabular-nums">
       {AgentSessionSource.literals.map((source) => (
@@ -1921,7 +2180,7 @@ function ImportRowMeta({
   );
 }
 
-/** The desktop app links `tess` on a fresh install; this puts its folder on PATH when it is not. */
+/** The desktop app links `t3` on a fresh install; this puts its folder on PATH when it is not. */
 function CliPathSetup() {
   const { state, busy, run } = useDesktopCliCommand();
   const setup = state?.pathSetup;
@@ -1935,11 +2194,11 @@ function CliPathSetup() {
         {setup.added ? (
           <T>
             Added to <Var>{setup.file}</Var>. Open a new terminal to use{" "}
-            <code className="font-mono">tess</code>.
+            <code className="font-mono">t3</code>.
           </T>
         ) : (
           <T>
-            Use <code className="font-mono">tess</code> from any terminal. Adds one line to{" "}
+            Use <code className="font-mono">t3</code> from any terminal. Adds one line to{" "}
             <Var>{setup.file}</Var>.
           </T>
         )}

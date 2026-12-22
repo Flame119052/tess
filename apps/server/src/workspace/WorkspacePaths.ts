@@ -9,8 +9,6 @@ import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { routineSpan } from "@t3tools/shared/observability";
 
-import { resolveStoredPathSync } from "./volumeRelocation.ts";
-
 export class WorkspaceRootNotExistsError extends Schema.TaggedError<WorkspaceRootNotExistsError>()(
   "WorkspaceRootNotExistsError",
   {
@@ -136,18 +134,9 @@ const make = Effect.gen(function* () {
   const normalizeWorkspaceRoot: WorkspacePaths["Service"]["normalizeWorkspaceRoot"] = Effect.fn(
     "WorkspacePaths.normalizeWorkspaceRoot",
   )(function* (workspaceRoot, options) {
-    const resolvedWorkspaceRoot = path.resolve(
+    const normalizedWorkspaceRoot = path.resolve(
       expandHomePath(workspaceRoot, yield* HostProcess.HomeDirectory),
     );
-    const relocation = resolveStoredPathSync(resolvedWorkspaceRoot);
-    if (relocation.status === "blocked") {
-      return yield* new WorkspaceRootNotExistsError({
-        workspaceRoot,
-        normalizedWorkspaceRoot: resolvedWorkspaceRoot,
-      });
-    }
-    const normalizedWorkspaceRoot =
-      relocation.status === "relocated" ? relocation.path : resolvedWorkspaceRoot;
     let workspaceStat = yield* statWorkspaceRoot(
       workspaceRoot,
       normalizedWorkspaceRoot,

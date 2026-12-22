@@ -1,3 +1,4 @@
+import { graphemePrefix } from "@t3tools/shared/graphemes";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { isAttachmentOnlyBootstrapPrompt } from "@t3tools/shared/composerContextReferences";
 import {
@@ -27,12 +28,9 @@ import type { OrchestratorV2Error } from "./Orchestrator.ts";
 import * as ProjectStore from "./ProjectStore.ts";
 import { forkInheritedRunOrdinals, ProjectionStoreThreadNotFoundError } from "./ProjectionStore.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
-import {
-  resolveStoredPathSync,
-  volumeRelocationBlockMessage,
-} from "../workspace/volumeRelocation.ts";
 
 import { formatThreadTitleContext } from "@t3tools/provider-core/server/threadTitleContext";
+import { timeoutResponse } from "@t3tools/provider-core/server/textGenerationOperations";
 
 export class ThreadTitleRegenerationService extends Context.Service<
   ThreadTitleRegenerationService,
@@ -59,6 +57,8 @@ type Outcome =
   | { readonly status: "failed"; readonly message: string };
 
 const MAX_FAILURE_MESSAGE_LENGTH = 300;
+// Bounds all initial-title attempts; runners otherwise wait minutes each, keeping the shimmer on.
+const INITIAL_TITLE_TIMEOUT = "45 seconds";
 const isTextGenerationError = Schema.is(TextGenerationError);
 const isProjectionStoreThreadNotFoundError = Schema.is(ProjectionStoreThreadNotFoundError);
 // An auth, permission or quota refusal fails the same way on every attempt.
@@ -69,19 +69,11 @@ const isRetryableFailure = (error: unknown) =>
 
 function failureMessage(cause: Cause.Cause<unknown>): string {
   const error = Cause.squash(cause);
-  const lines = isTextGenerationError(error)
-    ? error.detail
-        .split("\n")
-        .map((line) => line.trim())
-        .filter((line) => line.length > 0)
-    : [];
-  const detail = lines.at(-1);
-  if (detail === undefined) return "Title generation failed.";
+  const output = isTextGenerationError(error) ? error.detail.trimEnd() : "";
+  if (output.length === 0) return "Title generation failed.";
+  const detail = output.slice(output.lastIndexOf("\n") + 1).trimStart();
   if (detail.length <= MAX_FAILURE_MESSAGE_LENGTH) return detail;
-  const keep = MAX_FAILURE_MESSAGE_LENGTH - 1;
-  const last = detail.charCodeAt(keep - 1);
-  const end = keep - (last >= 0xd800 && last <= 0xdbff ? 1 : 0);
-  return `${detail.slice(0, end)}…`;
+  return `${graphemePrefix(detail, MAX_FAILURE_MESSAGE_LENGTH - 1)}…`;
 }
 
 const make = Effect.gen(function* () {
@@ -224,28 +216,12 @@ const make = Effect.gen(function* () {
         projection.thread.projectId,
       ).settings;
       // Storage cleanup removes worktrees but keeps the path; CLIs cannot spawn in a missing cwd.
-      const storedWorktreePath = projection.thread.worktreePath;
-      const worktreeResolution =
-        storedWorktreePath === null ? null : resolveStoredPathSync(storedWorktreePath);
-      if (worktreeResolution?.status === "blocked") {
-        return {
-          status: "failed" as const,
-          message: volumeRelocationBlockMessage(worktreeResolution),
-        };
-      }
-      const worktreePath = worktreeResolution?.path ?? null;
-      const projectRootResolution = resolveStoredPathSync(project.value.workspaceRoot);
-      if (projectRootResolution.status === "blocked") {
-        return {
-          status: "failed" as const,
-          message: volumeRelocationBlockMessage(projectRootResolution),
-        };
-      }
+      const worktreePath = projection.thread.worktreePath;
       const worktreeExists =
         worktreePath !== null &&
         (yield* fileSystem.exists(worktreePath).pipe(Effect.orElseSucceed(() => false)));
       const result = yield* textGeneration.generateThreadTitle({
-        cwd: worktreeExists ? worktreePath : projectRootResolution.path,
+        cwd: worktreeExists ? worktreePath : project.value.workspaceRoot,
         message: context.message,
         projectTitle: project.value.title,
         attachments: context.attachments,
@@ -265,6 +241,10 @@ const make = Effect.gen(function* () {
         times: input.kind.type === "initial" ? 2 : 0,
         schedule: Schedule.exponential("2 seconds"),
         while: isRetryableFailure,
+      }),
+      timeoutResponse({
+        operation: "generateThreadTitle",
+        responseTimeout: input.kind.type === "initial" ? INITIAL_TITLE_TIMEOUT : undefined,
       }),
       Effect.catchCause((cause) =>
         Cause.hasInterruptsOnly(cause)

@@ -4,11 +4,14 @@ import {
   type ResolvedKeybindingsConfig,
 } from "@t3tools/contracts";
 import { useState } from "react";
-import { expect, it } from "vite-plus/test";
+import { createPortal } from "react-dom";
+import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
+import { OwnerWindowContext } from "../../lib/ownerWindow";
 import { act, render } from "../../../test/render";
 import { deriveProviderInstanceEntries } from "../../providerInstances";
+import { PortalContainerContext } from "../ui/portal-container";
 import { ProviderModelPicker } from "./ProviderModelPicker";
 
 const instanceId = ProviderInstanceId.make("codex");
@@ -92,40 +95,50 @@ it("keeps composition keys out of model selection and dismissal", async () => {
   await expect.element(search).not.toBeInTheDocument();
 });
 
-it("masks email-like Codex display names in screen-reader model labels", async () => {
-  const email = "owner@example.com";
+it("locks background scroll on the owning pop-out window instead of the main window", async () => {
+  const popout = window.open("about:blank", "", "popup,width=640,height=480");
+  if (popout === null) throw new Error("expected pop-out window to open");
+  using _popout = { [Symbol.dispose]: () => popout.close() };
+
   await using _screen = await render(
-    <ProviderModelPicker
-      environmentId={null}
-      activeInstanceId={instanceId}
-      model="original"
-      lockedProvider={null}
-      instanceEntries={deriveProviderInstanceEntries([
-        {
-          instanceId,
-          driver: ProviderDriverKind.make("codex"),
-          displayName: email,
-          enabled: true,
-          installed: true,
-          version: null,
-          status: "ready",
-          auth: { status: "authenticated" },
-          checkedAt: "2026-01-01T00:00:00.000Z",
-          models: [],
-          slashCommands: [],
-          skills: [],
-        },
-      ])}
-      keybindings={[]}
-      modelOptionsByInstance={
-        new Map([[instanceId, [{ slug: "original", name: "Original model" }]]])
-      }
-      triggerAriaLabel="Choose model"
-      onInstanceModelChange={() => {}}
-    />,
+    createPortal(
+      <OwnerWindowContext value={popout}>
+        <PortalContainerContext value={popout.document.body}>
+          <Picker />
+        </PortalContainerContext>
+      </OwnerWindowContext>,
+      popout.document.body,
+    ),
   );
-  await page.getByRole("button", { name: "Choose model" }).click();
-  const option = page.getByRole("option", { name: /Original model, Codex/ });
-  await expect.element(option).toBeVisible();
-  await expect.element(option).not.toHaveAccessibleName(new RegExp(email));
+
+  const trigger = popout.document.querySelector<HTMLButtonElement>(
+    'button[aria-label="Choose model"]',
+  );
+  if (trigger === null) throw new Error("expected model picker trigger in pop-out");
+  await act(() => trigger.click());
+  const pickerContent = await vi.waitFor(() => {
+    const node = popout.document.querySelector<HTMLElement>("[data-model-picker-content]");
+    expect(node).not.toBeNull();
+    return node!;
+  });
+
+  const PopoutWheelEvent = (popout as typeof window).WheelEvent;
+  const wheel = (target: EventTarget, Wheel: typeof WheelEvent = PopoutWheelEvent) => {
+    const event = new Wheel("wheel", { bubbles: true, cancelable: true, deltaY: 120 });
+    target.dispatchEvent(event);
+    return event.defaultPrevented;
+  };
+
+  expect(wheel(popout.document.body)).toBe(true);
+  expect(popout.document.body.style.overflow).toBe("hidden");
+  expect(wheel(pickerContent)).toBe(false);
+  expect(wheel(document.body, WheelEvent)).toBe(false);
+  expect(document.body.style.overflow).not.toBe("hidden");
+
+  await act(() => trigger.click());
+  await vi.waitFor(() =>
+    expect(popout.document.querySelector("[data-model-picker-content]")).toBeNull(),
+  );
+  expect(wheel(popout.document.body)).toBe(false);
+  expect(popout.document.body.style.overflow).toBe("");
 });

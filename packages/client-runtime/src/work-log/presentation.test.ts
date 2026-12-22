@@ -2,9 +2,10 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { ThreadId, TurnItemId, type OrchestrationV2TurnItem } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
-import { mFallback, type M } from "gt-i18n";
+import { mSource, type M } from "gt-i18n";
 
 import {
+  contextCompactionTokenCounts,
   liveThoughtLine,
   resolveWorkEntryToolPresentation,
   summarizeToolGroup,
@@ -14,6 +15,17 @@ import {
   workEntryDisplayIndicatesToolFailure,
   workEntriesViewedImages,
 } from "./presentation.js";
+
+describe("contextCompactionTokenCounts", () => {
+  it("formats both counts in the given locale", () => {
+    expect(
+      contextCompactionTokenCounts(
+        { status: "completed", beforeTokenCount: 45_600, afterTokenCount: 12_500 },
+        "de",
+      ),
+    ).toEqual({ before: "45,6K", after: "12,5K" });
+  });
+});
 
 describe("liveThoughtLine", () => {
   it.each([
@@ -246,51 +258,6 @@ describe("summarizeToolGroup read counts", () => {
   });
 });
 
-describe("summarizeToolGroup command outcomes", () => {
-  const command = (
-    id: string,
-    toolLifecycleStatus: NonNullable<WorkLogPresentationEntry["toolLifecycleStatus"]>,
-    structuredPayload?: WorkLogPresentationEntry["structuredPayload"],
-  ): WorkLogPresentationEntry => ({
-    id,
-    createdAt: "2026-11-27T00:00:00.000Z",
-    label: "Ran command",
-    tone: "tool",
-    itemType: "command_execution",
-    toolTitle: "Ran command",
-    toolLifecycleStatus,
-    ...(structuredPayload === undefined ? {} : { structuredPayload }),
-  });
-
-  it("declined commands are not counted as ran", () => {
-    expect(summarizeToolGroup([command("d1", "declined")]).summary).toBe("Declined 1 command");
-    expect(
-      summarizeToolGroup([command("ok", "completed"), command("d1", "declined")]).summary,
-    ).toBe("Ran 1 command and Declined 1 command");
-    expect(
-      summarizeToolGroup([
-        command("ok1", "completed"),
-        command("ok2", "completed"),
-        command("d1", "declined"),
-      ]).summary,
-    ).toBe("Ran 2 commands and Declined 1 command");
-  });
-
-  it("failed commands are not counted as ran", () => {
-    expect(summarizeToolGroup([command("f1", "failed")]).summary).toBe("Failed 1 command");
-    expect(summarizeToolGroup([command("s1", "stopped")]).summary).toBe("Stopped 1 command");
-  });
-
-  it("a user-rejected command that never ran shows as declined", () => {
-    const entry = command(
-      "rej",
-      "failed",
-      commandItem({ status: "failed", toolNonExecutionKind: "user-rejected" }),
-    );
-    expect(summarizeToolGroup([entry]).summary).toBe("Declined 1 command");
-  });
-});
-
 describe("summarizeToolGroup follow-on clauses", () => {
   const entry = (id: string, itemType: "command_execution" | "file_search", title: string) =>
     ({
@@ -307,7 +274,7 @@ describe("summarizeToolGroup follow-on clauses", () => {
     "Searched code 1 time": "Code 1-mal durchsucht",
   };
   const resolve: M = (message, options) => {
-    const english = mFallback(message, options);
+    const english = mSource(message, options);
     return (german[String(english)] ?? english) as typeof english;
   };
   const entries = [

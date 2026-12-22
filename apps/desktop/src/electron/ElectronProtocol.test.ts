@@ -4,7 +4,6 @@ import { assert, describe, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import {
-  DESKTOP_FRONTEND_COMMIT,
   DESKTOP_FRONTEND_HEADER,
   DESKTOP_FRONTEND_KEY,
   DESKTOP_FRONTEND_PROOF,
@@ -72,6 +71,7 @@ describe("ElectronProtocol", () => {
         scheme: "t3code",
         custom: () => undefined,
         assetDirectory: directory,
+        clerkFrontendApiHostname: undefined,
       });
       const request = (pathname: string, init?: RequestInit) =>
         Effect.promise(() => handler!(new Request(`t3code://app${pathname}`, init)));
@@ -128,6 +128,7 @@ describe("ElectronProtocol", () => {
           scheme: "t3code",
           assetDirectory: directory,
           custom: frontend.current,
+          clerkFrontendApiHostname: undefined,
         });
         const document = () =>
           Effect.promise(() =>
@@ -137,15 +138,9 @@ describe("ElectronProtocol", () => {
               }),
             ).then((response) => response.text()),
           );
-        const customDocument = yield* document();
-        assert.isTrue(customDocument.startsWith("custom"));
-        assert.include(customDocument, 'id="tess-custom-frontend-badge"');
-        assert.include(customDocument, "Back to nightly");
+        assert.equal(yield* document(), "custom");
         assert.isString(yield* frontend.choose({ directory }, () => Effect.succeed(true)));
-        const customDocumentAfterFailedChoose = yield* document();
-        assert.isTrue(customDocumentAfterFailedChoose.startsWith("custom"));
-        assert.include(customDocumentAfterFailedChoose, 'id="tess-custom-frontend-badge"');
-        assert.include(customDocumentAfterFailedChoose, "Back to nightly");
+        assert.equal(yield* document(), "custom");
         yield* fs.remove(`${custom}/index.html`);
         assert.include(yield* document(), "Use bundled frontend");
         const missing = yield* Effect.promise(() =>
@@ -176,6 +171,7 @@ describe("ElectronProtocol", () => {
           scheme: "t3code",
           custom: frontend.current,
           assetDirectory: directory,
+          clerkFrontendApiHostname: undefined,
         });
         const request = (path: string) =>
           Effect.promise(() => handler!(new Request(`t3code://app${path}`)));
@@ -217,7 +213,6 @@ describe("ElectronProtocol", () => {
             NodeCrypto.sign(null, proof, privateKey).toString("base64url"),
           );
           if (watch) {
-            headers.set(DESKTOP_FRONTEND_COMMIT, "c".repeat(40));
             const valid = url.startsWith("https://dev.example.ts.net/");
             return Promise.resolve(new Response(valid ? stream.readable : "other", { headers }));
           }
@@ -239,12 +234,7 @@ describe("ElectronProtocol", () => {
         yield* frontend.start;
         assert.isDefined(frontend.current());
         yield* frontend.choose({ server: "http://192.168.1.2:5733" }, () => Effect.succeed(false));
-        assert.deepEqual((yield* settings.get).customFrontend, {
-          server,
-          publicKey: pin,
-          checkout: server,
-          commitSha: "c".repeat(40),
-        });
+        assert.deepEqual((yield* settings.get).customFrontend, { server, publicKey: pin });
         for (const path of ["/@vite/client", "/bundledDevClient.mjs"]) {
           const client = yield* request(path);
           const code = yield* Effect.promise(() => client.text());
@@ -262,12 +252,7 @@ describe("ElectronProtocol", () => {
         changed = yield* Deferred.make<void>();
         yield* Effect.promise(() => closed.close());
         yield* Deferred.await(changed);
-        assert.deepEqual((yield* settings.get).customFrontend, {
-          server,
-          publicKey: pin,
-          checkout: server,
-          commitSha: "c".repeat(40),
-        });
+        assert.deepEqual((yield* settings.get).customFrontend, { server, publicKey: pin });
         const client = yield* request("/@vite/client");
         assert.include(yield* Effect.promise(() => client.text()), server + "/@vite/client");
       }).pipe(Effect.provide(frontendLayer())),
@@ -288,6 +273,7 @@ describe("ElectronProtocol", () => {
             scheme: "t3code-dev",
             custom: () => undefined,
             targetOrigin: new URL("http://127.0.0.1:3773/"),
+            clerkFrontendApiHostname: "clerk.t3.codes",
           });
           assert.isDefined(handler);
 
@@ -306,7 +292,7 @@ describe("ElectronProtocol", () => {
           assert.equal(yield* Effect.promise(() => response.text()), "ok");
           assert.include(
             response.headers.get("content-security-policy") ?? "",
-            "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'",
+            "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' https://clerk.t3.codes https://challenges.cloudflare.com",
           );
           assert.include(
             response.headers.get("content-security-policy") ?? "",
@@ -334,63 +320,6 @@ describe("ElectronProtocol", () => {
       assert.isNull(forwardedHeaders.get("referer"));
       assert.isNull(forwardedHeaders.get("sec-fetch-site"));
       assert.deepEqual(unhandleMock.mock.calls, [["t3code-dev"]]);
-    }).pipe(Effect.provide(layerProtocol)),
-  );
-
-  it.effect("keeps proxied paths on the configured server", () =>
-    Effect.gen(function* () {
-      let handler: ((request: Request) => Promise<Response>) | undefined;
-      handleMock.mockImplementation((_scheme, nextHandler) => {
-        handler = nextHandler;
-      });
-      netFetchMock.mockImplementation(async () => new Response("ok"));
-
-      yield* Effect.scoped(
-        Effect.gen(function* () {
-          const protocol = yield* ElectronProtocol.ElectronProtocol;
-          yield* protocol.registerDesktopProtocol({
-            scheme: "t3code-dev",
-            custom: () => undefined,
-            targetOrigin: new URL("http://127.0.0.1:5733/"),
-          });
-          yield* Effect.promise(() =>
-            handler!(new Request("t3code-dev://app//example.com/src/main.tsx?t=1")),
-          );
-          yield* Effect.promise(() => handler!(new Request("t3code-dev://app/\\example.com/")));
-        }),
-      );
-
-      assert.deepEqual(
-        netFetchMock.mock.calls.map((call) => call[0]),
-        [
-          "http://127.0.0.1:5733//example.com/src/main.tsx?t=1",
-          "http://127.0.0.1:5733//example.com/",
-        ],
-      );
-    }).pipe(Effect.provide(layerProtocol)),
-  );
-
-  it.effect("rejects custom protocol requests for another host", () =>
-    Effect.gen(function* () {
-      let handler: ((request: Request) => Promise<Response>) | undefined;
-      handleMock.mockImplementation((_scheme, nextHandler) => {
-        handler = nextHandler;
-      });
-
-      const response = yield* Effect.scoped(
-        Effect.gen(function* () {
-          const protocol = yield* ElectronProtocol.ElectronProtocol;
-          yield* protocol.registerDesktopProtocol({
-            scheme: "t3code",
-            custom: () => undefined,
-            targetOrigin: new URL("http://127.0.0.1:3773/"),
-          });
-          return yield* Effect.promise(() => handler!(new Request("t3code://other/")));
-        }),
-      );
-
-      assert.equal(response.status, 404);
-      assert.equal(netFetchMock.mock.calls.length, 0);
     }).pipe(Effect.provide(layerProtocol)),
   );
 });

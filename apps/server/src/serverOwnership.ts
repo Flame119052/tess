@@ -15,7 +15,7 @@ import * as Schema from "effect/Schema";
 
 import {
   BOOT_SERVICE_LAUNCHD_LABEL,
-  installedLaunchdLabel,
+  BOOT_SERVICE_PLIST_FILE,
   BOOT_SERVICE_UNIT_FILE,
   bootServiceBaseDirOf,
 } from "./cloud/bootService.ts";
@@ -33,6 +33,7 @@ import {
   legacyOwnerStartTimeCommand,
 } from "./legacyServerOwner.ts";
 import * as ProcessRunner from "./processRunner.ts";
+import { lockOwnerMachine } from "./serverOwnerMachine.ts";
 import {
   clearPersistedServerRuntimeState,
   isProcessAlive,
@@ -49,7 +50,7 @@ export class ServerAlreadyRunningError extends Schema.TaggedError<ServerAlreadyR
   override readonly [Runtime.errorExitCode] = SERVER_EXIT_CODE_STATE_DIR_OWNED;
 
   override get message(): string {
-    return `A Tess server already owns ${this.stateDir}. Stop that server, or use a separate Tess data directory and pair with it, then retry. No server was stopped. server-owner.sqlite is the ownership lock; do not delete it while a server is running.`;
+    return `A T3 Code server already owns ${this.stateDir}. Stop that server, or use a separate T3 home and pair with it, then retry. No server was stopped. server-owner.sqlite is the ownership lock; do not delete it while a server is running.`;
   }
 }
 
@@ -60,7 +61,7 @@ export class OlderBootServiceError extends Schema.TaggedError<OlderBootServiceEr
   override readonly [Runtime.errorExitCode] = SERVER_EXIT_CODE_STATE_DIR_OWNED;
 
   override get message(): string {
-    return `A Tess background service set up for ${this.baseDir} may still run a release without the ownership lock. On that machine, try \`tess update\` and let it restart (or run \`tess service restart\` if the update is already installed). If the older launcher cannot update, run \`tess service uninstall\`, then reinstall with \`tess service install\` from a current CLI. You can also leave the service uninstalled. Pass \`--base-dir ${this.baseDir}\` to each command, and use \`npx t3@latest\` if \`t3\` is not installed or is outdated. Then retry. No server was stopped.`;
+    return `A T3 Code background service set up for ${this.baseDir} may still run a release without the ownership lock. On that machine, try \`t3 update\` and let it restart (or run \`t3 service restart\` if the update is already installed). If the older launcher cannot update, run \`t3 service uninstall\`, then reinstall with \`t3 service install\` from a current CLI. You can also leave the service uninstalled. Pass \`--base-dir ${this.baseDir}\` to each command, and use \`npx t3@latest\` if \`t3\` is not installed or is outdated. Then retry. No server was stopped.`;
   }
 }
 
@@ -71,7 +72,7 @@ export class BootServiceUpdatingError extends Schema.TaggedError<BootServiceUpda
   override readonly [Runtime.errorExitCode] = SERVER_EXIT_CODE_STATE_DIR_OWNED;
 
   override get message(): string {
-    return `The Tess background service for ${this.baseDir} is updating. Wait for the update to finish or roll back, then retry.`;
+    return `The T3 Code background service for ${this.baseDir} is updating. Wait for the update to finish or roll back, then retry.`;
   }
 }
 
@@ -129,13 +130,9 @@ const bootServiceForStateDir = Effect.fn("bootServiceForStateDir")(
     const homeDir = yield* HostProcess.HomeDirectory;
     const fs = yield* FileSystem.FileSystem;
     const runner = yield* ProcessRunner.ProcessRunner;
-    const launchdLabel =
-      platform === "darwin"
-        ? yield* installedLaunchdLabel(fs, NodePath, homeDir)
-        : BOOT_SERVICE_LAUNCHD_LABEL;
     const unitPath =
       platform === "darwin"
-        ? NodePath.join(homeDir, "Library", "LaunchAgents", `${launchdLabel}.plist`)
+        ? NodePath.join(homeDir, "Library", "LaunchAgents", BOOT_SERVICE_PLIST_FILE)
         : NodePath.join(homeDir, ".config", "systemd", "user", BOOT_SERVICE_UNIT_FILE);
     const baseDir = bootServiceBaseDirOf(yield* fs.readFileString(unitPath));
     if (baseDir === undefined) return undefined;
@@ -167,14 +164,15 @@ const bootServiceForStateDir = Effect.fn("bootServiceForStateDir")(
       });
     let loaded: boolean;
     if (platform === "darwin") {
-      loaded = (yield* run("launchctl", ["print", `gui/${uid}/${launchdLabel}`])).code === 0;
+      loaded =
+        (yield* run("launchctl", ["print", `gui/${uid}/${BOOT_SERVICE_LAUNCHD_LABEL}`])).code === 0;
       if (!loaded) {
         const disabled = yield* run("launchctl", ["print-disabled", `gui/${uid}`]);
         // Older macOS versions print `true` instead of `disabled`.
         if (
           disabled.code !== 0 ||
-          disabled.stdout.includes(`"${launchdLabel}" => disabled`) ||
-          disabled.stdout.includes(`"${launchdLabel}" => true`)
+          disabled.stdout.includes(`"${BOOT_SERVICE_LAUNCHD_LABEL}" => disabled`) ||
+          disabled.stdout.includes(`"${BOOT_SERVICE_LAUNCHD_LABEL}" => true`)
         )
           return undefined;
       }
@@ -275,12 +273,33 @@ export const isServerOwnershipHeld = (statePath: string): boolean => {
   }
 };
 
+/** Whether a server other than the one on `stateDir` runs on `baseDir`; mirrors the state directories `deriveServerPaths` picks. */
+export const isOtherServerOnBaseDir = (baseDir: string, stateDir: string): boolean =>
+  ["userdata", "dev"].some((name) => {
+    const candidate = NodePath.resolve(baseDir, name);
+    return (
+      candidate !== NodePath.resolve(stateDir) &&
+      isServerOwnershipHeld(NodePath.join(candidate, "server-runtime.json"))
+    );
+  });
+
 /** Hold only the ownership lock until the scope closes, without claiming the runtime state. */
 export const holdServerOwnershipLock = Effect.fn("holdServerOwnershipLock")(function* (
   statePath: string,
 ) {
   yield* Effect.acquireRelease(openOwnershipLock(NodePath.dirname(statePath)), ({ db }) =>
     Effect.sync(() => db.close()),
+  );
+});
+
+/** Name this machine as the owner's until the scope closes. Only a server does: a command holds the home briefly. */
+export const claimServerOwnerMachine = Effect.fn("claimServerOwnerMachine")(function* (
+  statePath: string,
+) {
+  const hostname = yield* HostProcess.Hostname;
+  yield* Effect.acquireRelease(
+    Effect.sync(() => lockOwnerMachine(NodePath.dirname(statePath), hostname)),
+    (lock) => Effect.sync(() => lock?.close()),
   );
 });
 
@@ -352,7 +371,7 @@ export const acquireServerOwnership = Effect.fn("acquireServerOwnership")(functi
         current.ino !== lock.identity.ino;
     }
     yield* Effect.logError(
-      `Server ownership lock at ${lockPath} was deleted or replaced. Another server may now share this Tess data directory. Stop any other server using this home, then restart this server. Do not delete server-owner.sqlite while a server is running.`,
+      `Server ownership lock at ${lockPath} was deleted or replaced. Another server may now share this T3 home. Stop any other server using this home, then restart this server. Do not delete server-owner.sqlite while a server is running.`,
     );
   }).pipe(Effect.forkScoped);
 

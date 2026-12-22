@@ -26,11 +26,6 @@ import * as ThreadManagementService from "../orchestration-v2/ThreadManagementSe
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as ManagedProjectFolders from "./ManagedProjectFolders.ts";
 import * as ProjectService from "./ProjectService.ts";
-import {
-  resolveStoredPathSync,
-  volumeAwareProjectPathKeySync,
-  volumeRelocationBlockMessage,
-} from "../workspace/volumeRelocation.ts";
 
 export class ThreadWorkspaceError extends Schema.TaggedError<ThreadWorkspaceError>()(
   "ThreadWorkspaceError",
@@ -69,8 +64,8 @@ export class ThreadWorkspaceService extends Context.Service<
       ThreadWorkspaceError
     >;
     /**
-     * Turns a No project thread's folder into a project, in place, and moves every
-     * thread working in that folder into it. Running it again finishes a partial move.
+     * Turns a No project thread's folder into a project, in place, and moves the other
+     * threads in that folder with it, except side chats. Running it again finishes a partial move.
      */
     readonly promote: (input: {
       readonly threadId: ThreadId;
@@ -86,16 +81,8 @@ const make = Effect.gen(function* () {
   const random = yield* SecureRandom.SecureRandom;
   const path = yield* Path.Path;
   const fileSystem = yield* FileSystem.FileSystem;
-  const realPath = (folder: string) => {
-    const resolved = path.resolve(folder);
-    const resolution = resolveStoredPathSync(resolved);
-    if (resolution.status === "blocked") {
-      return Effect.fail(
-        new ThreadWorkspaceError({ reason: volumeRelocationBlockMessage(resolution) }),
-      );
-    }
-    return fileSystem.realPath(resolution.path).pipe(Effect.orElseSucceed(() => resolution.path));
-  };
+  const realPath = (folder: string) =>
+    fileSystem.realPath(folder).pipe(Effect.orElseSucceed(() => folder));
 
   const fail = (reason: string) => (cause: unknown) => new ThreadWorkspaceError({ reason, cause });
 
@@ -109,6 +96,9 @@ const make = Effect.gen(function* () {
         () => new ThreadWorkspaceError({ reason: "Thread not found." }),
       ),
     );
+    if (thread.lineage.sideChat) {
+      return yield* new ThreadWorkspaceError({ reason: "Side chats cannot change projects." });
+    }
     const project = yield* projects
       .getById(thread.projectId)
       .pipe(Effect.mapError(fail("Could not read the thread's project.")));
@@ -117,11 +107,7 @@ const make = Effect.gen(function* () {
     const isScratch = yield* managedFolders.isScratchProject(thread.projectId);
     // A thread already rooted at its folder is a partial earlier promotion; finish it.
     const alreadyPromoted =
-      Option.isSome(project) &&
-      folder !== undefined &&
-      volumeAwareProjectPathKeySync(project.value.workspaceRoot) ===
-        volumeAwareProjectPathKeySync(folder) &&
-      !isScratch;
+      Option.isSome(project) && project.value.workspaceRoot === folder && !isScratch;
     if (
       folder === undefined ||
       scratchRoot === undefined ||
@@ -136,25 +122,10 @@ const make = Effect.gen(function* () {
     const snapshot = yield* Effect.flatten(
       threads.readShellSnapshot({ worktreePath: folder }),
     ).pipe(Effect.mapError(fail("Could not read the threads in this folder.")));
-    let folderThreads = [...snapshot.threads, ...snapshot.archivedThreads];
-    const folderKey = volumeAwareProjectPathKeySync(folder);
-    if (folderKey.startsWith("volume:")) {
-      const all = yield* Effect.flatten(threads.readShellSnapshot()).pipe(
-        Effect.mapError(fail("Could not read the threads in this folder.")),
-      );
-      const byId = new Map(folderThreads.map((candidate) => [candidate.id, candidate]));
-      for (const candidate of [...all.threads, ...all.archivedThreads]) {
-        if (
-          candidate.worktreePath !== null &&
-          volumeAwareProjectPathKeySync(candidate.worktreePath) === folderKey
-        )
-          byId.set(candidate.id, candidate);
-      }
-      folderThreads = [...byId.values()];
-    }
     const moveSet = new Map<ThreadId, OrchestrationV2ThreadShell>();
     if (isScratch) moveSet.set(thread.id, thread);
-    for (const candidate of folderThreads) {
+    for (const candidate of [...snapshot.threads, ...snapshot.archivedThreads]) {
+      if (candidate.lineage.sideChat) continue;
       if (yield* managedFolders.isScratchProject(candidate.projectId)) {
         moveSet.set(candidate.id, candidate);
       }
@@ -238,6 +209,9 @@ const make = Effect.gen(function* () {
         return yield* new ThreadWorkspaceError({
           reason: "This thread cannot change workspace.",
         });
+      }
+      if (thread.lineage.sideChat && (target.type === "project" || target.type === "scratch")) {
+        return yield* new ThreadWorkspaceError({ reason: "Side chats cannot change projects." });
       }
       const blocker = yield* threads
         .getThreadRecords(threadId, ["runs", "runtimeRequests"], {
@@ -358,14 +332,8 @@ const make = Effect.gen(function* () {
       }
       let worktreePath: string | null = null;
       if (directoryTarget?.type === "directory") {
-        const directoryResolution = resolveStoredPathSync(path.resolve(directoryTarget.path));
-        if (directoryResolution.status === "blocked") {
-          return yield* new ThreadWorkspaceError({
-            reason: volumeRelocationBlockMessage(directoryResolution),
-          });
-        }
         worktreePath = yield* fileSystem
-          .realPath(directoryResolution.path)
+          .realPath(directoryTarget.path)
           .pipe(
             Effect.mapError(
               fail(`The destination directory is unavailable: ${directoryTarget.path}`),
@@ -374,13 +342,7 @@ const make = Effect.gen(function* () {
       } else if (isScratch) {
         if (thread.projectId === projectId && thread.worktreePath !== null) {
           const existingPath = thread.worktreePath;
-          const existingResolution = resolveStoredPathSync(path.resolve(existingPath));
-          if (existingResolution.status === "blocked") {
-            return yield* new ThreadWorkspaceError({
-              reason: volumeRelocationBlockMessage(existingResolution),
-            });
-          }
-          const exists = yield* fileSystem.stat(existingResolution.path).pipe(
+          const exists = yield* fileSystem.stat(existingPath).pipe(
             Effect.map((stat) => stat.type === "Directory"),
             Effect.catch((error) =>
               error.reason._tag === "NotFound"

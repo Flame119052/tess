@@ -10,7 +10,7 @@ import { CLAUDE_SYNTHETIC_MODEL } from "../provider/Drivers/claudeUsage.ts";
 import { mergeUsageCopies } from "./usageAggregation.ts";
 import { GUARD_LENGTH, type TranscriptParsePosition } from "./usageTranscriptReader.ts";
 
-const USAGE_SCAN_CACHE_VERSION = 18 as const;
+const USAGE_SCAN_CACHE_VERSION = 21 as const;
 const SPEED_COMPATIBLE_SINCE_VERSION = 4;
 
 /**
@@ -18,8 +18,13 @@ const SPEED_COMPATIBLE_SINCE_VERSION = 4;
  * replace it, dropping saved usage for deleted transcripts. Separate files keep
  * the newer one; older files are removed once it is saved.
  */
-export const SCAN_CACHE_FILE_NAME = "usage-scan-cache-v18.json";
+export const SCAN_CACHE_FILE_NAME = "usage-scan-cache-v21.json";
+/** Older versions that saved a `.changes` file next to their snapshot. */
+export const LEGACY_SCAN_CACHE_FILE_NAMES_WITH_CHANGES = ["usage-scan-cache-v20.json"] as const;
 export const LEGACY_SCAN_CACHE_FILE_NAMES = [
+  ...LEGACY_SCAN_CACHE_FILE_NAMES_WITH_CHANGES,
+  "usage-scan-cache-v19.json",
+  "usage-scan-cache-v18.json",
   "usage-scan-cache-v17.json",
   "usage-scan-cache-v16.json",
   "usage-scan-cache-v15.json",
@@ -68,7 +73,6 @@ type SerializedRecord = readonly [
   unresolvedServiceTierTurnId?: string | null,
   cacheCreation1hTokens?: number,
   modelCalls?: number,
-  reportedCredits?: number,
 ];
 
 interface SerializedFile {
@@ -87,6 +91,8 @@ interface SerializedFile {
 }
 
 interface SerializedCache {
+  readonly grokTurnFallback?: boolean;
+  readonly piCacheWrite1h?: boolean;
   readonly version: number;
   readonly models: readonly string[];
   readonly sessions: readonly string[];
@@ -114,104 +120,33 @@ function intern(table: string[], index: Map<string, number>, value: string): num
 }
 
 function serializeFile(entry: CachedFile, tables: InternTables): SerializedFile {
-  const serializeRecord = (record: UsageRecord): SerializedRecord => {
-    const modelIndex = intern(tables.models, tables.modelIndex, record.model);
-    const sessionIndex = intern(tables.sessions, tables.sessionIndex, record.sessionId);
-    const rateModelIndex =
-      record.rateModel === undefined
-        ? null
-        : intern(tables.models, tables.modelIndex, record.rateModel);
-    const speedIndex = record.speed === "standard" ? 0 : record.speed === "fast" ? 1 : 2;
-    const totals = record.totals;
-    if (record.reportedCredits !== undefined) {
-      return [
-        record.timestampMs,
-        modelIndex,
-        sessionIndex,
-        totals.uncachedInputTokens,
-        totals.cachedInputTokens,
-        totals.cacheCreationTokens,
-        totals.outputTokens,
-        totals.reasoningTokens,
-        record.dedupeKey,
-        record.reportedCostUsd,
-        speedIndex,
-        rateModelIndex,
-        record.unresolvedServiceTierTurnId ?? null,
-        record.cacheCreation1hTokens ?? 0,
-        record.modelCalls ?? 1,
-        record.reportedCredits,
-      ];
-    }
-    if (record.modelCalls !== undefined && record.modelCalls > 1) {
-      return [
-        record.timestampMs,
-        modelIndex,
-        sessionIndex,
-        totals.uncachedInputTokens,
-        totals.cachedInputTokens,
-        totals.cacheCreationTokens,
-        totals.outputTokens,
-        totals.reasoningTokens,
-        record.dedupeKey,
-        record.reportedCostUsd,
-        speedIndex,
-        rateModelIndex,
-        record.unresolvedServiceTierTurnId ?? null,
-        record.cacheCreation1hTokens ?? 0,
-        record.modelCalls,
-      ];
-    }
-    if (record.cacheCreation1hTokens !== undefined) {
-      return [
-        record.timestampMs,
-        modelIndex,
-        sessionIndex,
-        totals.uncachedInputTokens,
-        totals.cachedInputTokens,
-        totals.cacheCreationTokens,
-        totals.outputTokens,
-        totals.reasoningTokens,
-        record.dedupeKey,
-        record.reportedCostUsd,
-        speedIndex,
-        rateModelIndex,
-        record.unresolvedServiceTierTurnId ?? null,
-        record.cacheCreation1hTokens,
-      ];
-    }
-    if (record.unresolvedServiceTierTurnId !== undefined) {
-      return [
-        record.timestampMs,
-        modelIndex,
-        sessionIndex,
-        totals.uncachedInputTokens,
-        totals.cachedInputTokens,
-        totals.cacheCreationTokens,
-        totals.outputTokens,
-        totals.reasoningTokens,
-        record.dedupeKey,
-        record.reportedCostUsd,
-        speedIndex,
-        rateModelIndex,
-        record.unresolvedServiceTierTurnId,
-      ];
-    }
-    return [
-      record.timestampMs,
-      modelIndex,
-      sessionIndex,
-      totals.uncachedInputTokens,
-      totals.cachedInputTokens,
-      totals.cacheCreationTokens,
-      totals.outputTokens,
-      totals.reasoningTokens,
-      record.dedupeKey,
-      record.reportedCostUsd,
-      speedIndex,
-      rateModelIndex,
-    ];
-  };
+  const serializeRecord = (record: UsageRecord): SerializedRecord => [
+    record.timestampMs,
+    intern(tables.models, tables.modelIndex, record.model),
+    intern(tables.sessions, tables.sessionIndex, record.sessionId),
+    record.totals.uncachedInputTokens,
+    record.totals.cachedInputTokens,
+    record.totals.cacheCreationTokens,
+    record.totals.outputTokens,
+    record.totals.reasoningTokens,
+    record.dedupeKey,
+    record.reportedCostUsd,
+    SPEEDS.indexOf(record.speed),
+    record.rateModel === undefined
+      ? null
+      : intern(tables.models, tables.modelIndex, record.rateModel),
+    ...(record.modelCalls !== undefined && record.modelCalls > 1
+      ? ([
+          record.unresolvedServiceTierTurnId ?? null,
+          record.cacheCreation1hTokens ?? 0,
+          record.modelCalls,
+        ] as const)
+      : record.cacheCreation1hTokens !== undefined
+        ? ([record.unresolvedServiceTierTurnId ?? null, record.cacheCreation1hTokens] as const)
+        : record.unresolvedServiceTierTurnId !== undefined
+          ? ([record.unresolvedServiceTierTurnId] as const)
+          : ([] as const)),
+  ];
   return {
     s: entry.size,
     m: entry.mtimeMs,
@@ -228,22 +163,23 @@ function serializeFile(entry: CachedFile, tables: InternTables): SerializedFile 
   };
 }
 
-/** Yields the document in pieces so large caches never become one string; fresh intern tables per write prune removed models and sessions. */
+/** Yields the document in pieces so large caches never become one string; growing intern tables preserve indexes, retaining unused strings until restart. */
 export function makeScanCacheWriter(): (
   cache: ScanCache,
   extra: Readonly<Record<string, unknown>>,
 ) => Iterable<string> {
+  const tables = makeInternTables();
   function* encode(entries: readonly (readonly [string, CachedFile])[], extra: object) {
-    const tables = makeInternTables();
     yield '{"files":{';
-    for (let index = 0; index < entries.length; index += 1) {
-      const [path, entry] = entries[index]!;
+    for (const [index, [path, entry]] of entries.entries()) {
       yield `${index === 0 ? "" : ","}${JSON.stringify(path)}:${JSON.stringify(serializeFile(entry, tables))}`;
     }
     // Encoded after the files, which may have added to the intern tables.
     const tail = JSON.stringify({
       ...extra,
       version: USAGE_SCAN_CACHE_VERSION,
+      grokTurnFallback: true,
+      piCacheWrite1h: true,
       models: tables.models,
       sessions: tables.sessions,
     });
@@ -251,6 +187,37 @@ export function makeScanCacheWriter(): (
   }
   // Snapshot now: the encoding runs later, while the file is written.
   return (cache, extra) => encode([...cache], extra);
+}
+
+/**
+ * Entries changed since the base snapshot, or undefined when the base must be rewritten: file
+ * order carries dedupe precedence, so only appended paths are allowed, and large deltas compact.
+ */
+export function scanCacheBase(id: string, files: ScanCache) {
+  const paths = [...files.keys()];
+  const entries = new WeakSet(files.values());
+  return {
+    id,
+    changes(current: ScanCache): ScanCache | undefined {
+      const changes: ScanCache = new Map();
+      let index = 0;
+      let totalRows = 0;
+      let changedRows = 0;
+      for (const [path, entry] of current) {
+        if (index < paths.length && paths[index] !== path) return undefined;
+        index += 1;
+        const rows =
+          1 + entry.records.length + entry.tailRecords.length + entry.malformedRecords.length;
+        totalRows += rows;
+        if (!entries.has(entry)) {
+          changedRows += rows;
+          changes.set(path, entry);
+        }
+      }
+      if (index < paths.length || changedRows * 4 >= totalRows) return undefined;
+      return changes;
+    },
+  };
 }
 
 function isRecordArray(value: unknown): value is readonly unknown[] {
@@ -359,7 +326,6 @@ export function decodeScanCache(
         };
         cacheCreation1hTokens?: number;
         reportedCostUsd: number | null;
-        reportedCredits?: number;
         speed: UsageSpeed;
         modelCalls?: number;
         unresolvedServiceTierTurnId?: string;
@@ -391,9 +357,6 @@ export function decodeScanCache(
       if (rateModel !== undefined) record.rateModel = rateModel;
       if (cacheCreation1h > 0) record.cacheCreation1hTokens = cacheCreation1h;
       if (calls > 1) record.modelCalls = calls;
-      const credits = row[15];
-      if (typeof credits === "number" && Number.isFinite(credits) && credits >= 0)
-        record.reportedCredits = credits;
       if (supportsUnresolvedTier && unresolvedServiceTierTurnId != null) {
         record.unresolvedServiceTierTurnId = unresolvedServiceTierTurnId;
       }
@@ -440,18 +403,20 @@ export function decodeScanCache(
     ) {
       continue;
     }
-    // Keep history for deleted rollouts, but re-parse incompatible reducer state:
-    // v13 1h cache writes, v14 Codex ledgers, v15 rewound Codex counters,
-    // v17 time-keyed Grok turns, v18 Grok modelCalls for per-call context tiers.
+    // Keep history for deleted rollouts, but re-parse incompatible reducer state: v13 1h cache
+    // writes, v14 Codex ledgers, v15 rewound Codex counters, v17 time-keyed Grok turns, v18 Grok
+    // modelCalls, v19 Claude thinking tokens, v21 Grok negative model costs, `grokTurnFallback`
+    // all-zero Grok model counts, `piCacheWrite1h` Pi one-hour cache writes.
     const legacy =
-      (entry.p === "claude" && version < 13) ||
-      (entry.p === "grok" && version < 18) ||
+      (entry.p === "claude" && version < 19) ||
+      (entry.p === "grok" && (version < 21 || root.grokTurnFallback !== true)) ||
+      (entry.p === "pi" && root.piCacheWrite1h !== true) ||
       (format.state !== undefined &&
         (version < 6 ||
           (entry.p === "codex" && (version < 14 || (version < 15 && malformedCount > 0)))));
     // A corrupt state disqualifies the entry: resuming with it would attach
     // appended usage to the wrong model or replay fork-copied history.
-    if (!legacy && entry.cs !== null && !isValidState.get(entry.p)?.(entry.cs)) continue;
+    if (!legacy && !isValidState.get(entry.p)?.(entry.cs)) continue;
     // Before v16 a Codex baseline can lack the time of its latest move, or carry an older one,
     // and that time keeps a re-emitted older snapshot from billing twice. A grown file re-parses
     // whole instead of resuming.
@@ -500,75 +465,18 @@ function makeStateValidators(
 
 /** Pass only newline-terminated records: an unterminated tail can still change, so the aggregator merges it per scan. */
 export function dedupeWithinFile(records: readonly UsageRecord[]): readonly UsageRecord[] {
-  if (records.length <= 1) return records;
-  let firstIndex: Map<string, number> | undefined;
-  let kept: UsageRecord[] | undefined;
-  for (let i = 0; i < records.length; i += 1) {
-    const record = records[i]!;
-    const key = record.dedupeKey;
-    if (key !== null) {
-      if (firstIndex === undefined) firstIndex = new Map();
-      const index = firstIndex.get(key);
+  const kept: UsageRecord[] = [];
+  const firstIndex = new Map<string, number>();
+  for (const record of records) {
+    if (record.dedupeKey !== null) {
+      const index = firstIndex.get(record.dedupeKey);
       if (index !== undefined) {
-        if (kept === undefined) kept = records.slice(0, i);
         kept[index] = mergeUsageCopies(kept[index]!, record);
         continue;
       }
-      firstIndex.set(key, kept === undefined ? i : kept.length);
+      firstIndex.set(record.dedupeKey, kept.length);
     }
-    if (kept !== undefined) kept.push(record);
+    kept.push(record);
   }
-  return kept ?? records;
-}
-
-/**
- * Incrementally dedupes newly appended records onto an already-deduped `base` list.
- * When `mayExistInBase` proves none of the appended keys collide with `base`, avoids
- * rehashing all historical records in `base`.
- */
-export function appendDedupedWithinFile(
-  base: readonly UsageRecord[],
-  appended: readonly UsageRecord[],
-  mayExistInBase?: (dedupeKey: string) => boolean,
-): {
-  readonly records: readonly UsageRecord[];
-  readonly appendedUnique: readonly UsageRecord[];
-  readonly mergedIntoBase: boolean;
-} {
-  if (appended.length === 0) {
-    return { records: base, appendedUnique: [], mergedIntoBase: false };
-  }
-  if (base.length === 0) {
-    const deduped = dedupeWithinFile(appended);
-    return { records: deduped, appendedUnique: deduped, mergedIntoBase: false };
-  }
-  let hasKeyed = false;
-  let collidesWithBase = false;
-  for (let i = 0; i < appended.length; i += 1) {
-    const key = appended[i]!.dedupeKey;
-    if (key !== null) {
-      hasKeyed = true;
-      if (mayExistInBase === undefined || mayExistInBase(key)) {
-        collidesWithBase = true;
-        break;
-      }
-    }
-  }
-  if (!hasKeyed) {
-    return {
-      records: [...base, ...appended],
-      appendedUnique: appended,
-      mergedIntoBase: false,
-    };
-  }
-  if (!collidesWithBase) {
-    const dedupedNew = dedupeWithinFile(appended);
-    return {
-      records: [...base, ...dedupedNew],
-      appendedUnique: dedupedNew,
-      mergedIntoBase: false,
-    };
-  }
-  const merged = dedupeWithinFile([...base, ...appended]);
-  return { records: merged, appendedUnique: [], mergedIntoBase: true };
+  return kept;
 }

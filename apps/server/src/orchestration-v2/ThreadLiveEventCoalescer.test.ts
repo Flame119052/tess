@@ -443,29 +443,3 @@ it.effect("propagates an upstream failure instead of leaving the subscriber wait
     if (result._tag === "Failure") expect(result.failure).toBe("source stopped");
   }),
 );
-
-it.effect(
-  "leading flush emits the first token immediately and trailing bursts stay coalesced",
-  () =>
-    Effect.gen(function* () {
-      const coalescer = yield* makeThreadLiveEventCoalescer({ leadingFlush: true });
-      const pull = yield* Stream.toPull(coalescer.stream);
-      const first = makeStreamingMessage(1, { text: "first" });
-      yield* coalescer.offer(first);
-      expect(yield* pull).toEqual([first]);
-
-      const second = makeStreamingMessage(2, { text: "second" });
-      const third = makeStreamingMessage(3, { text: "third" });
-      yield* coalescer.offer(second);
-      yield* TestClock.adjust("25 millis");
-      yield* coalescer.offer(third);
-      yield* TestClock.adjust("25 millis");
-      expect(yield* pull).toEqual([third]);
-
-      yield* TestClock.adjust("50 millis");
-      const fourth = makeStreamingMessage(4, { text: "fourth" });
-      yield* coalescer.offer(fourth);
-      expect(yield* pull).toEqual([fourth]);
-      yield* coalescer.end;
-    }),
-);

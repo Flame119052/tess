@@ -49,7 +49,13 @@ const electronApp = vi.hoisted(() => ({
   userAgentFallback: "",
   preferredSystemLanguages: [] as string[],
 }));
-const defaultSession = vi.hoisted(() => ({ setUserAgent: vi.fn() }));
+const defaultSession = vi.hoisted(() => {
+  const setUserAgent = vi.fn<(userAgent: string) => void>();
+  return {
+    setUserAgent,
+    getUserAgent: () => setUserAgent.mock.lastCall?.[0] ?? electronApp.userAgentFallback,
+  };
+});
 
 vi.mock("electron", () => ({
   app: {
@@ -282,6 +288,18 @@ describe("BrowserSession", () => {
           },
         );
         assert.deepStrictEqual(response, {});
+        // Google's full sign-in flow rejects this browser after the email step; its lite flow does not.
+        listener(
+          {
+            url: "https://accounts.google.com/v3/signin/identifier",
+            resourceType: "xhr",
+            requestHeaders: { "User-Agent": chromeUserAgent },
+          },
+          (next: unknown) => {
+            response = next;
+          },
+        );
+        assert.deepStrictEqual(response, { requestHeaders: { "User-Agent": nativeUserAgent } });
       }
     }).pipe(Effect.provide(layer)),
   );
@@ -591,7 +609,7 @@ describe("BrowserSession", () => {
       // Only the microphone is blocked, so the message does not send the user looking for Camera.
       assert.strictEqual(
         showMessageBox.mock.calls[2]?.[0].message,
-        "macOS blocked Tess from using your microphone",
+        "macOS blocked T3 Code from using your microphone",
       );
       assert.isFalse(yield* requestMedia("https://second.test/", ["video", "audio"]));
       assert.strictEqual(showMessageBox.mock.calls.length, 3);

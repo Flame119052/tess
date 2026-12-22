@@ -1,3 +1,5 @@
+import { graphemePrefixByCodePoints } from "@t3tools/shared/graphemes";
+
 import {
   type CommandId,
   type ProviderUserInputAnswers,
@@ -8,6 +10,7 @@ import {
   OrchestratorMcpFailure,
   type OrchestrationV2Command,
 } from "@t3tools/contracts";
+import { INDEFINITE_SNOOZE_UNTIL } from "@t3tools/contracts/settings";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -26,7 +29,7 @@ import {
 import { providerOptionDescriptors, refuseAgentModePick } from "../../delegatedTaskModes.ts";
 import { firstLineTitle } from "../../firstLineTitle.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
-import * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
+import type * as ThreadManagement from "../../../orchestration-v2/ThreadManagementService.ts";
 import * as ThreadMessageIntake from "../../../orchestration-v2/ThreadMessageIntake.ts";
 import * as ThreadSearch from "../../../orchestration-v2/ThreadSearch.ts";
 import * as ScheduledTasks from "../../../scheduledTasks/ScheduledTaskService.ts";
@@ -34,24 +37,9 @@ import { queuedRunsInDeliveryOrder } from "../../../orchestration-v2/QueuedRunOr
 import { rejectionText } from "../../../orchestration-v2/runOutput.ts";
 import { ThreadToolkit } from "./tools.ts";
 
-const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
-const MARK = /^\p{M}/u;
-
-// Keep whole grapheme clusters within the code point limit so a flag or joined emoji is never cut.
 function cutQueuedText(text: string, limit: number) {
-  const starts: number[] = [];
-  let count = 0;
-  for (const { index, segment } of graphemes.segment(text)) {
-    count += Array.from(segment).length;
-    if (count > limit) {
-      // Segmenter splits some dependent vowel signs (Myanmar ါ) off their letter; drop the letter too.
-      let end = index;
-      while (end > 0 && MARK.test(text.slice(end, end + 2))) end = starts.pop() ?? 0;
-      return { text: text.slice(0, end), truncated: true };
-    }
-    starts.push(index);
-  }
-  return { text, truncated: false };
+  const kept = graphemePrefixByCodePoints(text, limit);
+  return { text: kept, truncated: kept.length < text.length };
 }
 
 export function queueEntry(
@@ -193,48 +181,6 @@ const threadGroupsOn = McpInvocationContext.McpInvocationContext.pipe(
   ),
 );
 
-export function authorizeResourceBypassChange(input: {
-  readonly thread: {
-    readonly lineage: { readonly parentThreadId: ThreadId | null };
-    readonly launchedByThreadId?: ThreadId | null | undefined;
-    readonly delegatedFrom?: unknown;
-    readonly workflowRun?: unknown;
-    readonly creationSource: string;
-  };
-  readonly runs: ReadonlyArray<{ readonly status: string }>;
-}): OrchestratorMcpFailure | null {
-  if (
-    input.thread.lineage.parentThreadId !== null ||
-    input.thread.launchedByThreadId != null ||
-    input.thread.delegatedFrom != null
-  ) {
-    return new OrchestratorMcpFailure({
-      code: "capability_denied",
-      message:
-        "Child and delegated threads cannot change resource queue bypass; the owner controls it on the root thread.",
-    });
-  }
-  if (input.thread.workflowRun != null) {
-    return new OrchestratorMcpFailure({
-      code: "capability_denied",
-      message: "Workflow task threads cannot change resource queue bypass.",
-    });
-  }
-  if (input.thread.creationSource === "server") {
-    return new OrchestratorMcpFailure({
-      code: "capability_denied",
-      message: "Server-created threads cannot change resource queue bypass.",
-    });
-  }
-  if (!input.runs.some((run) => run.status === "running")) {
-    return new OrchestratorMcpFailure({
-      code: "capability_denied",
-      message: "Only an active agent on this thread can change its resource queue bypass.",
-    });
-  }
-  return null;
-}
-
 export const layer = McpToolAccess.toLayer(ThreadToolkit, {
   run_scheduled_task_now: McpToolAccess.writesEnvironment((input) =>
     Effect.gen(function* () {
@@ -262,7 +208,11 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
           : {
               link: McpInvocationContext.threadLinkFor(scope, threadId),
             }),
-        lastRunStatus: task.lastRunStatus,
+        lastRunStatus:
+          task.lastRunStatus === "succeeded" && (task.lastRunQueued || task.lastRunInProgress)
+            ? "running"
+            : task.lastRunStatus,
+        ...(task.lastRunQueued ? { lastRunQueued: true } : {}),
         lastRunError: task.lastRunError,
         runCount: task.runCount,
         nextRunAt: task.nextRunAt,
@@ -553,13 +503,11 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       let command: OrchestrationV2Command;
       switch (input.action) {
         case "snooze":
-          if (input.snoozedUntil === undefined) {
-            return yield* new OrchestratorMcpFailure({
-              code: "invalid_request",
-              message: "snooze requires snoozedUntil.",
-            });
-          }
-          command = { ...common, type: "thread.snooze", snoozedUntil: input.snoozedUntil };
+          command = {
+            ...common,
+            type: "thread.snooze",
+            snoozedUntil: input.snoozedUntil ?? INDEFINITE_SNOOZE_UNTIL,
+          };
           break;
         case "unsnooze":
         case "unsettle":
@@ -583,37 +531,6 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
       return { sequence: result.sequence };
     }),
   ),
-  t3_thread_resource_bypass: McpToolAccess.actsAsCaller((input) =>
-    Effect.gen(function* () {
-      const { scope, threads } = yield* readCaller();
-      if (scope.thread === undefined) return yield* unavailable();
-      const { thread, runs } = yield* threads
-        .getThreadRecords(scope.thread.threadId, input.action === "read" ? [] : ["runs"], {
-          runStatuses: ThreadManagement.ACTIVE_RUN_STATUSES,
-        })
-        .pipe(Effect.mapError(unavailable));
-      if (input.action === "read") {
-        return {
-          threadId: thread.id,
-          bypassResourceQueue: thread.bypassResourceQueue === true,
-          resourceBypassReason: thread.resourceBypassReason,
-        };
-      }
-      const enabled = yield* required(input.enabled, "enabled");
-      const denial = authorizeResourceBypassChange({ thread, runs });
-      if (denial !== null) return yield* denial;
-      const result = yield* threads
-        .dispatch({
-          type: "thread.resource-bypass.set",
-          ...(enabled ? { resourceBypassReason: yield* required(input.reason, "reason") } : {}),
-          commandId: yield* newCommandId(),
-          threadId: thread.id,
-          enabled,
-        })
-        .pipe(Effect.mapError(dispatchFailure));
-      return { sequence: result.sequence };
-    }),
-  ),
   t3_thread_group: writesThread((input) =>
     Effect.gen(function* () {
       yield* threadGroupsOn;
@@ -633,10 +550,17 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
           message: `Thread is already in the group "${current.name}" (${current.id}). Use ungroup first to move it.`,
         });
       }
+      const icon =
+        input.group?.icon ?? (current?.id === input.group?.id ? current?.icon : undefined);
       const result = yield* threads
         .dispatch(
           input.action === "group" && input.group
-            ? { ...common, type: "thread.group.set", group: input.group, expectedGroup: current }
+            ? {
+                ...common,
+                type: "thread.group.set",
+                group: { ...input.group, ...(icon ? { icon } : {}) },
+                expectedGroup: current,
+              }
             : { ...common, type: "thread.group.set", group: null },
         )
         .pipe(Effect.mapError(dispatchFailure));

@@ -1,27 +1,32 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { EnvironmentPresentation } from "@t3tools/client-runtime/connection";
+import type {
+  EnvironmentConnectionPresentation,
+  EnvironmentPresentation,
+} from "@t3tools/client-runtime/connection";
 import {
   createEnvironmentPresentationAtoms,
   createEnvironmentSummaryAtoms,
 } from "@t3tools/client-runtime/state/presentation";
-import type { EnvironmentId, HostPressure, LoadGuardState, ServerConfig } from "@t3tools/contracts";
+import type { EnvironmentId, HostPressure, ServerConfig } from "@t3tools/contracts";
 import { isAgentMcpServerOff } from "@t3tools/shared/agentTools";
 import * as Option from "effect/Option";
 import { Atom } from "effect/reactivity";
 import { shallow } from "zustand/shallow";
 
 import { environmentCatalog } from "../connection/catalog";
-import { environmentServerConfigsAtom, serverEnvironment } from "./server";
+import {
+  environmentServerConfigsAtom,
+  providersByEnvironmentIgnoringCheckedAtAtom,
+  serverEnvironment,
+} from "./server";
 import { expectsPrimaryEnvironment } from "./shell";
 
 const presentationConfigAtom = Atom.family((environmentId: EnvironmentId) =>
   Atom.make((get) => {
     const config = get(serverEnvironment.configValueAtom(environmentId));
     if (config === null) return null;
-    const { hostPressure: _hostPressure, loadGuard: _loadGuard, ...presentation } = config;
-    const previous = Option.getOrNull(
-      get.self<Omit<ServerConfig, "hostPressure" | "loadGuard"> | null>(),
-    );
+    const { hostPressure: _hostPressure, ...presentation } = config;
+    const previous = Option.getOrNull(get.self<Omit<ServerConfig, "hostPressure"> | null>());
     return previous !== null && shallow(previous, presentation) ? previous : presentation;
   }).pipe(Atom.withLabel(`web-environment-presentation-config:${environmentId}`)),
 );
@@ -34,7 +39,7 @@ export const environmentPresentations = createEnvironmentPresentationAtoms({
 
 export const mcpFailuresByEnvironmentAtom = Atom.make((get) => {
   const presentations = get(environmentPresentations.presentationsAtom);
-  return [...get(environmentPresentations.providersByEnvironmentAtom)].flatMap(
+  return [...get(providersByEnvironmentIgnoringCheckedAtAtom)].flatMap(
     ([environmentId, providers]) => {
       const environment = presentations.get(environmentId);
       if (environment?.connection.phase !== "connected") return [];
@@ -69,15 +74,6 @@ export const environmentHostPressureAtom = Atom.make((get) => {
   return previous !== null && shallow(previous, next) ? previous : next;
 }).pipe(Atom.withLabel("web-environment-host-pressure"));
 
-export const environmentLoadGuardAtom = Atom.make((get) => {
-  const next = new Map<EnvironmentId, LoadGuardState>();
-  for (const [environmentId, config] of get(environmentServerConfigsAtom)) {
-    if (config.loadGuard !== undefined) next.set(environmentId, config.loadGuard);
-  }
-  const previous = Option.getOrNull(get.self<ReadonlyMap<EnvironmentId, LoadGuardState>>());
-  return previous !== null && shallow(previous, next) ? previous : next;
-}).pipe(Atom.withLabel("web-environment-load-guard"));
-
 export const environmentSummaries = createEnvironmentSummaryAtoms({
   catalogValueAtom: environmentCatalog.catalogValueAtom,
   presentationAtom: environmentPresentations.presentationAtom,
@@ -107,6 +103,10 @@ export const environmentUnreachableAtom = Atom.family((environmentId: Environmen
   }),
 );
 
+const EMPTY_ENVIRONMENT_CONNECTION_ATOM = Atom.make<EnvironmentConnectionPresentation | null>(
+  null,
+).pipe(Atom.withLabel("web-environment-connection:empty"));
+
 export function useEnvironmentPresentation(environmentId: EnvironmentId | null) {
   const catalog = useAtomValue(environmentCatalog.catalogValueAtom);
   const presentation = useAtomValue(
@@ -118,4 +118,14 @@ export function useEnvironmentPresentation(environmentId: EnvironmentId | null) 
     isReady: catalog.isReady,
     presentation,
   };
+}
+
+export function useEnvironmentConnection(environmentId: EnvironmentId | null) {
+  const isReady = useAtomValue(environmentCatalog.catalogValueAtom, (catalog) => catalog.isReady);
+  const connection = useAtomValue(
+    environmentId === null
+      ? EMPTY_ENVIRONMENT_CONNECTION_ATOM
+      : environmentPresentations.connectionAtom(environmentId),
+  );
+  return { isReady, connection };
 }

@@ -1,8 +1,8 @@
 # Open source licenses
 
-The app includes notices for dependencies and optional device tools. Open the list on your client.
+View third-party license and attribution notices (including optional on-demand device tools) inside T3 Code:
 
-- In web or desktop, choose **View licenses** under **Settings → About → Legal → Open source licenses**.
-- On mobile, open **Open source licenses** from the About section in Settings.
+- **Web and desktop**: **Settings → About → Legal → Open source licenses → View licenses**.
+- **Mobile**: **Settings → About T3 Code → Open source licenses**.
 
-Search for a package, version, license, or component. Open a result to read the full notice.
+Search by package name, version, license, or component, and select any entry to read its full notice.

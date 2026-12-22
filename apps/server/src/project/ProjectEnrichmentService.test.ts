@@ -149,6 +149,47 @@ it.effect("deduplicates requests, bounds pending work, and reloads invalidated r
   }),
 );
 
+it.effect("keeps the last repository identity when Git times out on a later lookup", () =>
+  Effect.gen(function* () {
+    const resolveCalls = yield* Ref.make(0);
+    const layerMetadata = Layer.merge(
+      Layer.succeed(RepositoryIdentityResolver.RepositoryIdentityResolver, {
+        resolve: (workspaceRoot) =>
+          Ref.updateAndGet(resolveCalls, (count) => count + 1).pipe(
+            Effect.flatMap((count) =>
+              count === 1
+                ? Effect.succeed(identity(workspaceRoot))
+                : Effect.fail(
+                    new RepositoryIdentityResolver.RepositoryIdentityUnavailableError({
+                      cwd: workspaceRoot,
+                    }),
+                  ),
+            ),
+          ),
+      }),
+      Layer.succeed(ProjectFaviconResolver.ProjectFaviconResolver, {
+        invalidate: () => Effect.void,
+        resolvePath: () => Effect.succeed(null),
+      }),
+    );
+
+    yield* Effect.gen(function* () {
+      const service = yield* ProjectEnrichment.ProjectEnrichmentService;
+      const changes = yield* service.subscribeChanges;
+      yield* service.request("/widgets");
+      assert.isTrue((yield* PubSub.take(changes)).repositoryIdentityResolved);
+
+      yield* TestClock.adjust(Duration.seconds(61));
+      yield* service.request("/widgets");
+      const timedOut = yield* PubSub.take(changes);
+      assert.isFalse(timedOut.repositoryIdentityResolved);
+
+      const available = yield* service.peek("/widgets");
+      assert.equal(available.repositoryIdentity?.canonicalKey, "example.test/v1/widgets");
+    }).pipe(Effect.provide(layer(layerMetadata)));
+  }),
+);
+
 it.effect(
   "keeps the last resolved repository identity after it expires and while it refreshes",
   () =>
@@ -201,46 +242,4 @@ it.effect(
         );
       }).pipe(Effect.provide(layer(layerMetadata)));
     }),
-);
-
-it.effect("re-derives a project's repository identity when enrichment refreshes it", () =>
-  Effect.gen(function* () {
-    const version = yield* Ref.make(1);
-    const refreshes = yield* Ref.make(0);
-    const layerMetadata = Layer.merge(
-      Layer.succeed(RepositoryIdentityResolver.RepositoryIdentityResolver, {
-        // A refresh reads the remotes again; later reads see what it found.
-        resolve: (workspaceRoot: string, options?: { readonly refresh?: boolean }) =>
-          options?.refresh === true
-            ? Ref.updateAndGet(refreshes, (count) => count + 1).pipe(
-                Effect.andThen(Ref.set(version, 2)),
-                Effect.as(identity(workspaceRoot, 2)),
-              )
-            : Ref.get(version).pipe(Effect.map((current) => identity(workspaceRoot, current))),
-      }),
-      Layer.succeed(ProjectFaviconResolver.ProjectFaviconResolver, {
-        invalidate: () => Effect.void,
-        resolvePath: () => Effect.succeed(null),
-      }),
-    );
-
-    yield* Effect.gen(function* () {
-      const service = yield* ProjectEnrichment.ProjectEnrichmentService;
-      yield* service.request("/repo");
-      yield* waitForAvailable(
-        service,
-        "/repo",
-        (value) => value.repositoryIdentity?.canonicalKey === "example.test/v1/repo",
-      );
-
-      yield* service.refreshRepositoryIdentity("/repo");
-      const refreshed = yield* waitForAvailable(
-        service,
-        "/repo",
-        (value) => value.repositoryIdentity?.canonicalKey === "example.test/v2/repo",
-      );
-      assert.equal(refreshed.repositoryIdentity?.canonicalKey, "example.test/v2/repo");
-      assert.equal(yield* Ref.get(refreshes), 1);
-    }).pipe(Effect.provide(layer(layerMetadata)));
-  }),
 );

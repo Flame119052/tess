@@ -27,12 +27,13 @@ import { restoreSubagentBodies } from "@t3tools/shared/orchestrationV2DedupedBod
 import { coalesceLiveUpdatedEvents } from "./ThreadLiveEventCoalescer.ts";
 import {
   compactHistoryPageForWire,
+  capProjectionCheckpointFilesForWire,
   compactThreadStreamItemForWire,
   makeLiveBodyDeduper,
-  projectThreadProjectionForWire,
   projectTurnItemForWire,
   projectTurnItemForDetail,
   projectDomainEventForWire,
+  projectThreadProjectionForWire,
 } from "./WireProjection.ts";
 import { threadShellFromProjection } from "./ProjectionStore.ts";
 
@@ -85,60 +86,6 @@ describe("orchestration V2 wire projection", () => {
     };
     expect(JSON.stringify(projectDomainEventForWire(event))).not.toContain(item.summary);
     expect(item.summary).toBe("PRIVATE_HANDOFF_TRANSCRIPT");
-  });
-
-  it("omits the fork-only completionWake never from subagents on the wire", () => {
-    const now = DateTime.makeUnsafe("2026-08-13T00:00:00.000Z");
-    const subagent = (id: string, completionWake: "always" | "never") => ({
-      id: NodeId.make(id),
-      threadId: ThreadId.make("thread-1"),
-      runId: null,
-      parentNodeId: NodeId.make("node-parent"),
-      origin: "app_owned" as const,
-      createdBy: "agent" as const,
-      driver: ProviderDriverKind.make("codex"),
-      providerInstanceId: ProviderInstanceId.make("codex"),
-      providerThreadId: null,
-      childThreadId: null,
-      nativeTaskRef: null,
-      prompt: "task",
-      title: null,
-      model: null,
-      completionWake,
-      status: "cancelled" as const,
-      result: null,
-      startedAt: null,
-      completedAt: null,
-      updatedAt: now,
-    });
-    const never = subagent("node-never", "never");
-    const always = subagent("node-always", "always");
-    const projection = {
-      subagents: [never, always],
-      checkpoints: [],
-      contextHandoffs: [],
-      turnItems: [],
-      visibleTurnItems: [],
-    } as unknown as OrchestrationV2ThreadProjection;
-    const projected = projectThreadProjectionForWire(projection);
-    expect(projected.subagents).toHaveLength(2);
-    expect(projected.subagents[0]).not.toHaveProperty("completionWake");
-    expect(projected.subagents[1]).toBe(always);
-    expect(never.completionWake).toBe("never");
-
-    const event = {
-      id: EventId.make("event-1"),
-      type: "subagent.updated" as const,
-      threadId: ThreadId.make("thread-1"),
-      occurredAt: now,
-      payload: never,
-    };
-    const projectedEvent = projectDomainEventForWire(event);
-    expect(projectedEvent.type).toBe("subagent.updated");
-    if (projectedEvent.type === "subagent.updated") {
-      expect(projectedEvent.payload).not.toHaveProperty("completionWake");
-    }
-    expect(event.payload.completionWake).toBe("never");
   });
 
   it("keeps transcript bodies out of shell rows", () => {
@@ -213,12 +160,13 @@ describe("orchestration V2 wire projection", () => {
       truncated: true,
     });
 
+    // The cut falls inside the flag's second surrogate pair.
     const boundary = projectTurnItemForWire({
       ...base,
-      input: { text: "a".repeat(149) + "😀" + "b".repeat(17_000) },
+      input: { text: "a".repeat(147) + "🇺🇸" + "b".repeat(17_000) },
     });
     expect(boundary.type === "dynamic_tool" ? boundary.input : null).toEqual({
-      summary: '{"text":"' + "a".repeat(149) + "…",
+      summary: '{"text":"' + "a".repeat(147) + "…",
       truncated: true,
     });
   });
@@ -301,6 +249,54 @@ describe("orchestration V2 wire projection", () => {
     expect(
       JSON.stringify(forged.type === "dynamic_tool" ? forged.output : null).length,
     ).toBeLessThan(270_000);
+  });
+
+  it("never hands an MCP app a truncated string in place of its large tool result", () => {
+    const t3McpApp = {
+      attachmentId: "app-html",
+      server: "repro",
+      tool: "tasks",
+      resourceUri: "ui://repro/tasks",
+    };
+    const task = { id: "t1", title: "Buy milk" };
+    const result = {
+      content: [{ type: "text", text: `${JSON.stringify([task])}${" ".repeat(300_000)}` }],
+      structuredContent: { tasks: [task] },
+      _meta: { tasks: [task] },
+    };
+    const detail = projectTurnItemForDetail({
+      ...base,
+      type: "dynamic_tool" as const,
+      toolName: "repro.tasks",
+      input: {},
+      output: { t3McpApp, result },
+    });
+    const output = detail.type === "dynamic_tool" ? detail.output : undefined;
+
+    expect(output).toMatchObject({ t3McpApp });
+    expect(typeof (output as { result?: unknown } | undefined)?.result).toBe("object");
+    expect(output).toMatchObject({
+      result: { structuredContent: result.structuredContent, _meta: result._meta },
+    });
+    const projected = (output as { result: { content: ReadonlyArray<{ text: string }> } }).result;
+    expect(Buffer.byteLength(JSON.stringify(projected), "utf8")).toBeLessThanOrEqual(262_144);
+
+    // JSON escaping grows this text sixfold; it must still be cut, not dropped.
+    const escaped = projectTurnItemForDetail({
+      ...base,
+      type: "dynamic_tool" as const,
+      toolName: "repro.tasks",
+      input: {},
+      output: {
+        t3McpApp,
+        result: { ...result, content: [{ type: "text", text: "\u0001".repeat(200_000) }] },
+      },
+    });
+    const escapedResult = (
+      escaped as { output: { result: { content: ReadonlyArray<{ text: string }> } } }
+    ).output.result;
+    expect(escapedResult.content[0]?.text).toMatch(/output truncated for transport$/);
+    expect(Buffer.byteLength(JSON.stringify(escapedResult), "utf8")).toBeLessThanOrEqual(262_144);
   });
 
   it("keeps failure evidence without retaining command output", () => {
@@ -825,6 +821,28 @@ describe("compactItemBodies wire projection", () => {
         streamedRecord.event.type === "subagent.updated" &&
         streamedRecord.event.payload.resultOmitted,
     ).toBeUndefined();
+  });
+
+  it("still caps a visible checkpoint with no corresponding local record", () => {
+    const original = makeCheckpointItem();
+    const item = {
+      ...original,
+      files: Array.from({ length: 205 }, (_, index) => ({
+        path: "src/" + index,
+        additions: 1,
+        deletions: 0,
+      })),
+    };
+    const projection = {
+      checkpoints: [],
+      turnItems: [],
+      visibleTurnItems: [{ item }],
+    } as unknown as OrchestrationV2ThreadProjection;
+    const capped = capProjectionCheckpointFilesForWire(projection);
+    expect(capped.visibleTurnItems[0]?.item).toMatchObject({
+      filesTotal: { count: 205, additions: 205, deletions: 0 },
+    });
+    expect(item.files).toHaveLength(205);
   });
 
   it("empties checkpoint turn item files with exact totals while leaving projection.checkpoints untouched", () => {

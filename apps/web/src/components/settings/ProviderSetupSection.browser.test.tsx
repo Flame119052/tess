@@ -110,13 +110,10 @@ function authState(patch: Partial<ProviderAuthState> = {}): ProviderAuthState {
 }
 
 interface SectionOptions {
-  compact?: boolean;
   readOnly?: boolean;
-  /** `null` renders the loading state before the server reports this provider. */
-  provider?: ServerProvider | null;
+  provider?: ServerProvider;
   enabled?: boolean;
   binaryPath?: string;
-  displayName?: string;
 }
 
 function section(options: SectionOptions = {}) {
@@ -125,14 +122,13 @@ function section(options: SectionOptions = {}) {
       environmentId={environmentId}
       environmentLabel="Remote Google device"
       instanceId={instanceId}
-      provider={options.provider === null ? undefined : (options.provider ?? provider)}
+      provider={options.provider ?? provider}
       binaryPath={options.binaryPath}
       enabled={options.enabled ?? true}
       readOnly={options.readOnly ?? false}
       onEnable={vi.fn()}
-      displayName={options.displayName ?? "Antigravity"}
+      displayName="Antigravity"
       managedRuntime
-      showEnvironmentRow={!options.compact}
     />
   );
 }
@@ -187,17 +183,6 @@ function resetSetup() {
 }
 
 describe("Antigravity setup", () => {
-  it("names installation separately from runtime configuration in Settings", async () => {
-    resetSetup();
-    await using screen = await renderSetup({
-      compact: true,
-      provider: { ...provider, installed: false },
-    });
-    expect(screen.occurrences("Installation")).toBe(1);
-    expect(screen.occurrences("Install and manage")).toBe(0);
-    expect(screen.button("Install Antigravity")).not.toBeNull();
-  });
-
   it("waits for verified auth after submitting a callback to the selected environment", async () => {
     resetSetup();
     const callbackUrl = "http://127.0.0.1:5555/?state=test-only&code=test-only";
@@ -222,69 +207,5 @@ describe("Antigravity setup", () => {
       }),
     );
     expect(screen.occurrences("Signed in.")).toBe(1);
-  });
-
-  it("uses the provider name when confirming removal of a downloaded runtime", async () => {
-    resetSetup();
-    setup.auth = authState({ phase: "succeeded", authorizationUrl: null });
-    setup.installation = {
-      ...setup.installation!,
-      phase: "idle",
-      installedVersion: "1.2.3",
-      version: "1.2.3",
-      canRemove: true,
-    };
-    await using screen = await renderSetup({
-      provider: {
-        ...provider,
-        driver: ProviderDriverKind.make("claudeAgent"),
-        setup: { canAuthenticate: true, canInstall: true },
-      },
-      displayName: "Claude Code",
-    });
-    await screen.click("Remove downloaded runtime");
-
-    expect(setup.confirm).toHaveBeenCalledWith(
-      "Remove the downloaded Claude Code runtime from Remote Google device? Sign-in and thread history are kept.",
-    );
-  });
-
-  it("waits for provider status instead of claiming an update is required", async () => {
-    resetSetup();
-    await using screen = await renderSetup({ provider: null });
-
-    expect(screen.container.textContent).toContain("Checking setup");
-    expect(screen.container.textContent).not.toContain("Update required");
-  });
-
-  it("asks for a server update only when a reported provider lacks setup support", async () => {
-    resetSetup();
-    const { setup: _setup, ...reported } = provider;
-    await using screen = await renderSetup({ provider: reported });
-
-    expect(screen.container.textContent).toContain("Update required");
-  });
-
-  it("gives a machine-specific next step instead of a docs dead end", async () => {
-    resetSetup();
-    setup.auth = authState({
-      phase: "idle",
-      flowId: null,
-      authorizationUrl: null,
-      expiresAt: null,
-    });
-    await using screen = await renderSetup({
-      provider: {
-        ...provider,
-        driver: ProviderDriverKind.make("muse"),
-        setup: { canAuthenticate: false, canInstall: false },
-      },
-      displayName: "Muse Code",
-    });
-
-    expect(screen.container.textContent).toContain(
-      'Run "muse login" on Remote Google device to sign in or switch accounts.',
-    );
-    expect(screen.container.textContent).not.toContain("Follow the provider's docs");
   });
 });

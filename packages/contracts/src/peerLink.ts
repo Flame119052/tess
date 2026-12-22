@@ -17,46 +17,10 @@ export const PeerLink = Schema.Struct({
   access: AuthMcpClientAccess,
   linkedAt: Schema.DateTimeUtc,
   expiresAt: Schema.DateTimeUtc,
-  /** The stored grant cannot be used again; only new pairing brings this link back. */
-  relinkRequired: Schema.optionalKey(Schema.Boolean),
   lastReachedAt: Schema.NullOr(Schema.DateTimeUtc),
   lastError: Schema.NullOr(Schema.String),
-  /**
-   * When this link was created by an automatic introduction instead of a
-   * pairing code the user fetched here: the linked machine that offered it.
-   * Absent on links made by hand.
-   */
-  autoLinkedViaEnvironmentId: Schema.optionalKey(EnvironmentId),
-  autoLinkedViaLabel: Schema.optionalKey(Schema.String),
-  /**
-   * A grant for this link alone. A home may also offer sign-ins to all its workers.
-   * Off still lets this machine be told which CLIs to install.
-   */
-  providerLoginSync: Schema.optionalKey(Schema.Boolean),
-  /** No choice was made for this link. The home-wide worker offer can still apply. */
-  providerLoginSyncInherited: Schema.optionalKey(Schema.Boolean),
 });
 export type PeerLink = typeof PeerLink.Type;
-
-/** Whether this link has its own grant, independent of any home-wide choice. */
-export const peerLinkProviderLoginSync = (link: Pick<PeerLink, "providerLoginSync">): boolean =>
-  link.providerLoginSync === true;
-
-/** Sender-side eligibility only. A worker must still confirm it lists the home before delivery. */
-export function homeOffersProviderSignIns(
-  settings: {
-    readonly providerSignInsToWorkers?: boolean;
-    readonly homeEnvironmentIds: readonly EnvironmentId[];
-  },
-  source: EnvironmentId,
-  target: EnvironmentId,
-) {
-  return (
-    settings.providerSignInsToWorkers === true &&
-    settings.homeEnvironmentIds.includes(source) &&
-    !settings.homeEnvironmentIds.includes(target)
-  );
-}
 
 /** Whether a link can be used now, as worked out when it is listed. */
 export const PeerLinkStatus = Schema.Literals(["reachable", "unreachable", "expired"]);
@@ -65,12 +29,6 @@ export type PeerLinkStatus = typeof PeerLinkStatus.Type;
 export const PeerLinkSummary = Schema.Struct({
   ...PeerLink.fields,
   status: PeerLinkStatus,
-  /**
-   * Set on an unreachable link still waiting when the listing gave up, whose
-   * peer answered a call recently. A separate key so older clients still decode.
-   */
-  slow: Schema.optionalKey(Schema.Boolean),
-  threadImport: Schema.optionalKey(Schema.Boolean),
 });
 export type PeerLinkSummary = typeof PeerLinkSummary.Type;
 
@@ -99,61 +57,8 @@ export const PeerLinkCreateInput = Schema.Struct({
   expectedEnvironmentId: Schema.optionalKey(EnvironmentId),
   /** What the user calls that environment, to name it when it cannot be reached. */
   expectedLabel: Schema.optionalKey(TrimmedNonEmptyString),
-  /** Renew only this saved grant, keeping its machine, addresses and access. */
-  renewLinkedAt: Schema.optionalKey(Schema.DateTimeUtc),
 });
 export type PeerLinkCreateInput = typeof PeerLinkCreateInput.Type;
-
-/** An automatic introduction over an existing full-access link. Its pairing code was
- * minted by the offered machine for this link alone; the receiver links itself,
- * unless it removed that machine or automatic linking is off there. */
-export const PeerAutoLinkOfferInput = Schema.Struct({
-  /** The machine making the introduction; the carrier link must be its own. */
-  viaEnvironmentId: EnvironmentId,
-  viaLabel: Schema.String,
-  /** The machine offered: the receiving machine links to this one. */
-  newEnvironmentId: EnvironmentId,
-  newLabel: Schema.String,
-  /** Addresses the offered machine answers at, most preferred first. */
-  urls: Schema.Array(TrimmedNonEmptyString),
-  access: AuthMcpClientAccess,
-  pairingCode: TrimmedNonEmptyString,
-});
-export type PeerAutoLinkOfferInput = typeof PeerAutoLinkOfferInput.Type;
-
-/**
- * Asks whether an automatic introduction would be taken here, before any
- * pairing code is minted for it: the same checks the offer itself makes.
- */
-export const PeerAutoLinkPreflightInput = Schema.Struct({
-  viaEnvironmentId: EnvironmentId,
-  viaLabel: Schema.String,
-  newEnvironmentId: EnvironmentId,
-  newLabel: Schema.String,
-  access: AuthMcpClientAccess,
-});
-export type PeerAutoLinkPreflightInput = typeof PeerAutoLinkPreflightInput.Type;
-
-export const PeerAutoLinkPreflightResult = Schema.Struct({
-  accepts: Schema.Boolean,
-  reason: Schema.optionalKey(Schema.Literals(["auto_link_off", "removed", "disabled"])),
-});
-export type PeerAutoLinkPreflightResult = typeof PeerAutoLinkPreflightResult.Type;
-
-export const PeerAutoLinkOfferResult = Schema.Struct({
-  status: Schema.Literals(["linked", "already_linked", "skipped", "unsupported"]),
-  reason: Schema.optionalKey(
-    Schema.Literals([
-      /** Automatic linking is turned off on the receiving machine. */
-      "auto_link_off",
-      /** The offered machine was removed here, so it stays removed. */
-      "removed",
-      /** Linked environments is off on the receiving machine. */
-      "disabled",
-    ]),
-  ),
-});
-export type PeerAutoLinkOfferResult = typeof PeerAutoLinkOfferResult.Type;
 
 export const PeerLinkRemoveInput = Schema.Struct({ environmentId: EnvironmentId });
 export type PeerLinkRemoveInput = typeof PeerLinkRemoveInput.Type;
@@ -181,8 +86,6 @@ export class PeerLinkError extends Schema.TaggedError<PeerLinkError>()("PeerLink
   message: Schema.String,
   /** The environment that answered at the addresses of the one the user picked, when one did. */
   answeredAs: Schema.optionalKey(Schema.String),
-  /** The stored grant whose use failed, when resolving one; late outcomes must not replace its successor. */
-  grantLinkedAt: Schema.optionalKey(Schema.DateTimeUtc),
   cause: Schema.optionalKey(Schema.Defect()),
 }) {}
 
@@ -220,10 +123,18 @@ export type PeerLinkThreadInput = typeof PeerLinkThreadInput.Type;
 
 export const PeerLinkSubscribeThreadInput = Schema.Struct({
   ...PeerLinkThreadInput.fields,
+  /** Omit for legacy clients, send null for a first read or the hash of a retained snapshot. */
+  ifSnapshotMatches: Schema.optionalKey(
+    Schema.NullOr(Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/))),
+  ),
   /** Opt in to compact snapshots where local turn items appear once in `visibleTurnItems`. */
   acceptCompactTurnItems: Schema.optional(Schema.Boolean),
   /** Opt in to body deduplication within the initial bounded snapshot. */
   acceptDedupedBodies: Schema.optional(Schema.Boolean),
+  /** Opt in to incremental `text-delta` items instead of the full text on each streaming tick. */
+  acceptTextDeltas: Schema.optional(Schema.Boolean),
+  /** Opt in to preview-only settled reasoning, subagent, and checkpoint bodies. */
+  acceptCompactItemBodies: Schema.optional(Schema.Boolean),
 });
 export type PeerLinkSubscribeThreadInput = typeof PeerLinkSubscribeThreadInput.Type;
 
@@ -326,14 +237,7 @@ export const PeerLinkClientPairingRequest = Schema.Struct({
    * Set when the pairing is for a link from another environment, not for the client itself: the
    * credential is then a link pairing code at this access, and `scopes` is not used.
    */
-  link: Schema.optionalKey(
-    Schema.Struct({
-      access: AuthMcpClientAccess,
-      /** For an automatic introduction: the environment the code is for. This machine
-       * refuses to mint it while automatic linking is off here, or that machine was removed here. */
-      auto: Schema.optionalKey(Schema.Struct({ forEnvironmentId: EnvironmentId })),
-    }),
-  ),
+  link: Schema.optionalKey(Schema.Struct({ access: AuthMcpClientAccess })),
 });
 export type PeerLinkClientPairingRequest = typeof PeerLinkClientPairingRequest.Type;
 

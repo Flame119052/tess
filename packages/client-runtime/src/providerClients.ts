@@ -5,18 +5,15 @@ import {
   isProviderDriverKind,
   ProviderDriverKind,
 } from "@t3tools/contracts";
-import { acpRegistryClient, miniMaxCodeClient } from "@t3tools/provider-acp-registry/client";
+import { acpRegistryClient } from "@t3tools/provider-acp-registry/client";
 import { makeProviderClientRegistry, type ProviderIcon } from "@t3tools/provider-core/client";
 import { modelShortName } from "@t3tools/provider-core/modelShortName";
 import { cursorClient } from "@t3tools/provider-cursor/client";
-import { devinClient } from "@t3tools/provider-devin/client";
 import { fxClient } from "@t3tools/provider-fx/client";
 import { kiroClient } from "@t3tools/provider-kiro/client";
-import { mistralClient } from "@t3tools/provider-mistral/client";
 import { museClient } from "@t3tools/provider-muse/client";
-import { nexusClient, openCodeClient, openDesignClient } from "@t3tools/provider-opencode/client";
+import { openCodeClient } from "@t3tools/provider-opencode/client";
 import { piClient } from "@t3tools/provider-pi/client";
-import { qoderClient } from "@t3tools/provider-qoder/client";
 
 // OpenRouter's Ink and Cloud glyphs from https://openrouter.ai/brand.
 export const openRouterIcon: ProviderIcon = {
@@ -68,8 +65,6 @@ export const providerClients = makeProviderClientRegistry([
   cursorClient,
   fxClient,
   openCodeClient,
-  openDesignClient,
-  nexusClient,
   {
     driverKind: ProviderDriverKind.make("antigravity"),
     label: "Antigravity",
@@ -79,12 +74,8 @@ export const providerClients = makeProviderClientRegistry([
     nativeCommandsShadowSkills: true,
   },
   kiroClient,
-  qoderClient,
-  miniMaxCodeClient,
   museClient,
   piClient,
-  devinClient,
-  mistralClient,
   acpRegistryClient,
 ]);
 

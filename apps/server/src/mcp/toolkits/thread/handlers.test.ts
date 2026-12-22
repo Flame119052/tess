@@ -1,12 +1,7 @@
 import { expect, it } from "@effect/vitest";
-import {
-  MessageId,
-  type OrchestrationV2ThreadProjection,
-  RunId,
-  ThreadId,
-} from "@t3tools/contracts";
+import { MessageId, type OrchestrationV2ThreadProjection, RunId } from "@t3tools/contracts";
 
-import { authorizeResourceBypassChange, normalizeAnswerKeys, queueEntry } from "./handlers.ts";
+import { normalizeAnswerKeys, queueEntry } from "./handlers.ts";
 
 it("queueEntry cuts queued text at a whole grapheme", () => {
   const runId = RunId.make("run-1");
@@ -43,34 +38,5 @@ it("normalizeAnswerKeys unwraps a quoted key only when it uniquely matches a que
     [{ '"99"': "Unknown" }, ["0"]],
   ] as const) {
     expect(normalizeAnswerKeys(answers, new Set(ids))).toBe(answers);
-  }
-});
-
-it("allows a running agent to manage the queue on its own root thread", () => {
-  const thread = { lineage: { parentThreadId: null }, creationSource: "web" };
-  const runs = [{ status: "running" }];
-  expect(authorizeResourceBypassChange({ thread, runs })).toBeNull();
-  for (const status of [
-    "completed",
-    "interrupted",
-    "cancelled",
-    "failed",
-    "queued",
-    "starting",
-    "waiting",
-  ]) {
-    expect(authorizeResourceBypassChange({ thread, runs: [{ status }] })?.code).toBe(
-      "capability_denied",
-    );
-  }
-  for (const patch of [
-    { lineage: { parentThreadId: ThreadId.make("parent") } },
-    { delegatedFrom: { threadId: "t" } },
-    { workflowRun: { id: "w" } },
-    { creationSource: "server" },
-  ]) {
-    expect(authorizeResourceBypassChange({ thread: { ...thread, ...patch }, runs })?.code).toBe(
-      "capability_denied",
-    );
   }
 });

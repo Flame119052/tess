@@ -19,11 +19,10 @@ import * as EventSink from "../EventSink.ts";
 import * as EventStore from "../EventStore.ts";
 import * as LegacyV1ThreadImporter from "./LegacyV1ThreadImporter.ts";
 import * as ProjectionMaintenance from "../ProjectionMaintenance.ts";
-import * as ProjectionReplay from "../testkit/ProjectionReplay.ts";
+import * as ProjectionReplay from "../../../testkit/ProjectionReplay.ts";
 import * as ProjectionStore from "../ProjectionStore.ts";
 
 import { layerReaderDatabase } from "../../persistence/testkit/SqliteRouting.ts";
-import { traceSqlRouting } from "../../persistence/testkit/SqliteRouting.ts";
 
 const layerDatabase = layerReaderDatabase;
 const layerEventStoreProvided = EventStore.layer.pipe(Layer.provideMerge(layerDatabase));
@@ -84,81 +83,6 @@ const seedLegacyThreads = Effect.gen(function* () {
     `;
   }
 });
-
-it.effect("routes shell selectors to readers while imports stay writable", () =>
-  Effect.gen(function* () {
-    const importer = yield* LegacyV1ThreadImporter.LegacyV1ThreadImporter;
-    const sql = yield* SqlClient.SqlClient;
-    const { queries, trace } = traceSqlRouting();
-    yield* seedLegacyThreads;
-    yield* importer.reconcileShells.pipe(trace);
-    const selectors = queries.filter(
-      ({ query }) =>
-        query.includes("FROM projection_threads AS thread") ||
-        query.includes("FROM orchestration_v2_legacy_imports AS legacy_import") ||
-        query.includes("FROM projection_thread_messages AS message"),
-    );
-    assert.lengthOf(selectors, 6);
-    assert.deepEqual([...new Set(selectors.map((row) => row.connection))], ["reader"]);
-    const repairQuery = selectors.find(({ query }) =>
-      query.includes("FROM orchestration_v2_legacy_imports AS legacy_import"),
-    )?.query;
-    assert.isDefined(repairQuery);
-    const repairPlan = yield* sql.unsafe<{ readonly detail: string }>(
-      `EXPLAIN QUERY PLAN ${repairQuery}`,
-    );
-    assert.isTrue(repairPlan.some(({ detail }) => detail.startsWith("SEARCH projection ")));
-    assert.deepEqual(yield* importer.reconcileShells, {
-      importedThreadCount: 0,
-      importedMessageCount: 0,
-    });
-    yield* sql.withTransaction(
-      Effect.gen(function* () {
-        yield* sql`
-        INSERT INTO projection_threads (
-          thread_id, project_id, title, model_selection_json, runtime_mode,
-          interaction_mode, created_at, updated_at
-        ) VALUES (
-          'thread:uncommitted', 'project:background', 'Uncommitted legacy title',
-          '{"instanceId":"codex","model":"gpt-5.4"}', 'full-access', 'default',
-          '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'
-        )
-      `;
-        yield* sql`
-          INSERT INTO projection_thread_messages (
-            message_id, thread_id, role, text, is_streaming, created_at, updated_at
-          ) VALUES (
-            'message:uncommitted', 'thread:uncommitted', 'user', 'Uncommitted preview', 0,
-            '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'
-          )
-        `;
-        yield* sql`
-          UPDATE orchestration_v2_projection_threads
-          SET payload_json = json_remove(payload_json, '$.pinnedAt')
-          WHERE thread_id = 'thread:first'
-        `;
-        yield* sql`
-          UPDATE projection_threads SET pinned_at = '2026-01-01T00:00:00.000Z'
-          WHERE thread_id = 'thread:first'
-        `;
-        const result = yield* importer.reconcileShells;
-        assert.deepEqual(result, { importedThreadCount: 2, importedMessageCount: 1 });
-        const projections = yield* ProjectionStore.ProjectionStoreV2;
-        const repaired = yield* projections.getThreadProjection(ThreadId.make("thread:first"));
-        assert.equal(DateTime.formatIso(repaired.thread.pinnedAt!), "2026-01-01T00:00:00.000Z");
-        const imported = yield* projections.getThreadProjection(
-          ThreadId.make("thread:uncommitted"),
-        );
-        assert.equal(imported.messages[0]?.text, "Uncommitted preview");
-        assert.equal(
-          (yield* projections.getThreadProjection(ThreadId.make("thread:uncommitted"))).thread
-            .title,
-          "Uncommitted legacy title",
-        );
-      }),
-    );
-  }).pipe(Effect.provide(layerTest)),
-);
 
 it.effect("resumes interrupted transcript batches after pruning removes their message events", () =>
   Effect.gen(function* () {

@@ -16,235 +16,137 @@ import {
   type UsageLimitSourceAccount,
   type UsageLimitSourceSnapshot,
   type UsageLimitSourceSnapshots,
-  type UsageLimitWindowVisibilityByDriver,
 } from "@t3tools/contracts";
 
 import * as DateTime from "effect/DateTime";
 
 import { isLocalLoopbackHost, isWildcardHost } from "./hostClassification.ts";
-import { resolveSelectableModel } from "./model.ts";
 
 const MINUTE = 60_000;
 
-/** Synthetic blocker for a third-party model on a unified Grok Build plan. */
-export const CURSOR_PREPAID_CREDIT_WINDOW_ID = "prepaidCredit";
-
-const cursorPrepaidCreditWindow: ServerProviderUsageWindow = {
-  id: CURSOR_PREPAID_CREDIT_WINDOW_ID,
-  kind: "other",
-  label: "Prepaid credit",
-  usedPercent: 100,
-};
-
-// Unified plans report the first-party pool as total/auto with no apiPercentUsed window;
-// a plan name saying unified/merged is the same signal when a reader exposes it.
-function isUnifiedCursorPlan(
-  limits: ServerProviderUsageLimits | undefined,
-  windows: readonly ServerProviderUsageWindow[],
-): boolean {
-  if (/unified|merged/i.test(limits?.plan ?? "")) return true;
-  const hasFirstPartyPool = windows.some(
-    (window) => window.id === "totalPercentUsed" || window.id === "autoPercentUsed",
-  );
-  return hasFirstPartyPool && !windows.some((window) => window.id === "apiPercentUsed");
+// Seat-based Codex plans spend credits only after their plan windows. An empty
+// credit balance is a hard limit only on plans without those windows.
+export function planUsageWindows(
+  driver: string | undefined,
+  windows: ReadonlyArray<ServerProviderUsageWindow>,
+) {
+  return driver === "codex" && windows.some(({ id }) => id === "primary" || id === "secondary")
+    ? windows.filter(({ id }) => id !== "individual")
+    : windows;
 }
 
-export function usageWindowExhausted(
-  driver: ServerProvider["driver"] | undefined,
-  window: Pick<ServerProviderUsageWindow, "usedPercent" | "resetsAt">,
-  now: number,
+const SCOPED_WINDOW_PREFIX = "seven_day_";
+const scopeToken = (name: string) => name.toLowerCase().replace(/[^a-z0-9]+/g, "_");
+
+export function claudeScopedWindowId(displayName: string): string {
+  return `${SCOPED_WINDOW_PREFIX}${scopeToken(displayName)}`;
+}
+
+/** A model-scoped weekly allowance blocks only its own model; an unknown model is not blocked. */
+export function windowLimitsModel(
+  window: Pick<ServerProviderUsageWindow, "id">,
+  model: string | null,
 ): boolean {
-  return (
-    (window.usedPercent ?? 0) >= 100 &&
-    // An exhausted observation without a reset clock can only be rechecked by retrying.
-    ((driver !== "antigravity" && driver !== "mistral") || window.resetsAt !== undefined) &&
-    (!window.resetsAt ||
-      !Number.isFinite(Date.parse(window.resetsAt)) ||
-      Date.parse(window.resetsAt) > now)
-  );
+  if (!window.id.startsWith(SCOPED_WINDOW_PREFIX)) return true;
+  return model !== null && scopeToken(model).includes(window.id.slice(SCOPED_WINDOW_PREFIX.length));
 }
 
 export function exhaustedUsageWindow(
   provider: ServerProvider | undefined,
   now: number,
-  model?: string,
+  model?: string | null,
 ) {
-  const limits = provider?.usageLimits;
-  const windows = limits ? distinctWindows(limits) : [];
-  const driver = provider ? usageLimitDriver(provider) : undefined;
-  // Selection may arrive as a display name, alias, or provider default.
-  const resolvedModel =
-    model === undefined || !provider
-      ? model
-      : (resolveSelectableModel(provider.driver, model, provider.models) ?? model);
+  const windows = planUsageWindows(provider?.driver, provider?.usageLimits?.windows ?? []);
+  // Claude's monthly spend cap covers extra usage when the account has plan windows.
+  const hasClaudePlanWindows =
+    provider?.driver === "claudeAgent" &&
+    windows.some((window) => window.id === "five_hour" || window.id === "seven_day");
   const exhausted = windows.filter(
     (window) =>
-      usageWindowExhausted(driver, window, now) &&
-      (resolvedModel === undefined ||
-        window.modelIds === undefined ||
-        window.modelIds.includes(resolvedModel)) &&
-      (resolvedModel === undefined ||
+      !(hasClaudePlanWindows && window.id === "monthly_spend") &&
+      (window.usedPercent ?? 0) >= 100 &&
+      (model == null || window.modelIds === undefined || window.modelIds.includes(model)) &&
+      (model == null ||
         window.providerIds === undefined ||
-        window.providerIds.includes(resolvedModel.split("/")[0] ?? "")),
+        window.providerIds.includes(model.split("/")[0] ?? "")) &&
+      (!window.resetsAt ||
+        !Number.isFinite(Date.parse(window.resetsAt)) ||
+        Date.parse(window.resetsAt) > now),
   );
-  if (driver === "devin" && (limits?.pooledAccounts?.length ?? 0) > 0) {
-    // A pooled Devin account is only exhausted when every account in the pool is exhausted.
-    const pool = providerPoolAccounts(limits!);
-    const everyAccountExhausted =
-      pool.length > 0 &&
-      pool.every((account) =>
-        account.limits.windows.some((window) => usageWindowExhausted(driver, window, now)),
-      );
-    if (!everyAccountExhausted) return undefined;
-  }
-  if (driver === "qoder" && windows.some((window) => window.id === "qoder-plan-credits")) {
-    // Qoder spends supplementary pools (add-on, organization) only after plan credits,
-    // so it is exhausted only when the plan pool and every supplementary pool are used up.
-    const plan = exhausted.find((window) => window.id === "qoder-plan-credits");
-    if (!plan) return undefined;
-    const supplementaryLeft = windows.some(
-      (window) => window.id !== "qoder-plan-credits" && !usageWindowExhausted(driver, window, now),
-    );
-    return supplementaryLeft ? undefined : plan;
-  }
-  if (resolvedModel === undefined) return exhausted[0];
-  switch (driver) {
-    case "cursor": {
-      // Auto, Grok, and Composer spend autoPercentUsed; third-party models spend apiPercentUsed.
-      // Unified plans report only the overall total, so a spent total blocks Grok/Composer and
-      // any model whose own pool is missing, and third-party models — billed from prepaid
-      // credit there — never start.
-      const cursorModel = /^(composer|cursor-grok|grok)/.test(resolvedModel);
-      const firstPartyModel = cursorModel || /^(auto|default)/.test(resolvedModel);
-      const bucket = firstPartyModel ? "autoPercentUsed" : "apiPercentUsed";
-      if (!firstPartyModel && isUnifiedCursorPlan(limits, windows)) {
-        return cursorPrepaidCreditWindow;
+  if (model === undefined) return exhausted[0];
+  // A null model asks when the first usable pool reopens for the account.
+  // Within a pool, every exhausted window must reset before it is usable.
+  if (model === null) {
+    const limits = exhausted
+      .filter((window) => !window.modelIds && !window.providerIds)
+      .sort((a, b) => (Date.parse(b.resetsAt ?? "") || 0) - (Date.parse(a.resetsAt ?? "") || 0));
+    switch (provider?.driver) {
+      case "claudeAgent": {
+        // Extra spend is a fallback when the subscription includes rolling allowances.
+        const rolling = windows.some(({ id }) => id === "five_hour" || id === "seven_day");
+        return limits.find(
+          ({ id }) => !id.startsWith("seven_day_") && !(rolling && id === "monthly_spend"),
+        );
       }
-      const own = exhausted.find((window) => window.id === bucket);
-      if (own) return own;
-      const total = exhausted.find((window) => window.id === "totalPercentUsed");
-      if (!total) return undefined;
-      return cursorModel || !windows.some((window) => window.id === bucket) ? total : undefined;
+      case "cursor":
+        if (
+          !windows.some(({ id }) => id === "apiPercentUsed") ||
+          !windows.some(({ id }) => id === "autoPercentUsed")
+        )
+          return limits.find(({ id }) => id === "totalPercentUsed");
+        return limits.filter(({ id }) => id === "apiPercentUsed" || id === "autoPercentUsed")[1];
+      case "antigravity": {
+        const requiredPools =
+          windows.some(({ id }) => id.startsWith("gemini-")) &&
+          windows.some(({ id }) => id.startsWith("3p-"))
+            ? 2
+            : 1;
+        const pools = new Set<string>();
+        return limits.find(({ id }) => {
+          const pool = /^(gemini|3p)-/.exec(id)?.[1];
+          if (!pool) return true;
+          pools.add(pool);
+          return pools.size === requiredPools;
+        });
+      }
+      default:
+        return limits[0];
+    }
+  }
+  switch (provider?.driver) {
+    case "claudeAgent":
+      return exhausted.find((window) => windowLimitsModel(window, model));
+    case "cursor": {
+      const api = exhausted.find((window) => window.id === "apiPercentUsed");
+      const auto = exhausted.find((window) => window.id === "autoPercentUsed");
+      const total =
+        !windows.some(({ id }) => id === "apiPercentUsed") ||
+        !windows.some(({ id }) => id === "autoPercentUsed")
+          ? exhausted.find((window) => window.id === "totalPercentUsed")
+          : undefined;
+      return total ?? (/^(auto|default|grok|composer)/.test(model) ? auto && api : api);
     }
     case "antigravity": {
-      // `agy usage` meters shared Gemini and Claude/GPT ("3p-") pools separately,
-      // with Argon/Carbon sub-pools and per-model Claude/GPT buckets beneath them.
+      // `agy usage` meters Gemini and Claude/GPT ("3p-") models in separate buckets.
       // A saved default is an alias of the model the instance advertises as its default.
-      const family = antigravityModelFamily(resolvedModel);
-      return exhausted.find((window) =>
-        antigravityWindowLimitsModel(window.id, resolvedModel, family),
-      );
-    }
-    case "claudeAgent": {
-      // Scoped weekly windows ("seven_day_<model>") limit only their own model. The
-      // monthly spend cap is the paid extra-usage budget: alone it blocks only accounts
-      // without plan windows (enterprise). An exhausted plan blocks new work even with
-      // spend left, so starting a thread never opts into paid extra usage.
-      const planBlocker = exhausted.find(
-        (window) =>
-          window.id === "five_hour" ||
-          window.id === "seven_day" ||
-          claudeScopedLimitsModel(window.id, resolvedModel),
-      );
-      if (!planBlocker) {
-        const hasPlanWindows = windows.some(
-          (window) => window.id === "five_hour" || window.id.startsWith("seven_day"),
+      const slug = provider.models.find((entry) => entry.aliases?.includes(model))?.slug ?? model;
+      const family = slug.match(/^(gemini|claude|gpt)-/)?.[1];
+      return exhausted.find((window) => {
+        const pool = window.id.match(/^(gemini|3p)-/)?.[1];
+        return (
+          pool === undefined ||
+          family === undefined ||
+          (pool === "gemini") === (family === "gemini")
         );
-        return hasPlanWindows
-          ? undefined
-          : exhausted.find((window) => window.id === "monthly_spend");
-      }
-      return planBlocker;
-    }
-    case "codex": {
-      // Seat-based plans spend credits only past their plan windows, so the credit cap blocks only plans without them.
-      const hasPlanWindows = windows.some(
-        (window) => window.id === "primary" || window.id === "secondary",
-      );
-      return exhausted.find((window) => window.id !== "individual" || !hasPlanWindows);
+      });
     }
     case "opencode":
       return exhausted.find(
-        (window) => !window.id.startsWith("go_") || resolvedModel.startsWith("opencode-go/"),
+        (window) => !window.id.startsWith("go_") || model.startsWith("opencode-go/"),
       );
     default:
       return exhausted[0];
   }
-}
-
-function antigravityModelFamily(model: string): string | undefined {
-  if (/^gemini-(4-)?carbon/.test(model)) return "gemini-carbon";
-  if (/^gemini-(4-)?argon/.test(model)) return "gemini-argon";
-  if (/^gemini-/.test(model)) return "gemini";
-  if (/^(claude|gpt)-/.test(model)) return "3p";
-  return undefined;
-}
-
-function antigravityWindowLimitsModel(
-  windowId: string,
-  model: string,
-  family: string | undefined,
-): boolean {
-  // Per-model Claude/GPT buckets limit only their own model.
-  if (windowId.startsWith("claude-") || windowId.startsWith("gpt-")) {
-    return (
-      model === windowId || model.startsWith(`${windowId}-`) || model.startsWith(`${windowId}.`)
-    );
-  }
-  const pool = windowId.startsWith("gemini-carbon-")
-    ? "gemini-carbon"
-    : windowId.startsWith("gemini-argon-")
-      ? "gemini-argon"
-      : windowId.startsWith("gemini-")
-        ? "gemini"
-        : windowId.startsWith("3p-")
-          ? "3p"
-          : undefined;
-  // An unknown bucket or model shape cannot prove the bucket does not limit this model.
-  if (pool === undefined || family === undefined) return true;
-  // The shared Gemini pool limits every Gemini family; a sub-pool only its own.
-  return pool === "gemini" ? family.startsWith("gemini") : pool === family;
-}
-
-/** Mirrors Claude's model-scoped window matching: the slug token names its model. */
-function claudeScopedLimitsModel(windowId: string, model: string): boolean {
-  if (!windowId.startsWith("seven_day_")) return false;
-  const token = windowId.slice("seven_day_".length);
-  return (
-    token.length > 0 &&
-    model
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, "_")
-      .includes(token)
-  );
-}
-
-/**
- * Subscription plans are scoped to their exact plan and provider. An automatic
- * fallback must never turn a Plus-only request into Pro or another subscription.
- */
-function subscriptionPlanScope(provider: ServerProvider): string | undefined {
-  const reported = provider.usageLimits?.plan?.trim();
-  const label = provider.auth.label?.trim();
-  const plan = reported || (label && /subscription/i.test(label) ? label : undefined);
-  if (plan && !/^ChatGPT(?: Subscription)?$/i.test(plan)) {
-    return `plan\u0000${provider.driver}\u0000${plan}`;
-  }
-  // Managed sign-ins can report an exhausted window before identifying the tier.
-  if (
-    plan ||
-    provider.auth.type === "chatgpt" ||
-    provider.auth.subscriptionSharing ||
-    label === "ChatGPT"
-  ) {
-    return `account\u0000${provider.instanceId}`;
-  }
-  return undefined;
-}
-
-function fallbackKeepsPlanScope(provider: ServerProvider, fallback: ServerProvider): boolean {
-  const scope = subscriptionPlanScope(provider);
-  return scope === undefined || scope === subscriptionPlanScope(fallback);
 }
 
 export function resolveNewThreadModelSelection(input: {
@@ -271,7 +173,6 @@ export function resolveNewThreadModelSelection(input: {
     !fallback.installed ||
     fallback.auth.status === "unauthenticated" ||
     !isProviderAvailable(fallback) ||
-    !fallbackKeepsPlanScope(provider, fallback) ||
     exhaustedUsageWindow(fallback, input.now, input.fallbackSelection.model) ||
     (input.settings &&
       !resolveProjectProviderInstanceEnabled(
@@ -294,7 +195,7 @@ export const CHATGPT_WORKSPACE_USAGE_LIMIT_CODE =
   "subscription_sharing_workplace_individual_usage_limit_exceeded";
 /** OpenAI's partner guidelines fix this wording; the user sends it to their admin themselves. */
 export const CHATGPT_WORKSPACE_ADMIN_REQUEST =
-  "I've reached the limit for using my ChatGPT plan in Tess. Could you increase our workspace's usage limits so I can continue?\n\nGo to admin.openai.com → Workspace → Usage limits. Thank you!";
+  "I've reached the limit for using my ChatGPT plan in T3 Code. Could you increase our workspace's usage limits so I can continue?\n\nGo to admin.openai.com → Workspace → Usage limits. Thank you!";
 
 export function usesChatGptSharing(provider: ServerProvider | null | undefined): boolean {
   return provider?.auth.status === "authenticated" && provider.auth.subscriptionSharing === true;
@@ -308,7 +209,7 @@ export const CURSOR_USAGE_WINDOWS = [
   },
   {
     id: "autoPercentUsed",
-    label: "Grok Build Models",
+    label: "Cursor Models",
     description: "Grok, Composer, and Auto use this allowance.",
   },
   {
@@ -331,7 +232,9 @@ function cursorUsageWindowRank(id: string): number {
   return rank < 0 ? CURSOR_USAGE_WINDOWS.length : rank;
 }
 
-function providersWithLimits(providers: readonly ServerProvider[]): readonly ServerProvider[] {
+export function providersWithLimits(
+  providers: readonly ServerProvider[],
+): readonly ServerProvider[] {
   return providers.filter(
     (provider) =>
       provider.enabled &&
@@ -347,13 +250,6 @@ export type LimitPresentations = ReadonlyMap<
     readonly entry: { readonly target: { readonly label: string } };
     readonly serverConfig: {
       readonly providers: readonly ServerProvider[];
-      readonly settings?: Pick<ServerSettings, "providerInstances"> &
-        Partial<
-          Pick<
-            ServerSettings,
-            "providerSignInSource" | "homeEnvironmentIds" | "usageLimitWindowVisibility"
-          >
-        >;
       readonly usageLimitSources?: UsageLimitSourceSnapshots | undefined;
     } | null;
   }
@@ -395,6 +291,18 @@ export function collectExternalUsageLinks(
   return [...links.values()];
 }
 
+function accountKey(
+  driver: ServerProvider["driver"],
+  email: string | undefined,
+  limits?: ServerProviderUsageLimits,
+): string | null {
+  const normalizedEmail = email?.trim().toLowerCase();
+  if (normalizedEmail) return `${driver}:${normalizedEmail}`;
+  return limits?.credentialFingerprint
+    ? `${driver}:credential:${limits.credentialFingerprint}`
+    : null;
+}
+
 interface AccountReport {
   readonly driver: ServerProvider["driver"];
   readonly email?: string | undefined;
@@ -402,308 +310,24 @@ interface AccountReport {
   readonly usageLimits?: ServerProviderUsageLimits | undefined;
 }
 
-const usageLimitDriver = (provider: ServerProvider): ServerProvider["driver"] =>
-  provider.usageLimits?.usageDriver ?? provider.driver;
-
-function neutralAccountName(
-  driver: ServerProvider["driver"] | undefined,
-  name: string | null | undefined,
-): boolean {
-  const normalized = name?.trim().toLowerCase();
-  if (!normalized) return true;
-  const providerName = driver ? PROVIDER_DISPLAY_NAMES[driver]?.toLowerCase() : undefined;
-  return normalized === providerName || (driver === "devin" && /^devin \d+$/.test(normalized));
-}
-
-const timestamp = (value: string | undefined): number => {
-  if (value === undefined) return Number.NEGATIVE_INFINITY;
-  const parsed = Date.parse(value);
-  return Number.isFinite(parsed) ? parsed : Number.NEGATIVE_INFINITY;
-};
-
-interface NameCandidate {
-  readonly name: string;
-  readonly at: number;
-}
-
-function accountNameCandidate(
-  name: string | null | undefined,
-  at: number,
-): NameCandidate | undefined {
-  const trimmed = name?.trim();
-  return trimmed ? { name: trimmed, at } : undefined;
-}
-
-function betterAccountName(
-  driver: ServerProvider["driver"] | undefined,
-  candidate: NameCandidate,
-  existing: NameCandidate,
-): boolean {
-  const candidateNeutral = neutralAccountName(driver, candidate.name);
-  const existingNeutral = neutralAccountName(driver, existing.name);
-  if (candidateNeutral !== existingNeutral) return !candidateNeutral;
-  if (candidate.at !== existing.at) return candidate.at > existing.at;
-  return candidate.name < existing.name;
-}
-
-interface PlanCandidate {
-  readonly plan: string;
-  readonly at: number;
-}
-
-function planCandidate(plan: string | null | undefined, at: number): PlanCandidate | undefined {
-  const trimmed = plan?.trim();
-  return trimmed ? { plan: trimmed, at } : undefined;
-}
-
-function betterPlanCandidate(candidate: PlanCandidate, existing: PlanCandidate): boolean {
-  if (candidate.at !== existing.at) return candidate.at > existing.at;
-  return candidate.plan < existing.plan;
-}
-
-interface EmailCandidate {
-  readonly email: string;
-  readonly at: number;
-}
-
-function emailCandidate(email: string | null | undefined, at: number): EmailCandidate | undefined {
-  const trimmed = email?.trim();
-  return trimmed ? { email: trimmed, at } : undefined;
-}
-
-function betterEmailCandidate(candidate: EmailCandidate, existing: EmailCandidate): boolean {
-  if (candidate.at !== existing.at) return candidate.at > existing.at;
-  const candidateLower = candidate.email.toLowerCase();
-  const existingLower = existing.email.toLowerCase();
-  const candidateCanonical = candidate.email === candidateLower;
-  const existingCanonical = existing.email === existingLower;
-  if (candidateCanonical !== existingCanonical) return candidateCanonical;
-  return candidate.email < existing.email;
-}
-
-function betterResetCreditsSnapshot(
-  candidate: { readonly limits: ServerProviderUsageLimits },
-  existing: { readonly limits: ServerProviderUsageLimits },
-): boolean {
-  const candidateAt = timestamp(candidate.limits.checkedAt);
-  const existingAt = timestamp(existing.limits.checkedAt);
-  if (candidateAt !== existingAt) return candidateAt > existingAt;
-  const candidateCredits = candidate.limits.resetCredits;
-  const existingCredits = existing.limits.resetCredits;
-  if ((candidateCredits?.availableCount ?? -1) !== (existingCredits?.availableCount ?? -1)) {
-    return (candidateCredits?.availableCount ?? -1) > (existingCredits?.availableCount ?? -1);
-  }
-  return JSON.stringify(candidateCredits ?? null) < JSON.stringify(existingCredits ?? null);
-}
-
-interface WindowCandidate {
-  readonly window: ServerProviderUsageWindow;
-  readonly at: number;
-}
-
-interface WindowMergeState {
-  readonly latestAt: number;
-  readonly allowed: readonly string[];
-  readonly best: ReadonlyMap<string, WindowCandidate>;
-}
-
-function windowEffectiveAt(
-  limits: ServerProviderUsageLimits,
-  window: ServerProviderUsageWindow,
-): number {
-  const explicit = timestamp(window.checkedAt);
-  return explicit > Number.NEGATIVE_INFINITY ? explicit : timestamp(limits.checkedAt);
-}
-
-function betterWindowCandidate(candidate: WindowCandidate, existing: WindowCandidate): boolean {
-  if (candidate.at !== existing.at) return candidate.at > existing.at;
-  const next = candidate.window;
-  const previous = existing.window;
-  if (next.usedPercent !== previous.usedPercent) {
-    return next.usedPercent > previous.usedPercent;
-  }
-  const nextReset = next.resetsAt ?? "";
-  const previousReset = previous.resetsAt ?? "";
-  if (nextReset !== previousReset) return nextReset > previousReset;
-  if (next.label !== previous.label) return next.label < previous.label;
-  if (next.kind !== previous.kind) return next.kind < previous.kind;
-  if ((next.windowDurationMins ?? -1) !== (previous.windowDurationMins ?? -1)) {
-    return (next.windowDurationMins ?? -1) > (previous.windowDurationMins ?? -1);
-  }
-  return JSON.stringify(next) < JSON.stringify(previous);
-}
-
-function updateWindowMerge(
-  state: WindowMergeState | undefined,
-  limits: ServerProviderUsageLimits,
-): WindowMergeState {
-  const at = timestamp(limits.checkedAt);
-  const best = new Map(state?.best);
-  for (const window of limits.windows) {
-    const candidate = { window, at: windowEffectiveAt(limits, window) };
-    const existing = best.get(window.id);
-    if (!existing || betterWindowCandidate(candidate, existing)) {
-      best.set(window.id, candidate);
-    }
-  }
-  if (!state || at > state.latestAt) {
-    return {
-      latestAt: at,
-      allowed: [...new Set(limits.windows.map((window) => window.id))],
-      best,
-    };
-  }
-  if (at === state.latestAt) {
-    const seen = new Set(state.allowed);
-    const allowed = [...state.allowed];
-    for (const window of limits.windows) {
-      if (seen.has(window.id)) continue;
-      seen.add(window.id);
-      allowed.push(window.id);
-    }
-    return { latestAt: state.latestAt, allowed, best };
-  }
-  return { latestAt: state.latestAt, allowed: state.allowed, best };
-}
-
-function mergedWindows(state: WindowMergeState | undefined): readonly ServerProviderUsageWindow[] {
-  if (!state) return [];
-  return state.allowed.flatMap((id) => {
-    const candidate = state.best.get(id);
-    return candidate ? [candidate.window] : [];
-  });
-}
-
-function distinctWindows(limits: ServerProviderUsageLimits) {
-  const { windows } = limits;
-  if (windows.length < 2) return windows;
-  const seen = new Set<string>();
-  for (const { id } of windows) {
-    if (seen.has(id)) return mergedWindows(updateWindowMerge(undefined, limits));
-    seen.add(id);
-  }
-  return windows;
-}
-
-/** @public */
-export function providerPoolAccounts(limits: ServerProviderUsageLimits) {
-  const accounts = new Map<
-    string,
-    {
-      id: string;
-      name: NameCandidate | undefined;
-      label: string;
-      checkedAt: string;
-      checkedAtAt: number;
-      windowIds: string[];
-    }
-  >();
-  for (const { id, label, checkedAt, windowIds } of limits.pooledAccounts ?? []) {
-    const at = timestamp(checkedAt);
-    const name = accountNameCandidate(label, at);
-    const existing = accounts.get(id);
-    if (!existing) {
-      accounts.set(id, {
-        id,
-        name,
-        label: name?.name ?? label,
-        checkedAt,
-        checkedAtAt: at,
-        windowIds: [...windowIds],
-      });
-      continue;
-    }
-    if (name && (!existing.name || betterAccountName(limits.usageDriver, name, existing.name))) {
-      existing.name = name;
-      existing.label = name.name;
-    }
-    if (at > existing.checkedAtAt) {
-      existing.checkedAt = checkedAt;
-      existing.checkedAtAt = at;
-    }
-    for (const windowId of windowIds) {
-      if (!existing.windowIds.includes(windowId)) existing.windowIds.push(windowId);
-    }
-  }
-  if (!accounts.size) return [];
-  const single = accounts.size === 1;
-  const rows = distinctWindows(limits);
-  return [...accounts.values()].map(({ id, label, checkedAt, windowIds }) => {
-    const wanted = new Set(windowIds);
-    const windows = rows.filter((window) => wanted.has(window.id));
-    return {
-      id,
-      label,
-      limits: {
-        windows,
-        checkedAt,
-        ...(limits.plan ? { plan: limits.plan } : {}),
-        ...(limits.usageDriver ? { usageDriver: limits.usageDriver } : {}),
-        ...(single && limits.resetCredits ? { resetCredits: limits.resetCredits } : {}),
-        ...(windows.length === 0
-          ? { unavailable: limits.unavailable ?? { reason: "probeFailed" as const } }
-          : {}),
-      } satisfies ServerProviderUsageLimits,
-    };
-  });
-}
-
 const nativeReport = (provider: ServerProvider): AccountReport => ({
-  driver: usageLimitDriver(provider),
+  driver: provider.driver,
   email: provider.auth.email,
   workspaceId: provider.auth.workspaceId,
   usageLimits: provider.usageLimits,
 });
 
-const credentialKey = ({ driver, usageLimits }: AccountReport) =>
-  usageLimits?.credentialFingerprint
-    ? `${driver}:credential:${usageLimits.credentialFingerprint}`
-    : null;
-
 // Include every enabled login, even unreadable workspaces.
-function accountKeyResolver(reports: readonly AccountReport[]) {
-  // Only some machines may know the email for a credential. Never guess between owners.
-  const credentialOwners = new Map<string, string | null>();
-  for (const report of reports) {
-    const credential = credentialKey(report);
-    const email = report.email?.trim().toLowerCase();
-    if (!credential || !email) continue;
-    const previous = credentialOwners.get(credential);
-    credentialOwners.set(credential, previous === undefined || previous === email ? email : null);
-  }
-  const accountKey = (report: AccountReport) => {
-    const credential = credentialKey(report);
-    const email =
-      report.email?.trim().toLowerCase() || (credential && credentialOwners.get(credential));
-    return email ? `${report.driver}:${email}` : credential;
-  };
+function accountKeyResolver(reports: Iterable<AccountReport>) {
   const workspaces = new Map<string, Set<string>>();
-  const codexWorkspaceEmails = new Map<string, Set<string>>();
   for (const report of reports) {
-    const key = accountKey(report);
+    const key = accountKey(report.driver, report.email, report.usageLimits);
     if (key && report.workspaceId) {
       workspaces.set(key, (workspaces.get(key) ?? new Set()).add(report.workspaceId));
     }
-    const email = report.email?.trim().toLowerCase();
-    if (report.driver === "codex" && report.workspaceId && email) {
-      codexWorkspaceEmails.set(
-        report.workspaceId,
-        (codexWorkspaceEmails.get(report.workspaceId) ?? new Set()).add(email),
-      );
-    }
   }
   return (report: AccountReport): string | null => {
-    // Codex's workspace id is the ChatGPT account id from auth.json. An unauthenticated
-    // machine can lack the email, so join it only to the unambiguous owner of that account id.
-    if (report.driver === "codex" && report.workspaceId && !report.email?.trim()) {
-      const owners = [...(codexWorkspaceEmails.get(report.workspaceId) ?? [])];
-      return owners.length === 1
-        ? `codex:${owners[0]}:${report.workspaceId}`
-        : owners.length === 0
-          ? `codex:account:${report.workspaceId}`
-          : null;
-    }
-    const key = accountKey(report);
+    const key = accountKey(report.driver, report.email, report.usageLimits);
     if (!key) return null;
     if (report.workspaceId) return `${key}:${report.workspaceId}`;
     const known = workspaces.get(key);
@@ -758,6 +382,10 @@ export interface LimitAccount {
   readonly key: string;
   readonly driver: ServerProvider["driver"];
   readonly displayName: string | null;
+  /** The instance `displayName` came from; merged reports can span several. Absent for hub names. */
+  readonly namedBy?:
+    | { readonly environmentId: EnvironmentId; readonly instanceId: ProviderInstanceId }
+    | undefined;
   readonly email: string | undefined;
   readonly plan: string | undefined;
   readonly accentColor: string | undefined;
@@ -771,69 +399,6 @@ export interface LimitAccount {
     readonly input: ProviderConsumeResetCreditInput;
   } | null;
   readonly limits: ServerProviderUsageLimits;
-}
-
-function qualifyRepeatedDefaultAccountNames(
-  accounts: readonly LimitAccount[],
-): readonly LimitAccount[] {
-  const counts = new Map<ServerProvider["driver"], number>();
-  const unnamedPlans = new Map<string, number>();
-  for (const account of accounts) {
-    counts.set(account.driver, (counts.get(account.driver) ?? 0) + 1);
-    const providerName = PROVIDER_DISPLAY_NAMES[account.driver] ?? String(account.driver);
-    const isUnnamed =
-      !account.email &&
-      (!account.displayName || account.displayName.toLowerCase() === providerName.toLowerCase());
-    const plan = account.plan?.trim();
-    if (isUnnamed && plan) {
-      const planKey = `${account.driver}:${plan.toLowerCase()}`;
-      unnamedPlans.set(planKey, (unnamedPlans.get(planKey) ?? 0) + 1);
-    }
-  }
-  return accounts.map((account) => {
-    const providerName = PROVIDER_DISPLAY_NAMES[account.driver] ?? String(account.driver);
-    if (
-      account.email ||
-      (counts.get(account.driver) ?? 0) < 2 ||
-      (account.displayName && account.displayName.toLowerCase() !== providerName.toLowerCase())
-    )
-      return account;
-    const plan = account.plan?.trim();
-    if (plan && unnamedPlans.get(`${account.driver}:${plan.toLowerCase()}`) === 1) {
-      return { ...account, displayName: `${providerName} · ${plan}` };
-    }
-    const place =
-      account.environments.length > 0
-        ? account.environments.map((environment) => environment.label).join(", ")
-        : account.sourceLabel;
-    if (!place) return account;
-    return { ...account, displayName: `${providerName} · ${place}` };
-  });
-}
-
-export function newestNativeUsageLimitReading(
-  provider: ServerProvider,
-  presentations: LimitPresentations,
-): ServerProviderUsageLimits | undefined {
-  const resolveKey = limitAccountKeyResolver(presentations);
-  const key = resolveKey(nativeReport(provider));
-  if (key === null) return undefined;
-  let newest: ServerProviderUsageLimits | undefined;
-  let windows: WindowMergeState | undefined;
-  for (const presentation of presentations.values()) {
-    for (const candidate of providersWithLimits(presentation.serverConfig?.providers ?? [])) {
-      if (!candidate.usageLimits || limitsNotice(candidate.usageLimits) !== null) continue;
-      if (resolveKey(nativeReport(candidate)) !== key) continue;
-      windows = updateWindowMerge(windows, candidate.usageLimits);
-      if (
-        newest === undefined ||
-        Date.parse(candidate.usageLimits.checkedAt) > Date.parse(newest.checkedAt)
-      ) {
-        newest = candidate.usageLimits;
-      }
-    }
-  }
-  return newest && { ...newest, windows: mergedWindows(windows) };
 }
 
 export function collectHttpQuotaSources(presentations: Parameters<typeof collectLimitAccounts>[0]) {
@@ -869,57 +434,39 @@ export function collectLimitAccounts(presentations: LimitPresentations): readonl
   const accounts = new Map<string, LimitAccount>();
   const creditSources = new Map<string, LimitAccount>();
   const hubRedeems = new Map<string, LimitAccount>();
-  const planSources = new Map<string, PlanCandidate>();
-  const nameSources = new Map<string, NameCandidate>();
-  const emailSources = new Map<string, EmailCandidate>();
-  const hubEmails = new Set<string>();
-  const windowMerges = new Map<string, WindowMergeState>();
+  const planSources = new Map<string, LimitAccount>();
   const merge = (key: string, next: LimitAccount) => {
-    const nextAt = timestamp(next.limits.checkedAt);
     // Prefer hub redemption to clear its routing cooldown too; displayed balance still follows the freshest read.
     const previousHub = hubRedeems.get(key);
-    if (next.redeem && "sourceId" in next.redeem.input) {
-      const previousHubAt = previousHub ? timestamp(previousHub.limits.checkedAt) : 0;
-      const betterHub =
-        !previousHub ||
-        nextAt > previousHubAt ||
-        (nextAt === previousHubAt &&
-          JSON.stringify(next.redeem.input) < JSON.stringify(previousHub.redeem?.input ?? null));
-      if (betterHub) hubRedeems.set(key, next);
+    if (
+      next.redeem &&
+      "sourceId" in next.redeem.input &&
+      (!previousHub || Date.parse(next.limits.checkedAt) > Date.parse(previousHub.limits.checkedAt))
+    ) {
+      hubRedeems.set(key, next);
     }
     const previousCredit = creditSources.get(key);
     if (
       next.limits.resetCredits &&
-      (!previousCredit || betterResetCreditsSnapshot(next, previousCredit))
+      (!previousCredit ||
+        Date.parse(next.limits.checkedAt) > Date.parse(previousCredit.limits.checkedAt))
     ) {
       creditSources.set(key, next);
     }
-    const nextPlan = planCandidate(next.plan, nextAt);
     const previousPlan = planSources.get(key);
-    if (nextPlan && (!previousPlan || betterPlanCandidate(nextPlan, previousPlan))) {
-      planSources.set(key, nextPlan);
+    if (
+      next.plan &&
+      (!previousPlan ||
+        Date.parse(next.limits.checkedAt) > Date.parse(previousPlan.limits.checkedAt))
+    ) {
+      planSources.set(key, next);
     }
-    const nextName = accountNameCandidate(next.displayName, nextAt);
-    const previousName = nameSources.get(key);
-    if (nextName && (!previousName || betterAccountName(next.driver, nextName, previousName))) {
-      nameSources.set(key, nextName);
-    }
-    const nextEmail = emailCandidate(next.email, nextAt);
-    const previousEmail = emailSources.get(key);
-    if (nextEmail && (!previousEmail || betterEmailCandidate(nextEmail, previousEmail))) {
-      emailSources.set(key, nextEmail);
-    }
-    if (next.environments.length === 0 && nextEmail) hubEmails.add(key);
-    windowMerges.set(key, updateWindowMerge(windowMerges.get(key), next.limits));
     const previous = accounts.get(key);
     if (!previous) {
-      const windows = distinctWindows(next.limits);
-      accounts.set(
-        key,
-        windows === next.limits.windows ? next : { ...next, limits: { ...next.limits, windows } },
-      );
+      accounts.set(key, next);
       return;
     }
+    const fresher = Date.parse(next.limits.checkedAt) > Date.parse(previous.limits.checkedAt);
     const environments = [
       ...previous.environments,
       ...next.environments.filter(
@@ -927,32 +474,31 @@ export function collectLimitAccounts(presentations: LimitPresentations): readonl
           !previous.environments.some((seen) => seen.environmentId === candidate.environmentId),
       ),
     ];
-    const winner = nextAt > timestamp(previous.limits.checkedAt) ? next : previous;
+    const winner = fresher ? next : previous;
     const creditSource = creditSources.get(key);
     // A hub e-mail names the account better than the driver's default instance name.
-    const chosenName = nameSources.get(key)?.name ?? null;
-    const displayName =
-      hubEmails.has(key) &&
-      chosenName?.toLowerCase() === PROVIDER_DISPLAY_NAMES[previous.driver]?.toLowerCase()
-        ? null
-        : chosenName;
+    const hubEmail = [previous, next].some(
+      (account) => account.environments.length === 0 && account.email,
+    );
+    const isDriverName = (name: string | null) =>
+      name?.toLowerCase() === PROVIDER_DISPLAY_NAMES[previous.driver]?.toLowerCase();
+    const { displayName, namedBy } =
+      [previous, next].find(
+        (account) => account.displayName && !isDriverName(account.displayName),
+      ) ?? (previous.displayName === null ? next : previous);
     accounts.set(key, {
       ...previous,
-      email: emailSources.get(key)?.email || previous.email?.trim() || next.email,
-      displayName,
+      displayName: hubEmail && isDriverName(displayName) ? null : displayName,
+      namedBy,
       plan: planSources.get(key)?.plan ?? previous.plan ?? next.plan,
       accentColor: previous.accentColor ?? next.accentColor,
       environments,
       sourceLabel: environments.length > 0 ? null : (previous.sourceLabel ?? next.sourceLabel),
       redeem:
         hubRedeems.get(key)?.redeem ??
-        creditSource?.redeem ??
-        winner.redeem ??
-        previous.redeem ??
-        next.redeem,
+        (creditSource ? creditSource.redeem : (winner.redeem ?? previous.redeem ?? next.redeem)),
       limits: {
         ...winner.limits,
-        windows: mergedWindows(windowMerges.get(key)),
         ...(creditSource?.limits.resetCredits
           ? { resetCredits: creditSource.limits.resetCredits }
           : { resetCredits: undefined }),
@@ -963,37 +509,14 @@ export function collectLimitAccounts(presentations: LimitPresentations): readonl
   for (const [environmentId, presentation] of presentations) {
     const label = presentation.entry.target.label;
     for (const provider of providersWithLimits(presentation.serverConfig?.providers ?? [])) {
-      if (!provider.usageLimits) continue;
-      const pool = providerPoolAccounts(provider.usageLimits);
-      if (pool.length > 0) {
-        const readablePool = pool.filter((account) => limitsNotice(account.limits) === null);
-        const singlePool = pool.length === 1;
-        for (const account of readablePool) {
-          const key = `${usageLimitDriver(provider)}:pool:${account.id}`;
-          merge(key, {
-            key,
-            driver: usageLimitDriver(provider),
-            displayName: account.label,
-            email: singlePool ? provider.auth.email : undefined,
-            plan: account.limits.plan ?? (singlePool ? provider.auth.label : undefined),
-            accentColor: provider.accentColor,
-            environments: [{ environmentId, label }],
-            sourceLabel: null,
-            redeem: singlePool
-              ? { environmentId, input: { instanceId: provider.instanceId } }
-              : null,
-            limits: account.limits,
-          });
-        }
-        continue;
-      }
-      if (limitsNotice(provider.usageLimits) !== null) continue;
+      if (!provider.usageLimits || limitsNotice(provider.usageLimits) !== null) continue;
       merge(nativeRowKey(resolveKey, environmentId, provider), {
         key: `${environmentId}:${provider.instanceId}`,
-        driver: usageLimitDriver(provider),
+        driver: provider.driver,
         displayName: provider.displayName?.trim() || null,
+        namedBy: { environmentId, instanceId: provider.instanceId },
         email: provider.auth.email,
-        plan: provider.usageLimits.plan ?? provider.auth.label,
+        plan: provider.auth.label,
         accentColor: provider.accentColor,
         environments: [{ environmentId, label }],
         sourceLabel: null,
@@ -1038,7 +561,7 @@ export function collectLimitAccounts(presentations: LimitPresentations): readonl
       }
     }
   }
-  return qualifyRepeatedDefaultAccountNames([...accounts.values()]);
+  return [...accounts.values()];
 }
 
 /** Hub accounts whose read failed and that no other report shows as a row, with their names. */
@@ -1144,90 +667,34 @@ const WINDOW_KIND_ORDER: Record<ServerProviderUsageWindow["kind"], number> = {
   other: 3,
 };
 
-/** Stable identity of a limit within one provider, independent of which account reports it. */
-export function usageLimitWindowKey(
-  window: Pick<ServerProviderUsageWindow, "id" | "kind">,
-): string {
-  return `${window.kind}:${window.id}`;
-}
-
-/**
- * Plan allowances stay in view and bonus "other" credits wait behind Show all. Providers
- * that only report bonus credits keep them visible because there is no plan window to show.
- */
-function usageLimitWindowShownByDefault(window: Pick<ServerProviderUsageWindow, "kind">): boolean {
-  return window.kind !== "other";
-}
-
-/** Window keys a provider card keeps in view, honoring the user's per-window overrides. */
-export function shownUsageLimitWindowKeys(
-  driver: ServerProvider["driver"],
-  windows: readonly Pick<ServerProviderUsageWindow, "id" | "kind">[],
-  overrides: UsageLimitWindowVisibilityByDriver | undefined,
-): ReadonlySet<string> {
-  const fallbackShowsAll =
-    windows.length > 0 && windows.every((window) => !usageLimitWindowShownByDefault(window));
-  const shown = new Set<string>();
-  for (const window of windows) {
-    const chosen = overrides?.[driver]?.[usageLimitWindowKey(window)];
-    const isShown =
-      chosen === undefined
-        ? fallbackShowsAll || usageLimitWindowShownByDefault(window)
-        : chosen === "shown";
-    if (isShown) shown.add(usageLimitWindowKey(window));
-  }
-  return shown;
-}
-
-export function visibleLimitWindows<T extends Pick<ServerProviderUsageWindow, "kind" | "id">>(
-  driver: ServerProvider["driver"],
-  windows: readonly T[],
-  visibility: UsageLimitWindowVisibilityByDriver | undefined,
-): readonly T[] {
-  if (!visibility?.[driver]) return windows;
-  const keys = shownUsageLimitWindowKeys(driver, windows, visibility);
-  return windows.filter((window) => keys.has(usageLimitWindowKey(window)));
-}
-
-/** Records an explicit show or hide for one window and provider, leaving other overrides intact. */
-export function setUsageLimitWindowShown(
-  overrides: UsageLimitWindowVisibilityByDriver | undefined,
-  driver: ServerProvider["driver"],
-  window: Pick<ServerProviderUsageWindow, "id" | "kind">,
-  shown: boolean,
-): UsageLimitWindowVisibilityByDriver {
-  return {
-    ...overrides,
-    [driver]: {
-      ...overrides?.[driver],
-      [usageLimitWindowKey(window)]: shown ? "shown" : "hidden",
-    },
-  };
-}
-
 function antigravityWindowGroup(window: Pick<ServerProviderUsageWindow, "id" | "label">): {
   readonly rank: number;
   readonly key: string;
 } {
-  const separator = window.label.indexOf(" · ");
-  const labelGroup = separator > 0 ? window.label.slice(0, separator).trim().toLowerCase() : null;
-  const idPrefix = window.id.match(/^(.+)-[^-]+$/)?.[1]?.toLowerCase() ?? null;
+  // Older servers separate the family with a dot. The primary family now omits its name.
+  const label = window.label.trim().toLowerCase();
+  const labelGroup = label.match(/^(.+?)(?: · .+| session| weekly)$/)?.[1]?.trim();
+  const idPrefix = window.id.match(/^(.+)-[^-]+$/)?.[1]?.toLowerCase();
   const key =
-    (labelGroup !== "antigravity" ? labelGroup : null) ?? idPrefix ?? window.id.toLowerCase();
+    idPrefix ?? (labelGroup !== "antigravity" ? labelGroup : null) ?? window.id.toLowerCase();
   if (
     idPrefix === "gemini" ||
     idPrefix?.startsWith("gemini-") ||
+    label === "session" ||
+    label === "weekly" ||
+    label.startsWith("gemini ") ||
     labelGroup?.startsWith("gemini")
   ) {
-    return { rank: 0, key };
+    return { rank: 0, key: idPrefix ?? "gemini" };
   }
   if (
     idPrefix === "3p" ||
     idPrefix?.startsWith("3p-") ||
+    label.startsWith("claude and gpt ") ||
     labelGroup?.includes("claude") ||
     labelGroup?.includes("gpt")
   ) {
-    return { rank: 1, key };
+    return { rank: 1, key: idPrefix ?? "3p" };
   }
   return { rank: 2, key };
 }
@@ -1321,10 +788,9 @@ function planCapacity(account: LimitAccount, kind: ServerProviderUsageWindow["ki
   return undefined;
 }
 
-// Codex and Devin ids name per-account slots, so pool session/weekly by kind; other drivers' ids identify distinct allowances.
+// Codex primary/secondary ids name slots; its individual credit cap is a separate allowance.
 function poolKey(driver: ServerProvider["driver"], window: ServerProviderUsageWindow): string {
-  return driver === "codex" ||
-    (driver === "devin" && (window.kind === "session" || window.kind === "weekly"))
+  return driver === "codex" && window.id !== "individual"
     ? window.kind
     : `${window.kind}:${window.id}`;
 }
@@ -1403,17 +869,7 @@ function poolWindows(accounts: readonly LimitAccount[], now: number): readonly L
   const pools = [...byKey].map(([key, members]): LimitPoolWindow => {
     const memberByAccount = new Map(members.map((member) => [member.account.key, member]));
     const first = members[0]!.window;
-    const driver = members[0]!.account.driver;
-    const pooledByKind = key === first.kind;
-    const id = driver === "codex" || (driver === "devin" && pooledByKind) ? key : first.id;
-    const label =
-      driver === "devin" && pooledByKind
-        ? first.kind === "session"
-          ? "Daily"
-          : first.kind === "weekly"
-            ? "Weekly"
-            : first.label
-        : first.label;
+    const id = members[0]!.account.driver === "codex" ? key : first.id;
     // One unknown plan makes the pool incomparable by plan, so every member then counts once.
     const capacities = members.map((m) => planCapacity(m.account, first.kind));
     const weights = capacities.every((capacity) => capacity !== undefined)
@@ -1459,7 +915,7 @@ function poolWindows(accounts: readonly LimitAccount[], now: number): readonly L
     return {
       id,
       kind: first.kind,
-      label,
+      label: first.label,
       members,
       columns: accounts.map(
         (account) => memberByAccount.get(account.key) ?? { account, window: null },
@@ -1576,9 +1032,7 @@ export function hasProviderUsageLimits(
   sources: UsageLimitSourceSnapshots,
 ): boolean {
   return (
-    providersWithLimits(providers).some(
-      (provider) => provider.driver === driver || usageLimitDriver(provider) === driver,
-    ) ||
+    providersWithLimits(providers).some((provider) => provider.driver === driver) ||
     sources.some(
       (source) =>
         source.accounts.some((account) => account.driver === driver) || unreadableHub(source),
@@ -1607,12 +1061,12 @@ export function withUsageLimitsCommands(
   sources: UsageLimitSourceSnapshots,
 ): ServerProvider[] {
   const supportedDrivers = new Set([
-    ...providersWithLimits(providers).map(usageLimitDriver),
+    ...providersWithLimits(providers).map((provider) => provider.driver),
     ...sources.flatMap((source) => source.accounts.map((account) => account.driver)),
   ]);
   const unreadableSource = sources.some(unreadableHub);
   return providers.map((provider) => {
-    if (!unreadableSource && !supportedDrivers.has(usageLimitDriver(provider))) return provider;
+    if (!unreadableSource && !supportedDrivers.has(provider.driver)) return provider;
     const commands = (items: readonly ServerProviderSlashCommand[]) => [
       ...items.filter((command) => command.name !== USAGE_LIMITS_COMMAND.name),
       USAGE_LIMITS_COMMAND,
@@ -1669,28 +1123,24 @@ export function hubRoutes(
 
 export function collectProviderUsageLimits(
   instanceId: ProviderInstanceId,
-  allProviders: readonly ServerProvider[],
-  allSources: UsageLimitSourceSnapshots,
+  providers: readonly ServerProvider[],
+  sources: UsageLimitSourceSnapshots,
   now: number,
   model: string | null = null,
 ): UsageLimitsReport | null {
-  const selected = allProviders.find((provider) => provider.instanceId === instanceId);
+  const selected = providers.find((provider) => provider.instanceId === instanceId);
   if (!selected) return null;
-  const hubs = instanceHubs(selected, allSources);
-  const selectedUsageDriver = usageLimitDriver(selected);
-  // Only a matched hub can spend another Codex sign-in's quota or reset credits.
-  const directCodex = selectedUsageDriver === "codex" && hubs.length === 0;
-  const providers = directCodex ? [selected] : allProviders;
-  const sources = directCodex ? [] : allSources;
+  // Only an instance sent to a hub is known to reach the accounts that hub routes its model to.
+  const hubs = instanceHubs(selected, sources);
   const routes =
     hubs.length > 0
-      ? hubRoutes(hubs, selectedUsageDriver, model)
-      : (account: UsageLimitSourceAccount) => account.driver === selectedUsageDriver;
+      ? hubRoutes(hubs, selected.driver, model)
+      : (account: UsageLimitSourceAccount) => account.driver === selected.driver;
   const shownHubs = hubs.length > 0 ? hubs : sources;
   const drivers = new Set(
     shownHubs.flatMap((source) => source.accounts.filter(routes).map((account) => account.driver)),
   );
-  if (drivers.size === 0) drivers.add(selectedUsageDriver);
+  if (drivers.size === 0) drivers.add(selected.driver);
   if (![...drivers].some((driver) => hasProviderUsageLimits(driver, providers, sources))) {
     return null;
   }
@@ -1703,87 +1153,36 @@ export function collectProviderUsageLimits(
     hubs.length > 0
       ? new Set(hubs.flatMap((source) => source.accounts.filter(routes).map(resolveKey)))
       : null;
-  type NativeSnapshot = {
-    readonly provider: ServerProvider;
-    readonly limits: ServerProviderUsageLimits;
-    readonly member?: { id: string; label: string; single: boolean };
-  };
-  type NativeAccountState = {
-    readonly usage: NativeSnapshot;
-    readonly individual: ServerProvider | undefined;
-    readonly credits: NativeSnapshot | null;
-    readonly plan: PlanCandidate | undefined;
-    readonly name: NameCandidate | undefined;
-    readonly email: EmailCandidate | undefined;
-    readonly windows: WindowMergeState | undefined;
-  };
-  const nativeByAccount = new Map<string, NativeAccountState>();
-  const record = (key: string, snapshot: NativeSnapshot) => {
-    const { provider, member } = snapshot;
-    const single = member?.single !== false;
+  type NativeSnapshot = { provider: ServerProvider; limits: ServerProviderUsageLimits };
+  const nativeByAccount = new Map<
+    string,
+    { usage: NativeSnapshot; credits: NativeSnapshot | null }
+  >();
+  for (const provider of providersWithLimits(providers)) {
+    if (!drivers.has(provider.driver) || !provider.usageLimits) continue;
+    const accountKey = resolveKey(nativeReport(provider));
+    if (routedKeys && (accountKey === null || !routedKeys.has(accountKey))) continue;
+    const snapshot = { provider, limits: provider.usageLimits };
+    const key = accountKey ?? `instance:${provider.instanceId}`;
     const previous = nativeByAccount.get(key);
     const previousUsable = previous ? limitsNotice(previous.usage.limits) === null : false;
     const usable = limitsNotice(snapshot.limits) === null;
-    const snapshotAt = timestamp(snapshot.limits.checkedAt);
     const providerWins =
       !previous ||
       (usable && !previousUsable) ||
-      (usable === previousUsable && snapshotAt > timestamp(previous.usage.limits.checkedAt));
-    const previousCredit = previous?.credits ?? null;
+      (usable === previousUsable &&
+        Date.parse(snapshot.limits.checkedAt) > Date.parse(previous.usage.limits.checkedAt));
+    const previousCredit = previous?.credits;
     const credits =
       snapshot.limits.resetCredits &&
-      (!previousCredit || betterResetCreditsSnapshot(snapshot, previousCredit))
+      (!previousCredit ||
+        Date.parse(snapshot.limits.checkedAt) > Date.parse(previousCredit.limits.checkedAt))
         ? snapshot
-        : previousCredit;
-    const driver = usageLimitDriver(provider);
-    const name = accountNameCandidate(member?.label ?? provider.displayName, snapshotAt);
-    const chosenName =
-      name && (!previous?.name || betterAccountName(driver, name, previous.name))
-        ? name
-        : previous?.name;
-    const plan = planCandidate(
-      snapshot.limits.plan ?? (single ? provider.auth.label : undefined),
-      snapshotAt,
-    );
-    const chosenPlan =
-      plan && (!previous?.plan || betterPlanCandidate(plan, previous.plan)) ? plan : previous?.plan;
-    const email = emailCandidate(single ? provider.auth.email : undefined, snapshotAt);
-    const chosenEmail =
-      email && (!previous?.email || betterEmailCandidate(email, previous.email))
-        ? email
-        : previous?.email;
+        : (previousCredit ?? null);
     nativeByAccount.set(key, {
-      usage: !previous || providerWins ? snapshot : previous.usage,
-      individual:
-        single && (!previous?.individual || providerWins) ? provider : previous?.individual,
+      usage: providerWins ? snapshot : previous.usage,
       credits,
-      plan: chosenPlan,
-      name: chosenName,
-      email: chosenEmail,
-      windows: usable ? updateWindowMerge(previous?.windows, snapshot.limits) : previous?.windows,
     });
-  };
-  for (const provider of providersWithLimits(providers)) {
-    const driver = usageLimitDriver(provider);
-    if (!drivers.has(driver) || !provider.usageLimits) continue;
-    const accountKey = resolveKey(nativeReport(provider));
-    if (routedKeys && (accountKey === null || !routedKeys.has(accountKey))) continue;
-    const pool = providerPoolAccounts(provider.usageLimits);
-    if (pool.length === 0) {
-      record(accountKey ?? `instance:${provider.instanceId}`, {
-        provider,
-        limits: provider.usageLimits,
-      });
-      continue;
-    }
-    // The instance fingerprint identifies the entire pool. A member can also be signed in directly.
-    for (const { id, label, limits } of pool) {
-      record(`${driver}:pool:${id}`, {
-        provider,
-        limits,
-        member: { id, label, single: pool.length === 1 },
-      });
-    }
   }
   const native = [...nativeByAccount.values()];
   const nativeAccountKeys = new Set(
@@ -1795,15 +1194,9 @@ export function collectProviderUsageLimits(
   const accounts: Array<UsageLimitsReport["accounts"][number]> = [];
   const notices: string[] = [];
   for (const {
-    usage: { provider, limits: reportedLimits, member },
-    individual,
+    usage: { provider, limits },
     credits,
-    plan: planSource,
-    name,
-    email,
-    windows,
   } of native) {
-    const limits = { ...reportedLimits, windows: mergedWindows(windows) };
     const key = resolveKey(nativeReport(provider));
     // Only a hub this instance reaches may redeem a credit for its thread.
     const hubCredits = shownHubs
@@ -1828,49 +1221,12 @@ export function collectProviderUsageLimits(
     const shownCredits = showHubCredits
       ? hubCredits.account.usageLimits.resetCredits
       : credits?.limits.resetCredits;
-    const plan = planSource?.plan;
-    const displayName = name?.name;
-    const emailAddress = email?.email;
-    const driver = usageLimitDriver(provider);
-    if (member) {
-      const owner = individual ?? provider;
-      const label = displayName ?? member.label;
-      const group = owner.displayName?.trim() || PROVIDER_DISPLAY_NAMES[driver] || String(driver);
-      accounts.push({
-        id: `${owner.instanceId}:${member.id}`,
-        driver,
-        label: label.toLowerCase() === group.toLowerCase() ? group : `${group} · ${label}`,
-        ...(plan ? { plan } : {}),
-        instanceId: owner.instanceId,
-        ...(emailAddress ? { email: emailAddress } : {}),
-        ...(individual
-          ? {
-              resetCreditInput:
-                hubCreditId && hubCredits
-                  ? {
-                      sourceId: hubCredits.source.id,
-                      accountId: hubCredits.account.id,
-                      creditId: hubCreditId,
-                    }
-                  : { instanceId: credits?.provider.instanceId ?? individual.instanceId },
-            }
-          : {}),
-        displayName: label,
-        ...(owner.accentColor ? { accentColor: owner.accentColor } : {}),
-        limits: {
-          ...limits,
-          ...(plan ? { plan } : {}),
-          ...(individual && shownCredits ? { resetCredits: shownCredits } : {}),
-        },
-      });
-      continue;
-    }
     const orderedLimits = withOrderedWindows(provider.driver, limits);
     accounts.push({
       id: provider.instanceId,
-      driver,
-      label: `${displayName ?? String(driver)} [${provider.instanceId}]`,
-      ...(plan ? { plan } : {}),
+      driver: provider.driver,
+      label: `${provider.displayName?.trim() || String(provider.driver)} [${provider.instanceId}]`,
+      ...(provider.auth.label ? { plan: provider.auth.label } : {}),
       instanceId: provider.instanceId,
       resetCreditInput:
         hubCreditId && hubCredits
@@ -1880,9 +1236,9 @@ export function collectProviderUsageLimits(
               creditId: hubCreditId,
             }
           : { instanceId: credits?.provider.instanceId ?? provider.instanceId },
-      ...(displayName ? { displayName } : {}),
+      ...(provider.displayName ? { displayName: provider.displayName } : {}),
       ...(provider.accentColor ? { accentColor: provider.accentColor } : {}),
-      ...(emailAddress ? { email: emailAddress } : {}),
+      ...(provider.auth.email ? { email: provider.auth.email } : {}),
       limits: shownCredits ? { ...orderedLimits, resetCredits: shownCredits } : orderedLimits,
     });
   }

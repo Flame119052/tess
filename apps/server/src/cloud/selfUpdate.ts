@@ -10,28 +10,26 @@ import {
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Config from "effect/Config";
 import * as Context from "effect/Context";
-import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
+import * as Schema from "effect/Schema";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
+import * as Schedule from "effect/Schedule";
 import * as Stream from "effect/Stream";
 import { HttpClient } from "effect/http";
 
 import {
   CLI_RELEASE_BASE_URL_ENV,
-  CLI_RELEASE_REPOSITORY,
   cliReleaseChannelOf,
   crossesReleaseTrack,
 } from "@t3tools/shared/cliRelease";
-import { compareSemverVersions } from "@t3tools/shared/semver";
 
 import packageJson from "../../package.json" with { type: "json" };
-import { tessConfig } from "@t3tools/shared/tessEnvironment";
-
+import { resolveMirrorVersion, resolveNewestVersion } from "../cli/update.ts";
 import * as ServerConfig from "../config.ts";
 import * as DesktopAppUpdate from "../desktopUpdate/DesktopAppUpdate.ts";
 import * as DesktopUpdateMarker from "../desktopUpdate/DesktopUpdateMarker.ts";
@@ -39,77 +37,32 @@ import { databaseMigrationHead } from "../persistence/databaseMigrationHead.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import { managedUpdateMirror, managedUpdateRefusal } from "../policy/managedUpdates.ts";
 import * as ProcessRunner from "../processRunner.ts";
+import { forkParked } from "../serverActivation.ts";
 import {
   ensurePinnedRuntimeInstalled,
   isUnpublishedRelease,
-  pinnedRuntimeCommand,
   pinnedRuntimePaths,
-  preferTessRuntime,
+  PinnedRuntimePreflightBlockedError,
   prunePinnedRuntimes,
-  PinnedRuntimeInstallError,
-  type PinnedRuntimePaths,
-  type PinnedRuntimePreflightBlockedError,
 } from "./pinnedRuntime.ts";
-import { resolveLatestPublishedChannelRelease } from "./releaseIndex.ts";
 import { bootServiceProgramOf, bootServiceUnitPath } from "./bootService.ts";
 import { runStagedServicePreflight } from "./servicePreflight.ts";
 import * as ServiceLauncherClient from "./serviceLauncherClient.ts";
-import { decodeServiceUnit, isExactServiceVersion } from "./serviceProtocol.ts";
+import {
+  compareExactServiceVersions,
+  decodeServiceUnit,
+  isExactServiceVersion,
+} from "./serviceProtocol.ts";
 
-/**
- * A machine's own updater, named by the machine. It installs the release this server staged and
- * restarts the service, which is what an install without Tess's service launcher needs.
- */
-export const SELF_UPDATE_COMMAND_ENV = "T3CODE_SELF_UPDATE_COMMAND";
+const isPreflightBlocked = Schema.is(PinnedRuntimePreflightBlockedError);
 
 export function resolveServerSelfUpdateCapability(input: {
   readonly desktopManaged: boolean;
   readonly launcherManaged: boolean;
-  /** `T3CODE_SELF_UPDATE_COMMAND`, when the machine sets it. */
-  readonly selfUpdateCommand?: string | null | undefined;
 }): ServerSelfUpdateCapability | null {
-  const command = input.selfUpdateCommand?.trim() ?? "";
-  if (input.desktopManaged) {
-    return command.length > 0 ? ("respawn" as const) : ("desktop-managed" as const);
-  }
-  if (input.launcherManaged) return "boot-service" as const;
-  return command.length > 0 ? ("respawn" as const) : null;
+  if (input.desktopManaged) return "desktop-managed" as const;
+  return input.launcherManaged ? ("boot-service" as const) : null;
 }
-
-/** The first word is the program; a machine's updater is a short command line, not a shell script. */
-function parseSelfUpdateCommand(command: string): {
-  readonly command: string;
-  readonly args: ReadonlyArray<string>;
-} {
-  const [program = "", ...args] = command.trim().split(/\s+/u);
-  return { command: program, args };
-}
-
-/** The staged runtime answers for itself before anything is pointed at it. */
-const verifyStagedRuntime = Effect.fn("cloud.server_self_update.verify_staged_runtime")(
-  function* (input: {
-    readonly runner: ProcessRunner.ProcessRunner["Service"];
-    readonly runtime: PinnedRuntimePaths;
-    readonly targetVersion: string;
-  }) {
-    const command = pinnedRuntimeCommand(input.runtime);
-    const result = yield* input.runner
-      .run({ command: command.command, args: ["--version"], timeout: STAGED_VERSION_TIMEOUT })
-      .pipe(
-        Effect.mapError(
-          (cause) => new PinnedRuntimeInstallError({ step: "running the staged runtime", cause }),
-        ),
-      );
-    if (result.code !== 0 || !result.stdout.includes(input.targetVersion)) {
-      return yield* new PinnedRuntimeInstallError({
-        step: "running the staged runtime",
-        exitCode: Number(result.code),
-        stdoutLength: result.stdout.length,
-        stderrLength: result.stderr.length,
-      });
-    }
-  },
-);
 
 export class ServerSelfUpdate extends Context.Service<
   ServerSelfUpdate,
@@ -131,50 +84,50 @@ export class ServerSelfUpdate extends Context.Service<
 /**
  * A server starting from the runtime its launcher settled on means runtimes left by earlier
  * updates can go. The boot service says so through its IPC context. The SSH launcher and the
- * install script's `tess` start this home's pinned runtime directly, without one.
+ * install script's `t3` start this home's pinned runtime directly, without one.
  */
-export const pruneRuntimesOnStart = Effect.fn("cloud.server_self_update.prune_on_start")(
-  function* (input: { readonly baseDir: string; readonly managed: boolean }) {
-    const fs = yield* FileSystem.FileSystem;
-    const path = yield* Path.Path;
-    const platform = yield* HostProcess.Platform;
-    const executablePath = yield* HostProcess.ExecutablePath;
-    const { entryPath } = yield* preferTessRuntime(
-      fs,
-      path,
-      pinnedRuntimePaths(path, input.baseDir, packageJson.version, platform),
-      platform,
-    );
-    // The executable path is resolved, so it names the real path of a symlinked T3 home.
-    const realEntryPath = yield* fs.realPath(entryPath).pipe(Effect.orElseSucceed(() => entryPath));
-    if (!input.managed && executablePath !== entryPath && executablePath !== realEntryPath) {
-      return [];
-    }
-    const unitPath = yield* bootServiceUnitPath();
-    // A stopped service's unit still names the launcher runtime it will start.
-    const unit =
-      unitPath === undefined
-        ? Option.none<string>()
-        : yield* fs.readFile(unitPath).pipe(Effect.map(decodeServiceUnit), Effect.option);
-    const program = Option.flatMapNullishOr(unit, bootServiceProgramOf);
-    // The unit may name it through another spelling of a symlinked T3 home.
-    const references = Option.isNone(program)
-      ? []
-      : [
-          program.value,
-          yield* fs.realPath(program.value).pipe(Effect.orElseSucceed(() => program.value)),
-        ];
-    const removed = yield* prunePinnedRuntimes({
-      baseDir: input.baseDir,
-      keep: [packageJson.version],
-      references,
-    });
-    if (removed.length > 0) {
-      yield* Effect.logInfo("Removed unused t3 runtimes.", { versions: removed });
-    }
-    return removed;
-  },
-);
+export const pruneRuntimes = Effect.fn("cloud.server_self_update.prune")(function* (input: {
+  readonly baseDir: string;
+  readonly managed: boolean;
+  readonly staged?: string;
+}) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const platform = yield* HostProcess.Platform;
+  const executablePath = yield* HostProcess.ExecutablePath;
+  const { entryPath } = pinnedRuntimePaths(path, input.baseDir, packageJson.version, platform);
+  // The executable path is resolved, so it names the real path of a symlinked T3 home.
+  const realEntryPath = yield* fs.realPath(entryPath).pipe(Effect.orElseSucceed(() => entryPath));
+  if (!input.managed && executablePath !== entryPath && executablePath !== realEntryPath) {
+    return [];
+  }
+  const unitPath = yield* bootServiceUnitPath();
+  // A stopped service's unit still names the launcher runtime it will start.
+  const unit =
+    unitPath === undefined
+      ? Option.none<string>()
+      : yield* fs.readFile(unitPath).pipe(Effect.map(decodeServiceUnit), Effect.option);
+  const program = Option.flatMapNullishOr(unit, bootServiceProgramOf);
+  // The unit may name it through another spelling of a symlinked T3 home.
+  const references = Option.isNone(program)
+    ? []
+    : [
+        program.value,
+        yield* fs.realPath(program.value).pipe(Effect.orElseSucceed(() => program.value)),
+      ];
+  const removed = yield* prunePinnedRuntimes({
+    baseDir: input.baseDir,
+    keep: input.staged === undefined ? [packageJson.version] : [packageJson.version, input.staged],
+    ...(input.managed && input.staged === undefined
+      ? { preserveUpdateFor: packageJson.version }
+      : {}),
+    references,
+  });
+  if (removed.length > 0) {
+    yield* Effect.logInfo("Removed unused t3 runtimes.", { versions: removed });
+  }
+  return removed;
+});
 
 /** The client checks this when planning; the host checks again because its database may have
  * moved on since (another client updated it). Stable and Nightly each build their own commits,
@@ -189,15 +142,12 @@ export function trackSwitchBlockReason(input: {
   if (!crossesReleaseTrack(input.serverVersion, input.targetVersion)) return null;
   const databaseMigration = input.databaseMigration();
   if (input.targetDatabaseMigration === undefined || databaseMigration === undefined) {
-    return `Cannot confirm this database works with tess@${input.targetVersion}. Switch tracks from Settings → About → Update track, which checks it first.`;
+    return `Cannot confirm this database works with t3@${input.targetVersion}. Switch tracks from Settings → About → Update track, which checks it first.`;
   }
   return input.targetDatabaseMigration < databaseMigration
-    ? `This database has changes tess@${input.targetVersion} does not support yet; it stays on this release.`
+    ? `This database has changes t3@${input.targetVersion} does not support yet; it stays on this release.`
     : null;
 }
-
-const STAGED_VERSION_TIMEOUT = Duration.seconds(60);
-const SELF_UPDATE_COMMAND_TIMEOUT = Duration.minutes(10);
 
 export const make = Effect.fn("cloud.server_self_update.make")(function* () {
   const serverConfig = yield* ServerConfig.ServerConfig;
@@ -211,28 +161,17 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
   const arch = yield* HostProcess.Architecture;
   const httpClient = yield* HttpClient.HttpClient;
   const mirror = managedUpdateMirror(policy.document);
-  const configuredReleaseBaseUrl = Option.getOrUndefined(
-    yield* tessConfig(CLI_RELEASE_BASE_URL_ENV, Config.String).pipe(Config.option),
-  );
-  const releaseBaseUrl = mirror?.feedUrl ?? (configuredReleaseBaseUrl?.trim() || undefined);
-  const defaultReleaseBaseUrl = `https://github.com/${CLI_RELEASE_REPOSITORY}/releases/download`;
-  const usesDefaultReleaseRepository =
-    releaseBaseUrl === undefined || releaseBaseUrl.replace(/\/+$/, "") === defaultReleaseBaseUrl;
-  const inFlight = yield* Ref.make(false);
+  const releaseBaseUrl =
+    mirror?.feedUrl ??
+    Option.getOrUndefined(yield* Config.String(CLI_RELEASE_BASE_URL_ENV).pipe(Config.option));
+  const installing = yield* Ref.make(false);
 
-  yield* pruneRuntimesOnStart({ baseDir: serverConfig.baseDir, managed: launcher.managed }).pipe(
+  yield* pruneRuntimes({ baseDir: serverConfig.baseDir, managed: launcher.managed }).pipe(
     Effect.forkScoped,
   );
 
-  const selfUpdateCommand =
-    Option.getOrUndefined(
-      yield* tessConfig(SELF_UPDATE_COMMAND_ENV, Config.String).pipe(Config.option),
-    )?.trim() || undefined;
-  const capability: ServerSelfUpdateCapability | null = resolveServerSelfUpdateCapability({
-    desktopManaged: serverConfig.mode === "desktop",
-    launcherManaged: launcher.managed,
-    selfUpdateCommand,
-  });
+  const capability: ServerSelfUpdateCapability | null =
+    serverConfig.mode === "desktop" ? "desktop-managed" : launcher.managed ? "boot-service" : null;
   const failWith = (reason: string, cause?: unknown) =>
     cause === undefined
       ? new ServerSelfUpdateError({ reason })
@@ -260,90 +199,20 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
       const unsafeCrossing = input.channel === undefined ? null : crossesTrackUnsafely(input);
       if (unsafeCrossing !== null) return yield* failWith(unsafeCrossing);
       if (desktopAppUpdate.available) {
-        return yield* desktopAppUpdate.run(
-          reportProgress,
-          input.channel === undefined
-            ? undefined
-            : { channel: input.channel, targetVersion: input.targetVersion },
-        );
+        return yield* desktopAppUpdate.run(reportProgress, {
+          targetVersion: input.targetVersion,
+          ...(input.channel === undefined ? {} : { channel: input.channel }),
+        });
       }
       return yield* failWith(
-        "This server is managed by the Tess desktop app on its machine; update the desktop app to update it.",
+        "This server is managed by the T3 Code desktop app on its machine; update the desktop app to update it.",
       );
-    }
-    if (capability === "respawn") {
-      const unsafeCrossing = crossesTrackUnsafely(input);
-      if (unsafeCrossing !== null) return yield* failWith(unsafeCrossing);
-      const targetVersion = input.targetVersion.trim();
-      if (!isExactServiceVersion(targetVersion)) {
-        return yield* failWith(`'${targetVersion}' is not an exact Tess version.`);
-      }
-      if (selfUpdateCommand === undefined) {
-        return yield* failWith("This machine has no updater configured.");
-      }
-      if (yield* Ref.getAndSet(inFlight, true)) {
-        return yield* failWith("A server update is already in progress.");
-      }
-      const updater = parseSelfUpdateCommand(selfUpdateCommand);
-      return yield* Effect.gen(function* () {
-        yield* reportProgress("downloading");
-        const paths = yield* ensurePinnedRuntimeInstalled({
-          baseDir: serverConfig.baseDir,
-          version: targetVersion,
-          fs,
-          path,
-          runner,
-          httpClient,
-          platform,
-          arch,
-          releaseBaseUrl,
-          requirePublishedRelease: mirror !== undefined,
-          validate: (runtime) => verifyStagedRuntime({ runner, runtime, targetVersion }),
-        }).pipe(
-          Effect.mapError((error) =>
-            failWith(
-              error._tag === "PinnedRuntimePreflightBlockedError"
-                ? error.reason
-                : `Could not prepare tess@${targetVersion} while ${error.step}.`,
-              error,
-            ),
-          ),
-        );
-        yield* reportProgress("installing");
-        // An install without the launcher starts `tess` itself, so point it at the new runtime first.
-        yield* ServiceLauncherClient.repointLaunchers({
-          baseDir: serverConfig.baseDir,
-          targetVersion,
-        }).pipe(
-          Effect.provideService(FileSystem.FileSystem, fs),
-          Effect.provideService(Path.Path, path),
-        );
-        const restarted = yield* runner
-          .run({
-            command: updater.command,
-            args: [...updater.args, targetVersion],
-            timeout: SELF_UPDATE_COMMAND_TIMEOUT,
-          })
-          .pipe(Effect.option);
-        yield* onHandoffAccepted();
-        if (Option.isSome(restarted) && restarted.value.code !== 0) {
-          return yield* failWith(
-            `${selfUpdateCommand} exited with code ${Number(restarted.value.code)}.`,
-          );
-        }
-        yield* Effect.logInfo("Server update staged; the machine's updater takes it from here.", {
-          targetVersion,
-          updater: selfUpdateCommand,
-          runtimePath: paths.entryPath,
-        });
-        return { targetVersion, method: "respawn" as const };
-      }).pipe(Effect.onError(() => Ref.set(inFlight, false)));
     }
     // The target must accept the launcher that will run it, which can be older than this server.
     const launcherProtocol = launcher.protocol;
     if (capability === null || launcherProtocol === undefined) {
       return yield* failWith(
-        "Remote updates require the Tess background service. Run `tess service install` on the server machine.",
+        "Remote updates require the T3 Code background service. Run `t3 service install` on the server machine.",
       );
     }
 
@@ -351,156 +220,140 @@ export const make = Effect.fn("cloud.server_self_update.make")(function* () {
     if (unsafeCrossing !== null) return yield* failWith(unsafeCrossing);
     const targetVersion = input.targetVersion.trim();
     if (!isExactServiceVersion(targetVersion)) {
-      return yield* failWith(`'${targetVersion}' is not an exact Tess version.`);
+      return yield* failWith(`'${targetVersion}' is not an exact t3 version.`);
     }
-    if (yield* Ref.getAndSet(inFlight, true)) {
+    // The pinned runtime lock serializes preparation. A click can wait for staging, but only
+    // one request may hand off to the launcher.
+    const stageOnly = input.stageOnly === true;
+    if (yield* stageOnly ? Ref.get(installing) : Ref.getAndSet(installing, true)) {
       return yield* failWith("A server update is already in progress.");
     }
 
     return yield* Effect.gen(function* () {
       yield* reportProgress("downloading");
-      const prepareRuntime = (version: string) =>
-        ensurePinnedRuntimeInstalled({
-          baseDir: serverConfig.baseDir,
-          version,
-          fs,
-          path,
-          runner,
-          httpClient,
-          platform,
-          arch,
-          releaseBaseUrl,
-          requirePublishedRelease: mirror !== undefined,
-          validate: (runtime) =>
-            runStagedServicePreflight({
-              runner,
-              runtime,
-              targetVersion: version,
-              databasePath: serverConfig.dbPath,
-              launcherProtocol,
-            }),
-        });
-
-      const formatPrepareError = (
-        version: string,
-        error: PinnedRuntimeInstallError | PinnedRuntimePreflightBlockedError,
-      ) => {
-        if (error._tag === "PinnedRuntimePreflightBlockedError") {
-          return failWith(error.reason, error);
-        }
-        if (mirror !== undefined && isUnpublishedRelease(error)) {
+      const paths = yield* ensurePinnedRuntimeInstalled({
+        baseDir: serverConfig.baseDir,
+        version: targetVersion,
+        fs,
+        path,
+        runner,
+        httpClient,
+        platform,
+        arch,
+        releaseBaseUrl,
+        requirePublishedRelease: mirror !== undefined,
+        validate: (runtime) =>
+          runStagedServicePreflight({
+            runner,
+            runtime,
+            targetVersion,
+            databasePath: serverConfig.dbPath,
+            launcherProtocol,
+          }),
+      }).pipe(
+        Effect.mapError((error) => {
+          if (error._tag === "PinnedRuntimePreflightBlockedError") {
+            return failWith(error.reason, error);
+          }
+          if (mirror !== undefined && isUnpublishedRelease(error)) {
+            return failWith(
+              `${mirror.organization}'s update mirror has no t3@${targetVersion} for this machine.`,
+              error,
+            );
+          }
+          const downloadFailure = [
+            error.httpStatus === undefined ? undefined : `HTTP ${error.httpStatus}`,
+            error.downloadHost === undefined ? undefined : `from ${error.downloadHost}`,
+          ]
+            .filter((part) => part !== undefined)
+            .join(" ");
           return failWith(
-            `${mirror.organization}'s update mirror has no tess@${version} for this machine.`,
+            `Could not prepare t3@${targetVersion} while ${error.step}${downloadFailure ? ` (${downloadFailure})` : ""}.`,
             error,
           );
-        }
-        const downloadFailure = [
-          error.httpStatus === undefined ? undefined : `HTTP ${error.httpStatus}`,
-          error.downloadHost === undefined ? undefined : `from ${error.downloadHost}`,
-        ]
-          .filter((part) => part !== undefined)
-          .join(" ");
-        return failWith(
-          `Could not prepare tess@${version} while ${error.step}${downloadFailure ? ` (${downloadFailure})` : ""}.`,
-          error,
-        );
-      };
-
-      const { paths, resolvedTargetVersion } = yield* prepareRuntime(targetVersion).pipe(
-        Effect.map((installedPaths) => ({
-          paths: installedPaths,
-          resolvedTargetVersion: targetVersion,
-        })),
-        Effect.catch((error) => {
-          // Local or fork desktop builds may advertise an unpublished version; fall back to the
-          // newest published release on the same track from CLI_RELEASE_REPOSITORY.
-          if (
-            mirror === undefined &&
-            usesDefaultReleaseRepository &&
-            !crossesReleaseTrack(packageJson.version, targetVersion) &&
-            isUnpublishedRelease(error)
-          ) {
-            return Effect.gen(function* () {
-              const channel = cliReleaseChannelOf(targetVersion);
-              const latestPublished = yield* resolveLatestPublishedChannelRelease(
-                httpClient,
-                channel,
-                targetVersion,
-              );
-              if (latestPublished === undefined) {
-                return yield* failWith(
-                  `No ${channel} release is published on ${CLI_RELEASE_REPOSITORY} yet (requested tess@${targetVersion}).`,
-                  error,
-                );
-              }
-              if (compareSemverVersions(latestPublished, packageJson.version) <= 0) {
-                return yield* failWith(
-                  `tess@${targetVersion} is not published on ${CLI_RELEASE_REPOSITORY}, and this server is already on the latest ${channel} release (${packageJson.version}).`,
-                  error,
-                );
-              }
-              if (latestPublished === targetVersion) {
-                return yield* failWith(formatPrepareError(targetVersion, error).reason, error);
-              }
-              yield* Effect.logInfo(
-                "Requested server release is unpublished; falling back to latest published release.",
-                {
-                  requestedVersion: targetVersion,
-                  fallbackVersion: latestPublished,
-                  repository: CLI_RELEASE_REPOSITORY,
-                },
-              );
-              const fallbackPaths = yield* prepareRuntime(latestPublished).pipe(
-                Effect.mapError((fallbackError) =>
-                  formatPrepareError(latestPublished, fallbackError),
-                ),
-              );
-              return { paths: fallbackPaths, resolvedTargetVersion: latestPublished };
-            });
-          }
-          return Effect.fail(formatPrepareError(targetVersion, error));
         }),
       );
 
-      if (input.stageOnly === true) {
-        yield* Ref.set(inFlight, false);
-        return { targetVersion: resolvedTargetVersion, method: "boot-service" as const };
+      if (stageOnly) {
+        return { targetVersion, method: "boot-service" as const };
       }
       yield* reportProgress("installing");
       const updateId = yield* Effect.uninterruptible(
-        launcher
-          .requestUpdate({ targetVersion: resolvedTargetVersion, dbPath: serverConfig.dbPath })
-          .pipe(
-            Effect.mapError((error) =>
-              failWith(
-                error._tag === "ServiceLauncherRejectedError"
-                  ? error.reason
-                  : "Could not ask the service launcher to activate the prepared update.",
-                error,
-              ),
+        launcher.requestUpdate({ targetVersion, dbPath: serverConfig.dbPath }).pipe(
+          Effect.mapError((error) =>
+            failWith(
+              error._tag === "ServiceLauncherRejectedError"
+                ? error.reason
+                : "Could not ask the service launcher to activate the prepared update.",
+              error,
             ),
-            // The launcher stops this server next; one from before its serving lock holds nothing
-            // until the new server starts, so this marker is what an SSH launch waits on.
-            Effect.tap(() =>
-              DesktopUpdateMarker.publish(
-                path.join(serverConfig.baseDir, "runtime", DESKTOP_UPDATE_IN_PROGRESS_MARKER_FILE),
-              ).pipe(
-                Effect.provideService(FileSystem.FileSystem, fs),
-                Effect.ignore({ log: true }),
-              ),
-            ),
-            Effect.tap(() => onHandoffAccepted()),
           ),
+          // The launcher stops this server next; one from before its serving lock holds nothing
+          // until the new server starts, so this marker is what an SSH launch waits on.
+          Effect.tap(() =>
+            DesktopUpdateMarker.publish(
+              path.join(serverConfig.baseDir, "runtime", DESKTOP_UPDATE_IN_PROGRESS_MARKER_FILE),
+            ).pipe(Effect.provideService(FileSystem.FileSystem, fs), Effect.ignore({ log: true })),
+          ),
+          Effect.tap(() => onHandoffAccepted()),
+        ),
       );
 
       yield* Effect.logInfo("Server update prepared; handing off to the service launcher.", {
         updateId,
-        targetVersion: resolvedTargetVersion,
+        targetVersion,
         runtimePath: paths.entryPath,
       });
-      return { targetVersion: resolvedTargetVersion, method: "boot-service" as const, updateId };
-    }).pipe(Effect.onError(() => Ref.set(inFlight, false)));
+      return { targetVersion, method: "boot-service" as const, updateId };
+    }).pipe(Effect.onError(() => (stageOnly ? Effect.void : Ref.set(installing, false))));
   });
+
+  const channel = cliReleaseChannelOf(packageJson.version);
+  if (
+    capability === "boot-service" &&
+    launcher.protocol !== undefined &&
+    serverConfig.devUrl === undefined &&
+    channel !== "preview" &&
+    managedUpdateRefusal(policy.document, channel) === undefined
+  ) {
+    let staged: string | undefined;
+    // A refused runtime is deleted, so staging it again would download it every hour.
+    let refused: string | undefined;
+    const stageLatest = Effect.fn("cloud.server_self_update.stage_latest")(function* () {
+      if (yield* Ref.get(installing)) return;
+      const targetVersion = yield* mirror === undefined
+        ? resolveNewestVersion(channel)
+        : resolveMirrorVersion(mirror, channel);
+      if (
+        !isExactServiceVersion(targetVersion) ||
+        targetVersion === refused ||
+        compareExactServiceVersions(targetVersion, staged ?? packageJson.version) <= 0
+      )
+        return;
+      yield* update({ targetVersion, stageOnly: true }).pipe(
+        Effect.tapError((error) =>
+          Effect.sync(() => {
+            if (isPreflightBlocked(error.cause)) refused = targetVersion;
+          }),
+        ),
+      );
+      staged = targetVersion;
+      yield* Effect.logInfo("Server update ready to install.", { targetVersion });
+      // A long-running nightly service can see many releases between restarts.
+      if (!(yield* Ref.get(installing))) {
+        yield* pruneRuntimes({ baseDir: serverConfig.baseDir, managed: true, staged });
+      }
+    });
+    yield* forkParked(
+      stageLatest().pipe(
+        Effect.catch((error) =>
+          Effect.logWarning("Could not stage a server update.", { reason: error.message }),
+        ),
+        Effect.repeat(Schedule.spaced("1 hour")),
+        Effect.delay("1 minute"),
+      ),
+    );
+  }
 
   return ServerSelfUpdate.of({
     update,

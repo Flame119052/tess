@@ -1,12 +1,7 @@
 import { NodeHttpServer } from "@effect/platform-node";
-import {
-  EnvironmentId,
-  type ExecutionEnvironmentDescriptor,
-  OrchestratorMcpFailure,
-} from "@t3tools/contracts";
+import { type ExecutionEnvironmentDescriptor, OrchestratorMcpFailure } from "@t3tools/contracts";
 import { expect, it } from "@effect/vitest";
 import * as Context from "effect/Context";
-import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -33,19 +28,13 @@ import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../mcp/McpToolAccess.ts";
 import * as PeerLinks from "./PeerLinks.ts";
 import * as ServerSettings from "../serverSettings.ts";
-import * as GitHubAppBroker from "../github/GitHubAppBroker.ts";
 import {
   descriptorOf,
   layerLinkingEnvironment,
-  linkTo,
   servePeer,
   type ServedPeer,
 } from "./PeerLinks.testkit.ts";
 import * as PeerMcpClient from "./PeerMcpClient.ts";
-// oxlint-disable-next-line effecttsgo/node-builtin-import -- The listener uses a deliberately untrusted TLS certificate.
-import * as NodeHttps from "node:https";
-// oxlint-disable-next-line effecttsgo/node-builtin-import -- Loads the certificate bytes synchronously for the Node HTTPS fixture.
-import * as NodeFS from "node:fs";
 import * as PeerNameLookup from "./PeerNameLookup.ts";
 
 /** What B's probe saw: the calling client and the modes it may start work with. */
@@ -93,16 +82,14 @@ const serveB = (descriptor: ExecutionEnvironmentDescriptor) =>
 const makeA = (
   descriptor: ExecutionEnvironmentDescriptor,
   secrets?: typeof ServerSecretStore.layer,
-  httpClientLayer?: Layer.Layer<HttpClient.HttpClient>,
 ) =>
-  layerLinkingEnvironment(descriptor, secrets, undefined, undefined, httpClientLayer).pipe(
+  layerLinkingEnvironment(descriptor, secrets).pipe(
     Layer.build,
     Effect.map((context) => ({
       links: Context.get(context, PeerLinks.PeerLinks),
       peer: Context.get(context, PeerMcpClient.PeerMcpClient),
       sql: Context.get(context, SqlClient.SqlClient),
       settings: Context.get(context, ServerSettings.ServerSettingsService),
-      broker: Context.get(context, GitHubAppBroker.GitHubAppBroker),
     })),
   );
 
@@ -158,7 +145,7 @@ it.effect("links with a pairing code, and the peer holds its agents to the limit
       });
       // B lists the link under A's name, where it can be revoked.
       expect((yield* linkedSessions(b)).map((session) => session.client.label)).toEqual([
-        "Tess · Laptop",
+        "T3 Code · Laptop",
       ]);
       expect(
         (yield* a.links.list).map(({ environmentId, status }) => [environmentId, status]),
@@ -167,12 +154,20 @@ it.effect("links with a pairing code, and the peer holds its agents to the limit
       // The caller's limits narrow the link's access; they never widen it.
       expect(
         yield* probe(a, { runtimeMode: "approval-required", interactionMode: "plan" }),
-      ).toEqual({ caller: "Tess · Laptop", modes: "approval-required/plan" });
-      expect(yield* probe(a)).toEqual({ caller: "Tess · Laptop", modes: "auto/default" });
+      ).toEqual({ caller: "T3 Code · Laptop", modes: "approval-required/plan" });
+      expect(yield* probe(a)).toEqual({ caller: "T3 Code · Laptop", modes: "auto/default" });
 
       // A refusal keeps the peer's reason.
       const notFound = yield* probe(a, undefined, "refuse").pipe(Effect.flip);
       expect(notFound).toMatchObject({ code: "thread_not_found", message: "No such thread." });
+
+      // Linking again ends the session it replaces on B.
+      const again = yield* b.auth.issuePairingCredential({
+        access: "read-only",
+        purpose: "peer-link",
+      });
+      yield* a.links.link({ url: b.url, pairingCode: again.credential, access: "read-only" });
+      expect(yield* linkedSessions(b)).toHaveLength(1);
 
       // Unlinking ends the session on B too, instead of leaving a live credential behind.
       expect(yield* a.links.unlink(box.environmentId)).toEqual({ removed: true, endedThere: true });
@@ -191,425 +186,6 @@ it.effect("links with a pairing code, and the peer holds its agents to the limit
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
-it.effect("unlinks only the exact link an expected instant names", () =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const b = yield* serveB(box);
-      const a = yield* makeA(laptop);
-      const pairing = yield* b.auth.issuePairingCredential({
-        access: "auto",
-        purpose: "peer-link",
-      });
-      const linked = yield* a.links.link({
-        url: b.url,
-        pairingCode: pairing.credential,
-        access: "auto",
-      });
-
-      // A link replaced after the caller read it is not the one it meant to remove.
-      expect(
-        yield* a.links.unlink(box.environmentId, {
-          expectedLinkedAt: DateTime.add(linked.linkedAt, { seconds: 1 }),
-          recordRemoval: false,
-        }),
-      ).toEqual({ removed: false, endedThere: false });
-      expect(yield* a.links.storedLinks).toHaveLength(1);
-
-      expect(
-        yield* a.links.unlink(box.environmentId, {
-          expectedLinkedAt: linked.linkedAt,
-          recordRemoval: false,
-        }),
-      ).toEqual({ removed: true, endedThere: true });
-      expect(yield* a.links.storedLinks).toEqual([]);
-    }),
-  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
-);
-
-it.effect("records a per-machine provider login sync choice that survives relisting", () =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const b = yield* serveB(box);
-      const a = yield* makeA(laptop);
-      const pairing = yield* b.auth.issuePairingCredential({
-        access: "full-access",
-        purpose: "peer-link",
-      });
-      const linked = yield* a.links.link({
-        url: b.url,
-        pairingCode: pairing.credential,
-        access: "full-access",
-      });
-      expect(linked.providerLoginSync).toBe(false);
-      expect(linked.providerLoginSyncInherited).toBe(true);
-      expect((yield* a.links.storedLinks)[0]?.providerLoginSync).toBe(false);
-
-      const off = yield* a.links.setProviderLoginSync(box.environmentId, false);
-      expect(off.providerLoginSync).toBe(false);
-      expect(off.providerLoginSyncInherited).toBeUndefined();
-      expect((yield* a.links.storedLinks)[0]?.providerLoginSyncInherited).toBeUndefined();
-      expect((yield* a.links.storedLinks)[0]?.providerLoginSync).toBe(false);
-      expect((yield* a.links.list)[0]?.providerLoginSync).toBe(false);
-
-      const on = yield* a.links.setProviderLoginSync(box.environmentId, true);
-      expect(on.providerLoginSync).toBe(true);
-      expect((yield* a.links.list)[0]?.providerLoginSync).toBe(true);
-
-      yield* a.settings.updateSettings({ linkedEnvironmentsEnabled: false });
-      expect(
-        (yield* a.links.setProviderLoginSync(box.environmentId, false)).providerLoginSync,
-      ).toBe(false);
-      const disabled = yield* a.links
-        .setProviderLoginSync(box.environmentId, true)
-        .pipe(Effect.flip);
-      expect(disabled.reason).toBe("disabled");
-      yield* a.settings.updateSettings({ linkedEnvironmentsEnabled: true });
-      yield* a.links.setProviderLoginSync(box.environmentId, true);
-
-      yield* a.links.requireRelink(box.environmentId);
-      expect((yield* a.links.list)[0]).toMatchObject({ status: "expired", relinkRequired: true });
-      expect(
-        (yield* a.links.setProviderLoginSync(box.environmentId, false)).providerLoginSync,
-      ).toBe(false);
-      const invalid = yield* a.links
-        .setProviderLoginSync(box.environmentId, true)
-        .pipe(Effect.flip);
-      expect(invalid.reason).toBe("expired");
-      expect((yield* a.links.storedLinks)[0]?.providerLoginSync).toBe(false);
-      yield* TestClock.adjust(Duration.seconds(1));
-      const reconnect = yield* b.auth.issuePairingCredential({
-        access: "full-access",
-        purpose: "peer-link",
-      });
-      const renewed = yield* a.links.link({
-        url: b.url,
-        pairingCode: reconnect.credential,
-        access: linked.access,
-        expectedEnvironmentId: linked.environmentId,
-        renewLinkedAt: linked.linkedAt,
-      });
-      expect(renewed.providerLoginSync).toBe(false);
-      const staleEnable = yield* a.links
-        .setProviderLoginSync(box.environmentId, true, linked.linkedAt)
-        .pipe(Effect.flip);
-      expect(staleEnable.reason).toBe("pairing_rejected");
-      expect((yield* a.links.storedLinks)[0]?.providerLoginSync).toBe(false);
-      yield* a.links.setProviderLoginSync(box.environmentId, true, renewed.linkedAt);
-      const staleDisable = yield* a.links
-        .setProviderLoginSync(box.environmentId, false, linked.linkedAt)
-        .pipe(Effect.flip);
-      expect(staleDisable.reason).toBe("pairing_rejected");
-      expect((yield* a.links.storedLinks)[0]?.providerLoginSync).toBe(true);
-      yield* TestClock.adjust(Duration.days(31));
-      expect(
-        (yield* a.links.setProviderLoginSync(box.environmentId, false)).providerLoginSync,
-      ).toBe(false);
-      const elapsed = yield* a.links
-        .setProviderLoginSync(box.environmentId, true)
-        .pipe(Effect.flip);
-      expect(elapsed.reason).toBe("expired");
-
-      const unknown = yield* a.links
-        .setProviderLoginSync(EnvironmentId.make("environment-missing"), false)
-        .pipe(Effect.flip);
-      expect(unknown.reason).toBe("unknown_link");
-    }),
-  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
-);
-
-it.effect("distinguishes a new pairing from replacing a previously paired link", () =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const b = yield* serveB(box);
-      const a = yield* makeA(laptop);
-      const pair = Effect.gen(function* () {
-        return yield* a.links.linkUnlessLinked({
-          url: b.url,
-          pairingCode: (yield* b.auth.issuePairingCredential()).credential,
-          access: "auto",
-          expectedEnvironmentId: box.environmentId,
-        });
-      });
-      const first = yield* pair;
-      expect(first.alreadyLinked).toBe(false);
-      expect(first.replacedLinkedAt).toBeUndefined();
-      yield* a.links.requireRelink(box.environmentId);
-      const next = yield* pair;
-      expect(next.alreadyLinked).toBe(false);
-      expect(next.replacedLinkedAt).toBe(DateTime.formatIso(first.link.linkedAt));
-    }),
-  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
-);
-
-it.effect("reconnect requires the original expired link, addresses and access", () =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const b = yield* serveB(box);
-      const a = yield* makeA(laptop);
-      const linked = yield* a.links.link({
-        url: b.url,
-        pairingCode: (yield* b.auth.issuePairingCredential()).credential,
-        access: "auto",
-      });
-      yield* a.links.requireRelink(linked.environmentId);
-      const renewal = {
-        url: b.url,
-        pairingCode: (yield* b.auth.issuePairingCredential()).credential,
-        access: linked.access,
-        expectedEnvironmentId: linked.environmentId,
-        renewLinkedAt: linked.linkedAt,
-      };
-      const elevated = yield* b.auth.issuePairingCredential({
-        purpose: "peer-link",
-        access: "full-access",
-      });
-      for (const attempt of [
-        { ...renewal, access: "full-access" as const, pairingCode: elevated.credential },
-        { ...renewal, renewLinkedAt: DateTime.add(linked.linkedAt, { seconds: 1 }) },
-        { ...renewal, alternateUrls: ["https://not-saved.invalid"] },
-      ]) {
-        const denied = yield* a.links.link(attempt).pipe(Effect.flip);
-        expect(denied.reason).toBe("pairing_rejected");
-      }
-      expect(yield* linkedSessions(b)).toHaveLength(1);
-      yield* TestClock.adjust(Duration.seconds(1));
-      const renewed = yield* a.links.link(renewal);
-      expect(renewed).toMatchObject({
-        environmentId: linked.environmentId,
-        access: "auto",
-        providerLoginSync: false,
-      });
-      expect((yield* a.links.list)[0]?.status).toBe("reachable");
-      // A refusal in flight from the old grant must not expire the renewal that replaced it.
-      yield* a.links.requireRelink(linked.environmentId, { expectedLinkedAt: linked.linkedAt });
-      expect((yield* a.links.list)[0]?.status).toBe("reachable");
-
-      // Nor may that late call write the replacement's health or expiry. The
-      // replacement's own outcomes still write, so the guard does not hide new state.
-      const lateExpiry = DateTime.add(renewed.expiresAt, { days: 1 });
-      yield* a.links.recordOutcome(
-        linked.environmentId,
-        { error: "current refusal" },
-        { expectedLinkedAt: renewed.linkedAt },
-      );
-      expect((yield* a.links.list)[0]?.lastError).toBe("current refusal");
-      yield* a.links.recordOutcome(
-        linked.environmentId,
-        { error: "late refusal" },
-        { expectedLinkedAt: linked.linkedAt },
-      );
-      yield* a.links.recordOutcome(
-        linked.environmentId,
-        { error: null },
-        { expectedLinkedAt: linked.linkedAt },
-      );
-      yield* a.links.recordExpiry(linked.environmentId, lateExpiry, {
-        expectedLinkedAt: linked.linkedAt,
-      });
-      expect((yield* a.links.list)[0]?.lastError).toBe("current refusal");
-      expect(DateTime.toEpochMillis((yield* a.links.list)[0]!.expiresAt)).toBe(
-        DateTime.toEpochMillis(renewed.expiresAt),
-      );
-      yield* a.links.recordOutcome(
-        linked.environmentId,
-        { error: null },
-        { expectedLinkedAt: renewed.linkedAt },
-      );
-      yield* a.links.recordExpiry(linked.environmentId, lateExpiry, {
-        expectedLinkedAt: renewed.linkedAt,
-      });
-      expect((yield* a.links.list)[0]).toMatchObject({ lastError: null });
-      expect((yield* a.links.list)[0]?.lastReachedAt).not.toBeNull();
-      expect(DateTime.toEpochMillis((yield* a.links.list)[0]!.expiresAt)).toBe(
-        DateTime.toEpochMillis(lateExpiry),
-      );
-      const again = yield* a.links
-        .link({ ...renewal, pairingCode: (yield* b.auth.issuePairingCredential()).credential })
-        .pipe(Effect.flip);
-      expect(again.reason).toBe("pairing_rejected");
-    }),
-  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
-);
-
-it.effect("keeps the renewed link green when the previous call finishes late", () =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const b = yield* serveB(box);
-      const paused = yield* Deferred.make<void>();
-      const resume = yield* Deferred.make<void>();
-      const delayed = Layer.effect(
-        HttpClient.HttpClient,
-        Effect.gen(function* () {
-          const client = yield* HttpClient.HttpClient;
-          return HttpClient.tap(client, (response) =>
-            response.status === 401
-              ? Deferred.succeed(paused, undefined).pipe(Effect.andThen(Deferred.await(resume)))
-              : Effect.void,
-          );
-        }),
-      ).pipe(Layer.provide(FetchHttpClient.layer));
-      const a = yield* makeA(laptop, undefined, delayed);
-      const first = yield* linkTo(a.links, b, "full-access");
-      yield* a.links.setProviderLoginSync(first.environmentId, true);
-      yield* probe(a);
-      const [session] = yield* linkedSessions(b);
-      yield* b.auth.revokeSession(session!.sessionId);
-      const inFlight = yield* probe(a).pipe(Effect.flip, Effect.forkScoped);
-      yield* Deferred.await(paused);
-      yield* a.links.requireRelink(first.environmentId, { expectedLinkedAt: first.linkedAt });
-      yield* TestClock.adjust(Duration.seconds(1));
-      const replacement = yield* a.links.link({
-        url: b.url,
-        pairingCode: (yield* b.auth.issuePairingCredential({
-          access: first.access,
-          purpose: "peer-link",
-        })).credential,
-        expectedEnvironmentId: first.environmentId,
-        renewLinkedAt: first.linkedAt,
-        access: first.access,
-      });
-      expect(DateTime.toEpochMillis(replacement.linkedAt)).toBeGreaterThan(
-        DateTime.toEpochMillis(first.linkedAt),
-      );
-      yield* probe(a);
-      expect((yield* a.links.list)[0]?.lastError).toBeNull();
-      yield* Deferred.succeed(resume, undefined);
-      expect((yield* Fiber.join(inFlight)).code).toBe("capability_denied");
-      const final = (yield* a.links.list)[0];
-      expect(final?.status).toBe("reachable");
-      expect(final?.lastError).toBeNull();
-      expect(final?.providerLoginSync).toBe(true);
-
-      // Revoking the replacement grant still takes effect immediately and is not swallowed.
-      const [replacementSession] = yield* linkedSessions(b);
-      yield* b.auth.revokeSession(replacementSession!.sessionId);
-      const revoked = yield* probe(a).pipe(Effect.flip);
-      expect(revoked.code).toBe("capability_denied");
-      expect((yield* a.links.list)[0]).toMatchObject({
-        status: "expired",
-        relinkRequired: true,
-      });
-    }),
-  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
-);
-
-it.effect("clears provider login sync when replacing a full-access link with lower access", () =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const b = yield* serveB(box);
-      const a = yield* makeA(laptop);
-      const first = yield* linkTo(a.links, b, "full-access");
-      yield* a.links.setProviderLoginSync(first.environmentId, true);
-      expect((yield* a.links.list)[0]?.providerLoginSync).toBe(true);
-
-      const pairing = yield* b.auth.issuePairingCredential({
-        access: "auto",
-        purpose: "peer-link",
-      });
-      const downgraded = yield* a.links.link({
-        url: b.url,
-        pairingCode: pairing.credential,
-        access: "auto",
-      });
-      expect(downgraded.access).toBe("auto");
-      expect(downgraded.providerLoginSync).toBe(false);
-      expect((yield* a.links.list)[0]?.providerLoginSync).toBe(false);
-      expect((yield* a.links.storedLinks)[0]?.providerLoginSync).toBe(false);
-    }),
-  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
-);
-
-it.effect("keeps the renewed link green when the previous peer version answers late", () =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const b = yield* serveB(box);
-      const paused = yield* Deferred.make<void>();
-      const resume = yield* Deferred.make<void>();
-      let stallNext = false;
-      const delayed = Layer.effect(
-        HttpClient.HttpClient,
-        Effect.gen(function* () {
-          const client = yield* HttpClient.HttpClient;
-          return HttpClient.tap(client, () =>
-            stallNext
-              ? Deferred.succeed(paused, undefined).pipe(Effect.andThen(Deferred.await(resume)))
-              : Effect.void,
-          );
-        }),
-      ).pipe(Layer.provide(FetchHttpClient.layer));
-      const a = yield* makeA(laptop, undefined, delayed);
-      const first = yield* linkTo(a.links, b);
-      yield* probe(a);
-      yield* Ref.set(b.descriptor, descriptorOf("environment-box", "Box", { linkFence: false }));
-      stallNext = true;
-      const inFlight = yield* probe(a).pipe(Effect.flip, Effect.forkScoped);
-      yield* Deferred.await(paused);
-      stallNext = false;
-      yield* Ref.set(b.descriptor, box);
-      yield* a.links.requireRelink(first.environmentId, { expectedLinkedAt: first.linkedAt });
-      yield* TestClock.adjust(Duration.seconds(1));
-      const replacement = yield* a.links.link({
-        url: b.url,
-        pairingCode: (yield* b.auth.issuePairingCredential()).credential,
-        expectedEnvironmentId: first.environmentId,
-        renewLinkedAt: first.linkedAt,
-        access: first.access,
-      });
-      expect(DateTime.toEpochMillis(replacement.linkedAt)).toBeGreaterThan(
-        DateTime.toEpochMillis(first.linkedAt),
-      );
-      yield* probe(a);
-      expect((yield* a.links.list)[0]?.lastError).toBeNull();
-      yield* Deferred.succeed(resume, undefined);
-      expect((yield* Fiber.join(inFlight)).message).toContain(
-        "cannot keep a linked agent's limits",
-      );
-      const final = (yield* a.links.list)[0];
-      expect(final?.status).toBe("reachable");
-      expect(final?.lastError).toBeNull();
-
-      // The same failure from the replacement still explains what is wrong now.
-      yield* Ref.set(b.descriptor, descriptorOf("environment-box", "Box", { linkFence: false }));
-      expect((yield* probe(a).pipe(Effect.flip)).message).toContain(
-        "cannot keep a linked agent's limits",
-      );
-      expect((yield* a.links.list)[0]?.lastError).toContain("cannot keep a linked agent's limits");
-    }),
-  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
-);
-
-it.effect("starts a link another machine introduced with provider sign-ins off", () =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const b = yield* serveB(box);
-      const a = yield* makeA(laptop);
-      const pairing = yield* b.auth.issuePairingCredential({
-        access: "full-access",
-        purpose: "peer-link",
-      });
-      const introduced = yield* a.links.link(
-        { url: b.url, pairingCode: pairing.credential, access: "full-access" },
-        { autoViaEnvironmentId: EnvironmentId.make("environment-mac"), autoViaLabel: "Mac" },
-      );
-      expect(introduced.providerLoginSync).toBe(false);
-      expect((yield* a.links.storedLinks)[0]?.providerLoginSync).toBe(false);
-
-      yield* a.links.setProviderLoginSync(box.environmentId, true);
-      const again = yield* b.auth.issuePairingCredential({
-        access: "full-access",
-        purpose: "peer-link",
-      });
-      const relinked = yield* a.links.link({
-        url: b.url,
-        pairingCode: again.credential,
-        access: "full-access",
-      });
-      expect(relinked.providerLoginSync).toBe(true);
-      expect((yield* a.links.storedLinks)[0]?.providerLoginSync).toBe(true);
-    }),
-  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
-);
-
 it.effect("the peer names a linked environment by its current name after it is renamed", () =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -624,55 +200,10 @@ it.effect("the peer names a linked environment by its current name after it is r
         })).credential,
         access: "auto",
       });
-      expect((yield* probe(a)).caller).toBe("Tess · Laptop");
+      expect((yield* probe(a)).caller).toBe("T3 Code · Laptop");
 
       renamable.label = "Desk";
-      expect((yield* probe(a)).caller).toBe("Tess · Desk");
-    }),
-  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
-);
-
-it.effect("unlinking a peer revokes its GitHub token grant", () =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const b = yield* serveB(box);
-      const a = yield* makeA(laptop);
-      yield* linkTo(a.links, b);
-      yield* a.broker.allow(box.environmentId);
-
-      expect(yield* a.links.unlink(box.environmentId)).toEqual({
-        removed: true,
-        endedThere: true,
-      });
-      const issued = yield* a.broker.issue(box.environmentId).pipe(Effect.flip);
-      expect(issued.reason).toBe("revoked");
-    }),
-  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
-);
-
-it.effect("onboarding turns Linked environments on, and a link waits while it is off", () =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const b = yield* serveB(box);
-      const a = yield* makeA(laptop);
-      const pairing = yield* b.auth.issuePairingCredential();
-      yield* a.settings.updateSettings({ linkedEnvironmentsEnabled: false });
-      yield* b.settings.updateSettings({ linkedEnvironmentsEnabled: false });
-      // Onboarding turns the lab on at both ends instead of refusing the new machine.
-      yield* a.links.link({ url: b.url, pairingCode: pairing.credential, access: "auto" });
-      expect(yield* a.settings.getSettings).toMatchObject({ linkedEnvironmentsEnabled: true });
-      expect(yield* b.settings.getSettings).toMatchObject({ linkedEnvironmentsEnabled: true });
-      expect((yield* linkedSessions(b)).map((session) => session.client.label)).toEqual([
-        "Tess · Laptop",
-      ]);
-
-      yield* b.settings.updateSettings({ linkedEnvironmentsEnabled: false });
-      // Not final, so a task already running there picks up again once it is back on.
-      const waiting = yield* probe(a).pipe(Effect.flip);
-      expect(waiting.code).toBe("orchestration_error");
-      expect(waiting.message).toContain("has Linked environments turned off");
-      yield* b.settings.updateSettings({ linkedEnvironmentsEnabled: true });
-      expect(yield* probe(a)).toEqual({ caller: "Tess · Laptop", modes: "auto/default" });
+      expect((yield* probe(a)).caller).toBe("T3 Code · Desk");
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
@@ -756,79 +287,31 @@ it.effect("never sends a link's token to an address that stops answering as that
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
-it.effect(
-  "lists a peer asleep at every address as unreachable, and slow only if it answered lately",
-  () =>
-    Effect.scoped(
-      Effect.gen(function* () {
-        const b = yield* serveB(box);
-        // Another address of the same machine, asleep too.
-        const wake = yield* Deferred.make<void>();
-        const elsewhere = yield* serveRaw(() =>
-          Deferred.await(wake).pipe(Effect.as(HttpServerResponse.empty({ status: 503 }))),
-        );
-        yield* Effect.addFinalizer(() => Deferred.succeed(wake, undefined));
-        const a = yield* makeA(laptop);
-        const pairing = yield* b.auth.issuePairingCredential();
-        yield* a.links.link({
-          url: b.url,
-          alternateUrls: [elsewhere],
-          pairingCode: pairing.credential,
-          access: "auto",
-        });
-
-        yield* Ref.set(b.asleep, true);
-        const listing = yield* a.links.list.pipe(Effect.forkScoped);
-        yield* Queue.take(b.unanswered);
-        yield* TestClock.adjust(Duration.seconds(3));
-        const listed = yield* Fiber.join(listing);
-        expect(listed.map((link) => link.status)).toEqual(["unreachable"]);
-        // It answered when it was linked a moment ago, so it is only slow.
-        expect(listed.map((link) => link.slow)).toEqual([true]);
-
-        // A machine silent for an hour is switched off, not slow.
-        const anHourAgo = DateTime.subtract(yield* DateTime.now, { hours: 1 });
-        yield* a.sql`UPDATE peer_environment_links SET last_reached_at = ${DateTime.formatIso(anHourAgo)}`;
-        const relisting = yield* a.links.list.pipe(Effect.forkScoped);
-        yield* Queue.take(b.unanswered);
-        yield* TestClock.adjust(Duration.seconds(3));
-        const relisted = yield* Fiber.join(relisting);
-        expect(relisted.map((link) => [link.status, link.slow])).toEqual([
-          ["unreachable", undefined],
-        ]);
-      }),
-    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
-);
-
-it.effect("lists a tailnet peer that answers after 4 seconds as reachable", () =>
+it.effect("lists a peer asleep at every address as unreachable within one probe budget", () =>
   Effect.scoped(
     Effect.gen(function* () {
       const b = yield* serveB(box);
-      const port = new URL(b.url).port;
-      const tailnet = `http://fixture.tailnet.ts.net:${port}`;
-      const a = yield* makeA(laptop).pipe(
-        Effect.provideService(PeerNameLookup.Resolver, {
-          concurrent: 32,
-          lookup: () => Promise.resolve(LOOPBACK),
-        }),
+      // Another address of the same machine, asleep too.
+      const wake = yield* Deferred.make<void>();
+      const elsewhere = yield* serveRaw(() =>
+        Deferred.await(wake).pipe(Effect.as(HttpServerResponse.empty({ status: 503 }))),
       );
+      yield* Effect.addFinalizer(() => Deferred.succeed(wake, undefined));
+      const a = yield* makeA(laptop);
       const pairing = yield* b.auth.issuePairingCredential();
       yield* a.links.link({
         url: b.url,
+        alternateUrls: [elsewhere],
         pairingCode: pairing.credential,
         access: "auto",
       });
-      yield* a.sql`
-        UPDATE peer_environment_links
-        SET urls_json = ${JSON.stringify([tailnet])}
-        WHERE environment_id = ${box.environmentId}
-      `;
-      yield* Ref.set(b.descriptorDelay, Duration.seconds(4));
+
+      yield* Ref.set(b.asleep, true);
       const listing = yield* a.links.list.pipe(Effect.forkScoped);
-      yield* Queue.take(b.descriptorHeld);
-      yield* TestClock.adjust(Duration.seconds(4));
+      yield* Queue.take(b.unanswered);
+      yield* TestClock.adjust(Duration.seconds(3));
       const listed = yield* Fiber.join(listing);
-      expect(listed.map((link) => link.status)).toEqual(["reachable"]);
+      expect(listed.map((link) => link.status)).toEqual(["unreachable"]);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
@@ -1004,44 +487,6 @@ it.effect("resolves a link at its answering address without waiting out a sleepi
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
-it.effect("a link the peer refuses as too old shows expired until it is linked again", () =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const b = yield* serveB(box);
-      const a = yield* makeA(laptop);
-      const link = () =>
-        b.auth
-          .issuePairingCredential()
-          .pipe(
-            Effect.flatMap((pairing) =>
-              a.links.link({ url: b.url, pairingCode: pairing.credential, access: "auto" }),
-            ),
-          );
-      const environmentId = (yield* link()).environmentId;
-      expect((yield* a.links.list).map((entry) => entry.status)).toEqual(["reachable"]);
-
-      const limited = yield* a.links.setProviderLoginSync(environmentId, true).pipe(Effect.flip);
-      expect(limited.reason).toBe("pairing_rejected");
-      expect((yield* a.links.storedLinks)[0]?.providerLoginSync).toBe(false);
-
-      yield* a.links.requireRelink(environmentId);
-      expect((yield* a.links.list)[0]).toMatchObject({ status: "expired", relinkRequired: true });
-
-      yield* link();
-      const [renewed] = yield* a.links.list;
-      expect(renewed?.status).toBe("reachable");
-      expect(renewed?.relinkRequired).toBeUndefined();
-
-      yield* TestClock.adjust(Duration.days(31));
-      const [expired] = yield* a.links.list;
-      expect(expired?.status).toBe("expired");
-      expect(expired?.relinkRequired).toBeUndefined();
-      const invalid = yield* a.links.setProviderLoginSync(environmentId, true).pipe(Effect.flip);
-      expect(invalid.reason).toBe("expired");
-    }),
-  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
-);
-
 it.effect("tells the agent to link again once the peer revokes the link or it expires", () =>
   Effect.scoped(
     Effect.gen(function* () {
@@ -1056,10 +501,6 @@ it.effect("tells the agent to link again once the peer revokes the link or it ex
       const revoked = yield* probe(a).pipe(Effect.flip);
       expect(revoked.code).toBe("capability_denied");
       expect(revoked.message).toContain("revoked there");
-      expect((yield* a.links.list)[0]).toMatchObject({
-        status: "expired",
-        relinkRequired: true,
-      });
 
       yield* a.links.link({
         url: b.url,
@@ -1204,147 +645,3 @@ it.effect(
       }),
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
-
-it.effect("linking a picked machine that answers nowhere names it and links nothing", () =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const impostor = yield* serveApart(descriptorOf("environment-impostor", "Impostor"));
-      const a = yield* makeA(laptop);
-      const failed = yield* a.links
-        .link({
-          url: impostor.url,
-          alternateUrls: ["http://192.168.1.20:3773"],
-          pairingCode: "unused",
-          access: "auto",
-          expectedEnvironmentId: box.environmentId,
-          expectedLabel: "Box",
-        })
-        .pipe(Effect.flip);
-      expect(failed.reason).toBe("unreachable");
-      expect(failed.answeredAs).toBe("Impostor");
-      expect(failed.message).toBe(
-        `This environment could not reach Box: ${new URL(impostor.url).origin} answered as another environment, Impostor. http://192.168.1.20:3773 is plain http, which would send the link's credentials unencrypted. Use its https address, or its Tailscale address.`,
-      );
-      expect(yield* a.links.list).toEqual([]);
-      expect(yield* linkedSessions(impostor)).toEqual([]);
-
-      // Every address refused: the message says why.
-      const refused = yield* a.links
-        .link({
-          url: "http://192.168.1.20:3773",
-          pairingCode: "unused",
-          access: "auto",
-          expectedEnvironmentId: box.environmentId,
-          expectedLabel: "Box",
-        })
-        .pipe(Effect.flip);
-      expect(refused.message).toContain("could not reach Box");
-      expect(refused.message).toContain("plain http");
-    }),
-  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
-);
-
-it.live("linking an address with nothing listening says so, unlike one that is not T3 Code", () =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      // Any test worker can reuse a closed ephemeral port; port 2 is privileged and outside that range.
-      const closed = "http://127.0.0.1:2";
-      const notT3 = yield* serveRaw(() =>
-        Effect.succeed(
-          HttpServerResponse.text("<h1>Not Found</h1>", { status: 404, contentType: "text/html" }),
-        ),
-      );
-      const a = yield* makeA(laptop);
-      const linking = (url: string) =>
-        a.links.link({ url, pairingCode: "unused", access: "auto" }).pipe(Effect.flip);
-      expect((yield* linking(closed)).message).toBe(`${closed} did not answer (ECONNREFUSED).`);
-      expect((yield* linking(notT3)).message).toBe(
-        `${notT3} answered, but not as a Tess environment this version understands.`,
-      );
-      expect(yield* a.links.list).toEqual([]);
-    }),
-  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
-);
-
-/** An https listener whose certificate this machine does not trust. */
-const serveUntrusted = Layer.build(
-  Layer.fresh(
-    NodeHttpServer.layerServer(
-      () =>
-        NodeHttps.createServer({
-          key: NodeFS.readFileSync(new URL("./fixtures/localhost-key.pem", import.meta.url)),
-          cert: NodeFS.readFileSync(new URL("./fixtures/localhost-cert.pem", import.meta.url)),
-        }),
-      { port: 0, host: "127.0.0.1" },
-    ),
-  ),
-).pipe(
-  Effect.map((server) => {
-    const address = Context.get(server, HttpServer.HttpServer).address;
-    if (address._tag === "UnixPathAddress") throw new Error("expected a TCP address");
-    return `https://127.0.0.1:${address.port}`;
-  }),
-);
-
-it.effect("removes a stale loopback route after a peer answers elsewhere", () =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const b = yield* serveB(box);
-      const a = yield* makeA(laptop);
-      const pairing = yield* b.auth.issuePairingCredential();
-      yield* a.links.link({ url: b.url, pairingCode: pairing.credential, access: "auto" });
-      const stale = "http://localhost:3775";
-      yield* a.sql`UPDATE peer_environment_links SET urls_json = ${JSON.stringify([stale, b.url])} WHERE environment_id = ${box.environmentId}`;
-      const links = yield* a.links.list;
-      expect(links[0]?.status).toBe("reachable");
-      expect(Option.getOrThrow(yield* a.links.get(box.environmentId)).urls).toEqual([b.url]);
-    }),
-  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
-);
-
-it.effect("names an untrusted certificate instead of calling the peer something else", () =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const untrusted = yield* serveUntrusted;
-      const a = yield* makeA(laptop);
-      const failed = yield* a.links
-        .link({ url: untrusted, pairingCode: "unused", access: "auto" })
-        .pipe(Effect.flip);
-      expect(failed.reason).toBe("unreachable");
-      expect(failed.message).toContain("certificate this machine rejected");
-      expect(failed.message).toContain("DEPTH_ZERO_SELF_SIGNED_CERT");
-      expect(yield* a.links.list).toEqual([]);
-
-      // A stored link tries its next address past an untrusted one.
-      const b = yield* serveB(box);
-      const pairing = yield* b.auth.issuePairingCredential();
-      yield* a.links.link({ url: b.url, pairingCode: pairing.credential, access: "auto" });
-      yield* a.sql`
-        UPDATE peer_environment_links
-        SET urls_json = ${JSON.stringify([untrusted, b.url])}
-        WHERE environment_id = ${box.environmentId}
-      `;
-      expect((yield* a.links.resolve(box.environmentId)).url).toBe(b.url);
-      expect((yield* a.links.list).map((link) => link.status)).toEqual(["reachable"]);
-    }),
-  ).pipe(Effect.provide(NodeHttpServer.layerTest)),
-);
-
-it("reads Node's TLS verification code from anywhere in a cause chain", () => {
-  for (const code of [
-    "DEPTH_ZERO_SELF_SIGNED_CERT",
-    "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
-    "CERT_HAS_EXPIRED",
-    "ERR_TLS_CERT_ALTNAME_INVALID",
-    "HOSTNAME_MISMATCH",
-    "INVALID_CA",
-    "INVALID_PURPOSE",
-    "PATH_LENGTH_EXCEEDED",
-  ]) {
-    expect(PeerLinks.certificateErrorCode({ code })).toBe(code);
-  }
-  const wrapped = { message: "fetch failed", cause: { cause: { code: "INVALID_CA" } } };
-  expect(PeerLinks.certificateErrorCode(wrapped)).toBe("INVALID_CA");
-  expect(PeerLinks.certificateErrorCode({ cause: { code: "ECONNREFUSED" } })).toBeUndefined();
-  expect(PeerLinks.certificateErrorCode(new Error("timed out"))).toBeUndefined();
-});

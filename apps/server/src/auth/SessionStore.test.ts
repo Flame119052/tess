@@ -226,66 +226,6 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("SessionStore.lay
     }).pipe(Effect.scoped, Effect.provide(Layer.merge(layerSessionStore(), TestClock.layer()))),
   );
 
-  it.effect(
-    "keeps a renewable session alive across two expiry/renewal cycles over sleep, then closes on revocation",
-    () =>
-      Effect.gen(function* () {
-        const sessions = yield* SessionStore.SessionStore;
-        const renewable = { ttl: Duration.hours(1), renewalWindow: Duration.days(30) };
-        const client = yield* sessions.issue({ ...relaySessionInput, ...renewable });
-        const invalidated = yield* Deferred.make<void>();
-        const watcher = yield* sessions
-          .awaitInvalidation(client.sessionId, relaySessionInput.proofKeyThumbprint)
-          .pipe(
-            Effect.andThen(Deferred.succeed(invalidated, undefined)),
-            Effect.forkScoped({ startImmediately: true }),
-          );
-
-        yield* TestClock.adjust(Duration.days(20));
-        expect((yield* Effect.flip(sessions.verify(client.token)))._tag).toBe(
-          "SessionTokenExpiredError",
-        );
-        const firstRenewal = yield* sessions.renew(client.token, {
-          proofKeyThumbprint: relaySessionInput.proofKeyThumbprint,
-          consumeProof: Effect.void,
-          ...renewable,
-        });
-        expect((yield* sessions.verify(firstRenewal.token)).sessionId).toBe(client.sessionId);
-
-        yield* TestClock.adjust(Duration.days(20));
-        expect(yield* Deferred.isDone(invalidated)).toBe(false);
-        expect((yield* Effect.flip(sessions.verify(firstRenewal.token)))._tag).toBe(
-          "SessionTokenExpiredError",
-        );
-        const secondRenewal = yield* sessions.renew(firstRenewal.token, {
-          proofKeyThumbprint: relaySessionInput.proofKeyThumbprint,
-          consumeProof: Effect.void,
-          ...renewable,
-        });
-        expect((yield* sessions.verify(secondRenewal.token)).sessionId).toBe(client.sessionId);
-
-        // Past both the original 30-day window and the first renewal's 50-day window.
-        yield* TestClock.adjust(Duration.days(15));
-        expect(yield* Deferred.isDone(invalidated)).toBe(false);
-
-        yield* sessions.revoke(client.sessionId);
-        yield* Fiber.join(watcher);
-        expect(yield* Deferred.isDone(invalidated)).toBe(true);
-        expect((yield* Effect.flip(sessions.verify(secondRenewal.token)))._tag).toBe(
-          "SessionTokenRevokedError",
-        );
-        expect(
-          (yield* Effect.flip(
-            sessions.renew(secondRenewal.token, {
-              proofKeyThumbprint: relaySessionInput.proofKeyThumbprint,
-              consumeProof: Effect.void,
-              ...renewable,
-            }),
-          ))._tag,
-        ).toBe("SessionTokenRevokedError");
-      }).pipe(Effect.scoped, Effect.provide(Layer.merge(layerSessionStore(), TestClock.layer()))),
-  );
-
   it.effect("closes a DPoP socket when an earlier renewal in its chain is revoked", () =>
     Effect.gen(function* () {
       const sessions = yield* SessionStore.SessionStore;

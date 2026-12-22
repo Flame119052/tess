@@ -10,6 +10,7 @@ import {
   type AgentSessionProjectCandidate,
   type AuthEnvironmentScope,
   type AuthSessionState,
+  type EnvironmentCloudLinkStateResult,
   type ServerProvider,
 } from "@t3tools/contracts";
 import { AsyncResult, Atom } from "effect/reactivity";
@@ -62,21 +63,48 @@ vi.mock(import("@t3tools/client-runtime/state/session"), async (original) => {
     })) as never,
   };
 });
+vi.mock(import("../../cloud/publicConfig"), async (original) => ({
+  ...(await original()),
+  hasCloudPublicConfig: () => state.cloud,
+}));
+vi.mock(import("@clerk/react"), async (original) => ({
+  ...(await original()),
+  useAuth: (() => state.auth) as never,
+}));
+vi.mock(import("../clerk/clerkLoadFailure"), async (original) => ({
+  ...(await original()),
+  useClerkLoadFailed: () => false,
+}));
+vi.mock(import("../clerk/useT3ConnectAuthPrompt"), async (original) => ({
+  ...(await original()),
+  useT3ConnectAuthPrompt: (() => ({ openAuthPrompt: () => {} })) as never,
+}));
+vi.mock(import("../../cloud/cloudLinkState"), async (original) => {
+  const { useAtomValue } = await import("@effect/atom-react");
+  return {
+    ...(await original()),
+    useCloudLinkState: (() => ({
+      data: useAtomValue(state.linkState as Atom.Atom<EnvironmentCloudLinkStateResult | null>),
+      error: state.linkError,
+      isPending: false,
+      refresh: state.refreshLinkState,
+    })) as never,
+  };
+});
 vi.mock(import("../../onboarding/firstRun"), async (original) => ({
   ...(await original()),
   completeOnboarding: state.completeOnboarding,
 }));
 vi.mock(import("../../state/environments"), async (original) => ({
   ...(await original()),
-  useEnvironments: (() => ({
-    environments: [{ environmentId: "primary", label: "primary" }],
-  })) as never,
+  useEnvironmentIdentities: (() => [{ environmentId: "primary", label: "primary" }]) as never,
   usePrimaryEnvironmentId: (() => "primary") as never,
 }));
 vi.mock(import("../../state/server"), async (original) => {
   const actual = await original();
   return {
     ...actual,
+    environmentProvidersIgnoringCheckedAtAtom: (() => state.providers) as never,
     serverEnvironment: {
       ...actual.serverEnvironment,
       providersValueAtom: (() => state.providers) as never,
@@ -334,6 +362,11 @@ function setup() {
   state.scan.mockReset();
   state.refreshScan.mockReset();
   state.waitForProject.mockReset().mockImplementation(waitForRecordedProject);
+  state.cloud = false;
+  state.auth = { isLoaded: true, isSignedIn: false, userId: null };
+  state.linkState = Atom.make<EnvironmentCloudLinkStateResult | null>(null).pipe(Atom.keepAlive);
+  state.linkError = null;
+  state.refreshLinkState.mockReset();
   state.scanError = null;
   state.scanPending = false;
   state.runningTerminalIds = Atom.make<ReadonlyArray<string>>([]).pipe(Atom.keepAlive);
@@ -390,6 +423,31 @@ it("completes accepted imports when permission is revoked after the final server
   expect(state.onDone).toHaveBeenCalledOnce();
 });
 
+it("leaves the Settings import with Back or Escape without importing or finishing setup", async () => {
+  using _now = setup();
+  const onCancel = vi.fn();
+  await using _screen = await render(
+    <RegistryContext.Provider value={appAtomRegistry}>
+      <WelcomePage
+        environmentId={primaryId}
+        onDone={state.onDone}
+        onCancel={onCancel}
+        reviewProjects
+      />
+    </RegistryContext.Provider>,
+  );
+  await vi.waitFor(() => button("Import 2 projects and start"));
+
+  await click("Back");
+  await act(async () => {
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  });
+  expect(onCancel).toHaveBeenCalledTimes(2);
+  expect(state.createProject).not.toHaveBeenCalled();
+  expect(state.completeOnboarding).not.toHaveBeenCalled();
+  expect(state.onDone).not.toHaveBeenCalled();
+});
+
 it("waits for a ready agent to start, and Start without an agent still finishes setup", async () => {
   using _now = setup();
   appAtomRegistry.set(state.providers as Atom.Writable<ReadonlyArray<ServerProvider>>, []);
@@ -437,59 +495,16 @@ it("checks an agent again once its install command finishes in the setup termina
   expect(state.closeTerminal).not.toHaveBeenCalled();
 });
 
-it("keeps an import opt-out on the page when storage cannot save it", async () => {
+it("passes vertical scrolling over the import list on to the Welcome page", async () => {
   using _now = setup();
   await using _screen = await mountWelcome();
-  using _full = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
-    throw new DOMException("The quota has been exceeded.", "QuotaExceededError");
-  });
-  const importProjects = document.querySelector<HTMLElement>('[role="checkbox"]');
-  await act(async () => importProjects?.click());
-
-  await click("Start");
-  await vi.waitFor(() => expect(state.onDone).toHaveBeenCalledOnce());
-  expect(state.createProject).not.toHaveBeenCalled();
-});
-
-it("opens the list of agents to add once the checks find none, even after a wrong first status", async () => {
-  using _now = setup();
-  const pi = {
-    ...readyClaude,
-    instanceId: ProviderInstanceId.make("pi"),
-    driver: ProviderDriverKind.make("pi"),
-  };
-  // Pi's first status says installed before its check runs.
-  appAtomRegistry.set(state.providers as Atom.Writable<ReadonlyArray<ServerProvider>>, [
-    { ...pi, status: "warning", auth: { status: "unknown" } },
-  ]);
-  await using _screen = await mountWelcome();
-  await act(async () =>
-    appAtomRegistry.set(state.providers as Atom.Writable<ReadonlyArray<ServerProvider>>, [
-      { ...pi, installed: false, status: "error", auth: { status: "unknown" } },
-    ]),
+  const review = [...document.querySelectorAll("button")].find((element) =>
+    element.textContent?.trim().startsWith("Review all"),
   );
-  const fold = () =>
-    [...document.querySelectorAll("button")].find((element) =>
-      element.textContent?.startsWith("Set up an agent"),
-    );
-  await vi.waitFor(() => expect(fold()?.getAttribute("aria-expanded")).toBe("true"));
+  if (!review) throw new Error("Missing button: Review all");
+  await act(async () => review.click());
 
-  // Turning an agent on starts a new check; the open list stays where the user is working.
-  await act(async () =>
-    appAtomRegistry.set(state.providers as Atom.Writable<ReadonlyArray<ServerProvider>>, [
-      { ...pi, installed: false, status: "warning", auth: { status: "unknown" } },
-    ]),
-  );
-  expect(fold()?.getAttribute("aria-expanded")).toBe("true");
-});
-
-it("starts without importing when this connection cannot import projects", async () => {
-  using _now = setup();
-  setGrant(primaryId, false);
-  await using _screen = await mountWelcome();
-  expect(pageText()).not.toContain("Review all");
-
-  await click("Start");
-  await vi.waitFor(() => expect(state.onDone).toHaveBeenCalledOnce());
-  expect(state.createProject).not.toHaveBeenCalled();
+  const list = document.querySelector("fieldset [data-slot=scroll-area-viewport]");
+  if (!(list instanceof HTMLElement)) throw new Error("Missing import list");
+  expect(getComputedStyle(list).overscrollBehaviorY).toBe("auto");
 });

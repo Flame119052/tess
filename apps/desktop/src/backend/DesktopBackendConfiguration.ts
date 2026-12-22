@@ -133,21 +133,6 @@ const nodeBinDirOf = (nodePath: string): string => {
 const backendChildEnvPatch = (): Record<string, string | undefined> =>
   Object.fromEntries(DESKTOP_BACKEND_ENV_NAMES.map((name) => [name, undefined]));
 
-/**
- * Env fragment for verbose server logs. The toggle asks the server for Debug logs, but an
- * explicit launch-time `T3CODE_LOG_LEVEL`/`TESS_LOG_LEVEL` still wins over the toggle.
- */
-export const verboseServerLogLevelEnv = (input: {
-  readonly verboseServerLogs: boolean;
-  readonly parentEnv: Readonly<Record<string, string | undefined>>;
-}): Record<string, string> => {
-  if (!input.verboseServerLogs) return {};
-  const explicit = [input.parentEnv.T3CODE_LOG_LEVEL, input.parentEnv.TESS_LOG_LEVEL].some(
-    (value) => value !== undefined && value.trim().length > 0,
-  );
-  return explicit ? {} : { T3CODE_LOG_LEVEL: "Debug" };
-};
-
 const getWslEnvEntryName = (entry: string): string => {
   const slashIndex = entry.indexOf("/");
   return slashIndex === -1 ? entry : entry.slice(0, slashIndex);
@@ -265,7 +250,6 @@ interface SharedBootstrapInput {
   readonly bootstrapSecret: string;
   readonly observabilitySettings: BackendObservabilitySettings;
   readonly hostScope: string;
-  readonly serverLogLevelEnv: Record<string, string>;
 }
 
 // Matches the server's DESKTOP_HOST_SCOPE_ENV.
@@ -357,15 +341,6 @@ const runWslPreflight = Effect.fn("desktop.backendConfiguration.wslPreflight")(f
   const wslEnv = yield* DesktopWslEnvironment.DesktopWslEnvironment;
   const wslServerTree = yield* DesktopWslServerTree.DesktopWslServerTree;
   const fileSystem = yield* FileSystem.FileSystem;
-
-  const wslAvailable = yield* wslEnv.isAvailable;
-  if (!wslAvailable) {
-    return {
-      _tag: "Failed",
-      reason: "WSL is not available on this system",
-      fatal: false,
-    } as const;
-  }
 
   const distroProbe = yield* wslEnv.probeDistros.pipe(
     Effect.map((distros) => ({ _tag: "Success", distros }) as const),
@@ -562,7 +537,6 @@ const resolvePrimaryStartConfig = Effect.fn("desktop.backendConfiguration.resolv
       noBrowser: true,
       port: backendExposure.port,
       t3Home: environment.baseDir,
-      ...(environment.baseDirIsDefault === true ? { t3HomeIsDefault: true } : {}),
       host: backendExposure.bindHost,
       desktopBootstrapToken: input.bootstrapToken,
       desktopBootstrapSecret: input.bootstrapSecret,
@@ -597,20 +571,7 @@ const resolvePrimaryStartConfig = Effect.fn("desktop.backendConfiguration.resolv
         ELECTRON_RUN_AS_NODE: "1",
         T3CODE_DESKTOP_SHELL_DISCOVERY_PENDING: "1",
         T3CODE_CLI_PATH: Option.getOrUndefined(input.cliPath),
-        ...(environment.isPackaged && environment.platform === "darwin"
-          ? {
-              T3_TESS_VOICE_BUNDLED_ENTRYPOINT: environment.path.join(
-                environment.resourcesPath,
-                "tess-voice",
-                "tess.sh",
-              ),
-            }
-          : {}),
-        TESS_WORKSPACE_HELPER_PATH: environment.isPackaged
-          ? environment.path.join(environment.resourcesPath, "tess-workspace", "tess-workspace")
-          : undefined,
         [DESKTOP_HOST_SCOPE_ENV]: input.hostScope,
-        ...input.serverLogLevelEnv,
       },
       extendEnv: true,
       bootstrap,
@@ -687,24 +648,34 @@ const resolveWslStartConfig = Effect.fn("desktop.backendConfiguration.resolveWsl
     );
   }
 
-  const preflight = yield* runWslPreflight({
-    distro: input.distro,
-    runtimeArchive:
-      archiveHash === null
-        ? null
-        : {
-            windowsPath: archivePath,
-            runtimeId: `sha256-${archiveHash}`,
-            sha256: archiveHash,
-          },
-    allowBuild: !environment.isPackaged,
-  });
+  // Rechecked on every start: each step below runs wsl.exe, which prompts to install a missing WSL.
+  const wslAvailable = yield* wslEnvironment.recheckAvailability;
+  const preflight = wslAvailable
+    ? yield* runWslPreflight({
+        distro: input.distro,
+        runtimeArchive:
+          archiveHash === null
+            ? null
+            : {
+                windowsPath: archivePath,
+                runtimeId: `sha256-${archiveHash}`,
+                sha256: archiveHash,
+              },
+        allowBuild: !environment.isPackaged,
+      })
+    : ({
+        _tag: "Failed",
+        reason: "WSL is not available on this system",
+        fatal: false,
+      } satisfies WslPreflightFailure);
 
   // Pin the preflight distro so a default change cannot race backend startup.
   const runningDistro = preflight._tag === "Ready" ? preflight.runningDistro : null;
   const distroForConfig = runningDistro ?? input.distro;
 
-  const distroIp = yield* wslEnvironment.getDistroIp(distroForConfig);
+  const distroIp = wslAvailable
+    ? yield* wslEnvironment.getDistroIp(distroForConfig)
+    : Option.none<string>();
   const usesSharedNetworkStack = Option.match(distroIp, {
     onNone: () => false,
     onSome: (ip) => isLocalHostIpv4(ip),
@@ -723,10 +694,6 @@ const resolveWslStartConfig = Effect.fn("desktop.backendConfiguration.resolveWsl
       forwardedEnv[name] = value;
       forwardedEnvNames.push(name);
     }
-  }
-  for (const [name, value] of Object.entries(input.serverLogLevelEnv)) {
-    forwardedEnv[name] = value;
-    forwardedEnvNames.push(name);
   }
 
   const parentEnvWithoutT3Home: Record<string, string | undefined> = {};
@@ -800,7 +767,10 @@ const resolveWslStartConfig = Effect.fn("desktop.backendConfiguration.resolveWsl
       "--cd",
       "~",
       "--exec",
+      // Older wsl.exe builds set SHELL to the exec'd program (env); unset it so the server reads the account's shell.
       "env",
+      "-u",
+      "SHELL",
       `PATH=${launchPath}`,
       ...(preflight.t3Home === null ? [] : [`T3CODE_HOME=${preflight.t3Home}`]),
       ...command,
@@ -880,10 +850,6 @@ export const make = Effect.gen(function* () {
       bootstrapSecret,
       observabilitySettings,
       hostScope: yield* hostScope,
-      serverLogLevelEnv: verboseServerLogLevelEnv({
-        verboseServerLogs: (yield* settings.get).verboseServerLogs,
-        parentEnv: yield* HostProcess.Environment,
-      }),
     } satisfies SharedBootstrapInput;
   });
 
@@ -891,7 +857,9 @@ export const make = Effect.gen(function* () {
     const backendExposure = yield* serverExposure.backendConfig;
     const persistedSettings = yield* settings.get;
     const shared = yield* sharedInputs;
-    yield* wslEnvironment.preWarm(persistedSettings.wslDistro);
+    if (yield* wslEnvironment.recheckAvailability) {
+      yield* wslEnvironment.preWarm(persistedSettings.wslDistro);
+    }
     return yield* resolveWslStartConfig({
       ...shared,
       port: backendExposure.port,

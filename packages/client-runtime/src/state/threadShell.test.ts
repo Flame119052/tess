@@ -1,14 +1,12 @@
 import {
   EnvironmentId,
   ProjectId,
-  ProviderInstanceId,
   RunId,
   RuntimeRequestId,
   ThreadId,
   type OrchestrationV2ShellSnapshot,
   type OrchestrationV2ThreadFamily,
   type OrchestrationV2ThreadShell,
-  type OrchestrationV2ThreadShellPatch,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
@@ -28,8 +26,7 @@ import { resolveThreadListStatus } from "./threadStatus.ts";
 import {
   childThreadInputsTitle,
   createEnvironmentThreadShellAtoms,
-  remoteChildPendingRequest,
-  remoteChildPendingRequests,
+  quietThreadShellList,
 } from "./threadShell.ts";
 
 const environmentId = EnvironmentId.make("environment-v2");
@@ -92,96 +89,6 @@ function makeHarness(environmentIds: ReadonlyArray<EnvironmentId> = [environment
     }),
   };
 }
-
-describe("remoteChildPendingRequest", () => {
-  it("preserves both approval and async input across decoded and legacy linked tasks", () => {
-    const createdAt = DateTime.makeUnsafe("2026-12-20T00:00:00Z");
-    const approval = { id: "a1", kind: "command", createdAt };
-    const question = { id: "q1", kind: "user_input", createdAt, blocking: false };
-    expect(
-      remoteChildPendingRequests({
-        pendingRuntimeRequest: approval,
-        pendingRuntimeRequests: [approval, question],
-      }),
-    ).toEqual({
-      primary: "approval",
-      approval: true,
-      userInput: true,
-      blockingUserInput: false,
-    });
-    expect(remoteChildPendingRequests({ pendingRuntimeRequest: question })).toEqual({
-      primary: "user_input",
-      approval: false,
-      userInput: true,
-      blockingUserInput: false,
-    });
-    expect(
-      remoteChildPendingRequests({ pendingRuntimeRequests: [{ ...question, blocking: true }] })
-        .blockingUserInput,
-    ).toBe(true);
-  });
-  const remoteChild = (pendingRuntimeRequest: unknown) =>
-    JSON.parse(
-      JSON.stringify({
-        environmentId: "env-box",
-        threadId: "thread-remote",
-        label: "Box",
-        ...(pendingRuntimeRequest === undefined ? {} : { pendingRuntimeRequest }),
-      }),
-    ) as unknown;
-
-  it("reads a waiting question and approval off a linked task", () => {
-    expect(
-      remoteChildPendingRequest(
-        remoteChild({
-          id: "request-1",
-          kind: "user_input",
-          createdAt: "2026-12-20T00:00:00Z",
-          blocking: true,
-        }),
-      ),
-    ).toBe("user_input");
-    for (const kind of [
-      "command",
-      "file-read",
-      "file-change",
-      "mcp-elicitation",
-      "permission",
-      "dynamic_tool_call",
-    ]) {
-      expect(
-        remoteChildPendingRequest(
-          remoteChild({ id: "request-1", kind, createdAt: "2026-12-20T00:00:00Z" }),
-        ),
-      ).toBe("approval");
-    }
-  });
-
-  it("reads no wait for an older peer, a cleared wait, or a malformed one", () => {
-    // Older peers and cleared/terminal waits simply omit the field.
-    expect(remoteChildPendingRequest(remoteChild(undefined))).toBeNull();
-    expect(remoteChildPendingRequest(remoteChild(null))).toBeNull();
-    expect(remoteChildPendingRequest(undefined)).toBeNull();
-    expect(remoteChildPendingRequest("thread-remote")).toBeNull();
-    // auth_refresh never asks the parent for attention.
-    expect(
-      remoteChildPendingRequest(
-        remoteChild({ id: "request-1", kind: "auth_refresh", createdAt: "2026-12-20T00:00:00Z" }),
-      ),
-    ).toBeNull();
-    // Malformed waits fall back to no cue instead of a guessed one.
-    for (const pending of [
-      { kind: "user_input", createdAt: "2026-12-20T00:00:00Z" },
-      { id: "", kind: "user_input", createdAt: "2026-12-20T00:00:00Z" },
-      { id: "request-1", kind: "user_input" },
-      { id: "request-1", kind: "user_input", createdAt: "not-a-date" },
-      { id: "request-1", kind: "something-else", createdAt: "2026-12-20T00:00:00Z" },
-      "user_input",
-    ]) {
-      expect(remoteChildPendingRequest(remoteChild(pending))).toBeNull();
-    }
-  });
-});
 
 describe("v2 thread shell lists", () => {
   it("reads a machine's threads as ungrouped while its Thread groups setting is off", () => {
@@ -659,7 +566,8 @@ describe("v2 thread shell lists", () => {
     expect(resolveThreadListStatus(plain)).toBe("waiting");
     const login = waiting({ needsUserAction: true });
     expect(isThreadWorking(login)).toBe(false);
-    expect(resolveThreadListStatus(login)).toBe("input");
+    // No question to answer, so the list says it needs you rather than asking for input.
+    expect(resolveThreadListStatus(login)).toBe("action");
 
     // A snoozed wait stays snoozed after an unrelated run ends; only a fresh mark wakes it,
     // even behind an older open question.
@@ -691,6 +599,10 @@ describe("v2 thread shell lists", () => {
       snoozedAt: "2026-12-07T11:00:00.000Z",
       snoozedUntil: "2026-12-07T13:00:00.000Z",
     });
+    // An open question still reads as input while the wait runs.
+    expect(
+      resolveThreadListStatus(snoozed(["2026-12-07T10:00:00.000Z"], "2026-12-07T10:30:00.000Z")),
+    ).toBe("input");
     expect(canSnooze(snoozed(["2026-12-07T10:00:00.000Z"]), { now })).toBe(true);
     expect(effectiveSnoozed(snoozed(["2026-12-07T10:00:00.000Z"]), { now })).toBe(true);
     expect(
@@ -1086,6 +998,139 @@ describe("v2 thread shell lists", () => {
     }
   });
 
+  it("starts a picker's own quiet list from current timestamps, then holds it through ticks", () => {
+    const harness = makeHarness();
+    const scheduled: Array<() => void> = [];
+    const registry = AtomRegistry.make({
+      scheduleTask: (task) => {
+        scheduled.push(task);
+        return () => {};
+      },
+    });
+    const runId = RunId.make("picker-run");
+    const running: OrchestrationV2ThreadShell = {
+      ...v2ThreadShell,
+      latestRunId: runId,
+      activeRunId: runId,
+      status: "running",
+      itemCount: 1,
+      visibleItemCount: 1,
+    };
+    const at = (seconds: number) => DateTime.add(v2Now, { seconds });
+    const tick = (seconds: number) =>
+      registry.set(harness.snapshotAtom(environmentId), {
+        ...v2ShellSnapshot,
+        snapshotSequence: seconds,
+        threads: [{ ...running, updatedAt: at(seconds) }],
+      });
+    const updatedAt = (atom: Atom.Atom<ReadonlyArray<{ readonly updatedAt: string }>>) =>
+      registry.get(atom)[0]?.updatedAt;
+    tick(1);
+    const sidebar = registry.mount(harness.threads.quietThreadShellsAtom);
+    const picker = quietThreadShellList(harness.threads.visibleThreadShellsAtom);
+    try {
+      tick(2);
+      expect(updatedAt(harness.threads.quietThreadShellsAtom)).toBe(DateTime.formatIso(at(1)));
+
+      const closePicker = registry.mount(picker);
+      const opened = registry.get(picker);
+      expect(updatedAt(picker)).toBe(DateTime.formatIso(at(2)));
+      tick(3);
+      expect(registry.get(picker)).toBe(opened);
+      closePicker();
+      // Runs the scheduled removal, as the render between closing and reopening would.
+      for (const task of scheduled.splice(0)) task();
+
+      const reopen = registry.mount(picker);
+      expect(updatedAt(picker)).toBe(DateTime.formatIso(at(3)));
+      reopen();
+    } finally {
+      sidebar();
+      registry.dispose();
+    }
+  });
+
+  it("follows recorded opens in a list that ranks by them, and still holds through ticks", () => {
+    const harness = makeHarness();
+    const setThread = (thread: OrchestrationV2ThreadShell, sequence: number) =>
+      harness.registry.set(harness.snapshotAtom(environmentId), {
+        ...v2ShellSnapshot,
+        snapshotSequence: sequence,
+        threads: [thread],
+      });
+    const idle: OrchestrationV2ThreadShell = {
+      ...v2ThreadShell,
+      activeRunId: null,
+      status: "completed",
+      lastVisitedAt: v2Now,
+    };
+    setThread(idle, 1);
+    const ranked = quietThreadShellList(harness.threads.visibleThreadShellsAtom, {
+      followOpens: true,
+    });
+    const unranked = quietThreadShellList(harness.threads.visibleThreadShellsAtom);
+    const dispose = [harness.registry.mount(ranked), harness.registry.mount(unranked)];
+    try {
+      const unrankedBefore = harness.registry.get(unranked);
+      setThread({ ...idle, opens: { openedAt: 1_000, score: 1, picks: [] } }, 2);
+      expect(harness.registry.get(ranked)[0]?.opens?.openedAt).toBe(1_000);
+      expect(harness.registry.get(unranked)).toBe(unrankedBefore);
+
+      const runId = RunId.make("ranked-run");
+      const running: OrchestrationV2ThreadShell = {
+        ...idle,
+        opens: { openedAt: 1_000, score: 1, picks: [] },
+        latestRunId: runId,
+        activeRunId: runId,
+        status: "running",
+        itemCount: 1,
+        visibleItemCount: 1,
+      };
+      setThread(running, 3);
+      const rankedRunning = harness.registry.get(ranked);
+      setThread({ ...running, updatedAt: DateTime.add(v2Now, { seconds: 1 }), itemCount: 2 }, 4);
+      expect(harness.registry.get(ranked)).toBe(rankedRunning);
+    } finally {
+      for (const stop of dispose) stop();
+      harness.registry.dispose();
+    }
+  });
+
+  it("keeps a thread's workspace through runs and visits and follows a move", () => {
+    const harness = makeHarness();
+    const runId = RunId.make("workspace-run");
+    const setThread = (thread: OrchestrationV2ThreadShell, sequence: number) =>
+      harness.registry.set(harness.snapshotAtom(environmentId), {
+        ...v2ShellSnapshot,
+        snapshotSequence: sequence,
+        threads: [thread],
+      });
+    const at = (seconds: number) => DateTime.add(v2Now, { seconds });
+    setThread(v2ThreadShell, 1);
+    const workspaceAtom = harness.threads.threadWorkspaceAtom({
+      environmentId,
+      threadId: v2ThreadShell.id,
+    });
+    const dispose = harness.registry.mount(workspaceAtom);
+    try {
+      const first = harness.registry.get(workspaceAtom);
+      setThread({ ...v2ThreadShell, latestRunId: runId, activeRunId: runId, status: "running" }, 2);
+      setThread({ ...v2ThreadShell, status: "completed", updatedAt: at(1), itemCount: 9 }, 3);
+      setThread({ ...v2ThreadShell, status: "completed", lastVisitedAt: at(2) }, 4);
+      expect(harness.registry.get(workspaceAtom)).toBe(first);
+
+      const worktreePath = "/repo/.worktrees/moved";
+      setThread({ ...v2ThreadShell, worktreePath }, 5);
+      expect(harness.registry.get(workspaceAtom)).toEqual({
+        projectId: v2ThreadShell.projectId,
+        worktreePath,
+      });
+    } finally {
+      dispose();
+      harness.registry.dispose();
+    }
+  });
+
   it("keeps the navigation list through streaming ticks and follows the run's end", () => {
     const harness = makeHarness();
     const runId = RunId.make("streaming-navigation-run");
@@ -1319,227 +1364,6 @@ describe("runningSubagentCount", () => {
 
     disposeQuiet();
     disposeLive();
-    registry.dispose();
-  });
-});
-
-describe("targeted thread shell dispatch", () => {
-  const patchThreads = (
-    snapshot: OrchestrationV2ShellSnapshot,
-    threadId: ThreadId,
-    patch: OrchestrationV2ThreadShellPatch,
-    sequence: number,
-  ) =>
-    applyShellStreamEvent(snapshot, {
-      kind: "thread.patched",
-      location: "active",
-      threadId,
-      patch,
-      sequence,
-    });
-
-  it("wakes only the patched thread's row and holds quiet rows through streaming ticks", () => {
-    const { registry, snapshotAtom, threads } = makeHarness();
-    const runId = RunId.make("run-targeted");
-    const target: OrchestrationV2ThreadShell = {
-      ...v2ThreadShell,
-      latestRunId: runId,
-      activeRunId: runId,
-      activityRunStatus: "running",
-      status: "running",
-      itemCount: 1,
-      visibleItemCount: 1,
-    };
-    const sibling: OrchestrationV2ThreadShell = {
-      ...v2ThreadShell,
-      id: ThreadId.make("sibling-shell"),
-      title: "Sibling",
-    };
-    const targetRef = { environmentId, threadId: target.id };
-    const siblingRef = { environmentId, threadId: sibling.id };
-    let snapshot: OrchestrationV2ShellSnapshot = {
-      ...v2ShellSnapshot,
-      threads: [target, sibling],
-    };
-    registry.set(snapshotAtom(environmentId), snapshot);
-
-    const targetShell = threads.threadShellAtom(targetRef);
-    const targetQuiet = threads.quietThreadShellAtom(targetRef);
-    const siblingShell = threads.threadShellAtom(siblingRef);
-    const siblingQuiet = threads.quietThreadShellAtom(siblingRef);
-    const refs = threads.environmentThreadRefsAtom(environmentId);
-    const refsByProject = threads.environmentThreadRefsByProjectAtom(environmentId);
-    const unmounts = [
-      registry.mount(targetShell),
-      registry.mount(targetQuiet),
-      registry.mount(siblingShell),
-      registry.mount(siblingQuiet),
-      registry.mount(refs),
-      registry.mount(refsByProject),
-    ];
-    const firstRefs = registry.get(refs);
-    const firstRefsByProject = registry.get(refsByProject);
-    const counts = {
-      targetShell: 0,
-      targetQuiet: 0,
-      siblingShell: 0,
-      siblingQuiet: 0,
-      refs: 0,
-      refsByProject: 0,
-    };
-    const unsubscribers = [
-      registry.subscribe(targetShell, () => {
-        counts.targetShell += 1;
-      }),
-      registry.subscribe(targetQuiet, () => {
-        counts.targetQuiet += 1;
-      }),
-      registry.subscribe(siblingShell, () => {
-        counts.siblingShell += 1;
-      }),
-      registry.subscribe(siblingQuiet, () => {
-        counts.siblingQuiet += 1;
-      }),
-      registry.subscribe(refs, () => {
-        counts.refs += 1;
-      }),
-      registry.subscribe(refsByProject, () => {
-        counts.refsByProject += 1;
-      }),
-    ];
-
-    snapshot = patchThreads(
-      snapshot,
-      target.id,
-      {
-        updatedAt: DateTime.makeUnsafe("2026-06-20T00:00:02.000Z"),
-        itemCount: 2,
-        visibleItemCount: 2,
-      },
-      1,
-    );
-    registry.set(snapshotAtom(environmentId), snapshot);
-    expect(counts).toEqual({
-      targetShell: 1,
-      targetQuiet: 0,
-      siblingShell: 0,
-      siblingQuiet: 0,
-      refs: 0,
-      refsByProject: 0,
-    });
-    expect(registry.get(refs)).toBe(firstRefs);
-    expect(registry.get(refsByProject)).toBe(firstRefsByProject);
-
-    snapshot = patchThreads(snapshot, target.id, { title: "Patched title" }, 2);
-    registry.set(snapshotAtom(environmentId), snapshot);
-    expect(counts.targetShell).toBe(2);
-    expect(counts.targetQuiet).toBe(1);
-    expect(counts.siblingShell).toBe(0);
-    expect(counts.siblingQuiet).toBe(0);
-    expect(registry.get(targetQuiet)?.title).toBe("Patched title");
-
-    for (const unsubscribe of unsubscribers) unsubscribe();
-    for (const unmount of unmounts) unmount();
-    registry.dispose();
-  });
-
-  it("follows the provider a running thread is set to when a configure lands live", () => {
-    const { registry, snapshotAtom, threads } = makeHarness();
-    const mused = ProviderInstanceId.make("muse");
-    const configured = ProviderInstanceId.make("opendesign");
-    const running: OrchestrationV2ThreadShell = {
-      ...v2ThreadShell,
-      providerInstanceId: mused,
-      modelSelection: { instanceId: mused, model: "muse-ember" },
-      providerInstanceHistory: [mused],
-      latestRunId: RunId.make("run-configure-live"),
-      activeRunId: RunId.make("run-configure-live"),
-      activityRunStatus: "running",
-      status: "running",
-    };
-    const ref = { environmentId, threadId: running.id };
-    let snapshot: OrchestrationV2ShellSnapshot = { ...v2ShellSnapshot, threads: [running] };
-    registry.set(snapshotAtom(environmentId), snapshot);
-    const shell = threads.threadShellAtom(ref);
-    const quiet = threads.quietThreadShellAtom(ref);
-    const unmounts = [registry.mount(shell), registry.mount(quiet)];
-    expect(registry.get(shell)?.runtime?.providerInstanceId).toBe(mused);
-
-    snapshot = patchThreads(
-      snapshot,
-      running.id,
-      {
-        modelSelection: { instanceId: configured, model: "deepseek-v4.1-flash" },
-        updatedAt: DateTime.makeUnsafe("2026-06-20T00:00:03.000Z"),
-      },
-      1,
-    );
-    registry.set(snapshotAtom(environmentId), snapshot);
-
-    // The live row and the quiet one a list keeps both name the provider now set.
-    expect(registry.get(shell)?.runtime?.providerInstanceId).toBe(configured);
-    expect(registry.get(quiet)?.runtime?.providerInstanceId).toBe(configured);
-    for (const unmount of unmounts) unmount();
-    registry.dispose();
-  });
-
-  it("recomputes project membership when a single-thread patch moves projects", () => {
-    const { registry, snapshotAtom, threads } = makeHarness();
-    const sibling = { ...v2ThreadShell, id: ThreadId.make("project-sibling") };
-    let snapshot: OrchestrationV2ShellSnapshot = {
-      ...v2ShellSnapshot,
-      threads: [v2ThreadShell, sibling],
-    };
-    registry.set(snapshotAtom(environmentId), snapshot);
-    const refsByProject = threads.environmentThreadRefsByProjectAtom(environmentId);
-    const unmount = registry.mount(refsByProject);
-    expect(
-      registry
-        .get(refsByProject)
-        .get(v2ThreadShell.projectId)
-        ?.map((ref) => ref.threadId),
-    ).toEqual([v2ThreadShell.id, sibling.id]);
-
-    snapshot = patchThreads(snapshot, v2ThreadShell.id, { projectId: otherProjectId }, 1);
-    registry.set(snapshotAtom(environmentId), snapshot);
-    const grouped = registry.get(refsByProject);
-    expect(grouped.get(v2ThreadShell.projectId)?.map((ref) => ref.threadId)).toEqual([sibling.id]);
-    expect(grouped.get(otherProjectId)?.map((ref) => ref.threadId)).toEqual([v2ThreadShell.id]);
-    unmount();
-    registry.dispose();
-  });
-
-  it("recomputes side chat membership when a single-thread patch changes lineage", () => {
-    const { registry, snapshotAtom, threads } = makeHarness();
-    const parent = v2ThreadShell;
-    const child: OrchestrationV2ThreadShell = {
-      ...v2ThreadShell,
-      id: ThreadId.make("side-chat-child"),
-      lineage: {
-        ...parent.lineage,
-        parentThreadId: parent.id,
-        relationshipToParent: "fork",
-      },
-    };
-    let snapshot: OrchestrationV2ShellSnapshot = {
-      ...v2ShellSnapshot,
-      threads: [parent, child],
-    };
-    registry.set(snapshotAtom(environmentId), snapshot);
-    const parentRef = { environmentId, threadId: parent.id };
-    const sideChats = threads.sideChatsAtom(parentRef);
-    const unmount = registry.mount(sideChats);
-    expect(registry.get(sideChats)).toEqual([]);
-
-    snapshot = patchThreads(
-      snapshot,
-      child.id,
-      { lineage: { ...child.lineage, sideChat: true } },
-      1,
-    );
-    registry.set(snapshotAtom(environmentId), snapshot);
-    expect(registry.get(sideChats).map((thread) => thread.id)).toEqual([child.id]);
-    unmount();
     registry.dispose();
   });
 });

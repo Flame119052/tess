@@ -11,14 +11,21 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import type * as EffectAcpSchema from "effect-acp/compat";
 
+import { antigravityPlannerStepHasToolCalls } from "./AntigravityChildWork.ts";
 import { antigravityManagedPath, antigravityProfileRoot } from "./AntigravityProfilePaths.ts";
 
+// CORTEX_STEP_TYPE_USER_INPUT in the native trajectory.
+const USER_INPUT_STEP_TYPE = 14;
 // CORTEX_STEP_TYPE_ERROR_MESSAGE in the native trajectory.
 const ERROR_STEP_TYPE = 17;
 // CORTEX_STEP_TYPE_PLANNER_RESPONSE: the model answered within this turn.
 const PLANNER_RESPONSE_STEP_TYPE = 15;
+// CORTEX_STEP_STATUS_DONE.
+const DONE_STEP_STATUS = 3;
 // The harness error text leads the payload; a Go stack trace follows it.
 const MAX_ERROR_PAYLOAD_BYTES = 16_384;
+// Match AntigravityChildWork's per-step cap when inspecting a planner response for tool calls.
+const MAX_PLANNER_PAYLOAD_BYTES = 1024 * 1024;
 // The Go harness's rendering of a Google API error, as the agent's api_errors.py reads it.
 // Status is a gRPC code, or an HTTP status line such as "502 Bad Gateway". A message
 // stops at the next error, so each start scans its own span and the match stays linear.
@@ -49,26 +56,38 @@ const decodeVerificationErrorInfo = Schema.decodeUnknownOption(
     ),
   }),
 );
-export const ANTIGRAVITY_QUOTA_EXHAUSTED_MESSAGE =
-  "You have reached your Antigravity quota for this period.";
-const CONFIRMED_QUOTA_EXHAUSTION_MESSAGE = /\bquota (?:reached|exhausted)\b/i;
-
-export function isAntigravityQuotaExhaustedFailure(
-  failure: OrchestrationV2ProviderFailure | undefined,
-): boolean {
-  return (
-    failure?.class === "usage_limit" &&
-    (failure.message === ANTIGRAVITY_QUOTA_EXHAUSTED_MESSAGE ||
-      CONFIRMED_QUOTA_EXHAUSTION_MESSAGE.test(failure.message))
-  );
-}
-
 // Details arrive as a Go map (`reason:QUOTA_EXHAUSTED`) or as the HTTP JSON body (`"reason": "QUOTA_EXHAUSTED"`).
 const QUOTA_EXHAUSTED = /\breason"?\s*:\s*"?QUOTA_EXHAUSTED\b/;
 // Claude rejects a saved thinking block without a valid signature. It sits in the native
 // history, so every later prompt to that session fails the same way.
 const INVALID_THINKING_SIGNATURE =
   /\bmessages\.\d+\.content\.\d+(?:\.thinking\.signature: Field required|: Invalid `signature` in `thinking` block)/;
+// The harness refuses a history whose inline media outgrew its request budget, before any model
+// call. The media sits in the native history, so every later prompt fails the same way.
+const INLINE_MEDIA_BUDGET_EXCEEDED = /\bmediaresolve: request inline media budget exceeded\b/;
+// Gemini rejects a saved empty, corrupted, or malformed media item with 400 INVALID_ARGUMENT and
+// `reason: INVALID_MEDIA`. It sits in the native history, so every later prompt fails the same way.
+const INVALID_MEDIA_MESSAGE =
+  /^Unable to process input: the file or media data is empty, corrupted, or malformed\./;
+const INVALID_MEDIA_GO_DETAILS =
+  /Status: INVALID_ARGUMENT, Details: \[map\[[^\n]*\breason:INVALID_MEDIA\b/;
+const decodeInvalidMediaError = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      error: Schema.Struct({
+        code: Schema.Literal(400),
+        status: Schema.Literal("INVALID_ARGUMENT"),
+        details: Schema.Array(Schema.Unknown),
+      }),
+    }),
+  ),
+);
+const isInvalidMediaErrorInfo = Schema.is(
+  Schema.Struct({
+    "@type": Schema.Literal("type.googleapis.com/google.rpc.ErrorInfo"),
+    reason: Schema.Literal("INVALID_MEDIA"),
+  }),
+);
 const RESET_TIMESTAMP = /\bquotaResetTimeStamp"?\s*:\s*"?([^\s\]",}]+)/;
 const RESET_DELAY =
   /\bquotaResetDelay"?\s*:\s*"?((?:\d+(?:\.\d+)?(?:ns|us|µs|μs|ms|h|m|s))+)(?=[\s\]",}])/;
@@ -99,8 +118,10 @@ const NATIVE_SESSION_ID = /^[\w-]+$/;
 
 interface LastStep {
   readonly type: number;
+  readonly status: number | null;
   readonly payload: Uint8Array | null;
   readonly reachedModel: boolean;
+  readonly plannerFinal: boolean;
 }
 
 class AntigravitySessionLogError extends Schema.TaggedError<AntigravitySessionLogError>()(
@@ -139,23 +160,60 @@ const lastStepIndex = (database: NodeSqlite.DatabaseSync) => {
 
 // The final step is the current prompt's own; whether the model answered spans the whole turn.
 const lastStepAfter =
-  (index: number, turnStartIndex: number) =>
+  (index: number, turnStartIndex: number, steered: boolean) =>
   (database: NodeSqlite.DatabaseSync): LastStep | undefined => {
+    const columns = new Set(
+      database
+        .prepare("SELECT name FROM pragma_table_info('steps')")
+        .all()
+        .flatMap((column) => (typeof column.name === "string" ? [column.name] : [])),
+    );
+    const hasStatus = columns.has("status");
+    const hasFormat = columns.has("step_format");
     const row = database
       .prepare(
-        `SELECT step_type AS type, substr(step_payload, 1, ?) AS payload
+        `SELECT idx, step_type AS type, ${hasStatus ? "status" : "NULL"} AS status,
+           ${hasFormat ? "step_format" : "NULL"} AS format,
+           substr(step_payload, 1, ?) AS payload
          FROM steps WHERE idx > ? ORDER BY idx DESC LIMIT 1`,
       )
       .get(MAX_ERROR_PAYLOAD_BYTES, index);
     if (typeof row?.type !== "number") return undefined;
+    const status = typeof row.status === "number" ? row.status : null;
+    // A DONE planner step with tool calls still expects tool execution, not turn completion.
+    let plannerFinal = row.type === PLANNER_RESPONSE_STEP_TYPE && status === DONE_STEP_STATUS;
+    // A steer's reply only counts once agy has read the steer.
+    if (plannerFinal && steered) {
+      plannerFinal =
+        typeof row.idx === "number" &&
+        database
+          .prepare("SELECT 1 FROM steps WHERE idx > ? AND idx < ? AND step_type = ? LIMIT 1")
+          .get(index, row.idx, USER_INPUT_STEP_TYPE) !== undefined;
+    }
+    if (plannerFinal && hasFormat) {
+      if (row.format !== 0 || typeof row.idx !== "number") {
+        plannerFinal = false;
+      } else {
+        const full = database
+          .prepare(
+            "SELECT step_payload AS payload FROM steps WHERE idx = ? AND length(step_payload) <= ?",
+          )
+          .get(row.idx, MAX_PLANNER_PAYLOAD_BYTES);
+        plannerFinal =
+          full?.payload instanceof Uint8Array &&
+          antigravityPlannerStepHasToolCalls(full.payload) === false;
+      }
+    }
     const reachedModel =
       database
         .prepare("SELECT 1 FROM steps WHERE idx > ? AND step_type = ? LIMIT 1")
         .get(turnStartIndex, PLANNER_RESPONSE_STEP_TYPE) !== undefined;
     return {
       type: row.type,
+      status,
       payload: row.payload instanceof Uint8Array ? row.payload : null,
       reachedModel,
+      plannerFinal,
     };
   };
 
@@ -207,10 +265,15 @@ function balancedJsonObject(text: string, start: number): string | undefined {
   return undefined;
 }
 
-function verificationErrorInfo(text: string) {
+function* errorJsonBodies(text: string) {
   for (const match of text.matchAll(ERROR_JSON_START)) {
     const json = balancedJsonObject(text, match.index);
-    if (json === undefined) continue;
+    if (json !== undefined) yield json;
+  }
+}
+
+function verificationErrorInfo(text: string) {
+  for (const json of errorJsonBodies(text)) {
     const response = Option.getOrUndefined(decodeVerificationError(json));
     if (response === undefined) continue;
     for (const detail of response.error.details) {
@@ -219,6 +282,17 @@ function verificationErrorInfo(text: string) {
     }
   }
   return undefined;
+}
+
+function isInvalidMedia(text: string, httpStatus: string, message: string, status: string) {
+  if (httpStatus !== "400" || status !== "INVALID_ARGUMENT") return false;
+  if (INVALID_MEDIA_MESSAGE.test(message.trim()) || INVALID_MEDIA_GO_DETAILS.test(text))
+    return true;
+  for (const json of errorJsonBodies(text)) {
+    const response = Option.getOrUndefined(decodeInvalidMediaError(json));
+    if (response?.error.details.some(isInvalidMediaErrorInfo)) return true;
+  }
+  return false;
 }
 
 function turnFailure(
@@ -246,7 +320,7 @@ function turnFailure(
     return reusable(
       makeProviderFailure({
         class: "usage_limit",
-        message: ANTIGRAVITY_QUOTA_EXHAUSTED_MESSAGE,
+        message: "You have reached your Antigravity quota for this period.",
         code: apiError?.[3] ?? "QUOTA_EXHAUSTED",
         retryable: true,
         resetAt: resetAtFrom(text, now) ?? null,
@@ -260,6 +334,18 @@ function turnFailure(
         message:
           "Antigravity's saved conversation can no longer be sent to the model. The next message starts a fresh Antigravity session with this thread's context.",
         code: "INVALID_THINKING_SIGNATURE",
+        retryable: true,
+      }),
+      threadDisposition: "broken",
+    };
+  }
+  if (INLINE_MEDIA_BUDGET_EXCEEDED.test(text)) {
+    return {
+      failure: makeProviderFailure({
+        class: "provider_error",
+        message:
+          "Antigravity's saved conversation holds more images, audio or video than it can send to the model. The next message starts a fresh Antigravity session with this thread's context.",
+        code: "INLINE_MEDIA_BUDGET_EXCEEDED",
         retryable: true,
       }),
       threadDisposition: "broken",
@@ -300,6 +386,18 @@ function turnFailure(
     );
   }
   const [, httpStatus, message, status] = apiError;
+  if (isInvalidMedia(text, httpStatus!, message!, status!)) {
+    return {
+      failure: makeProviderFailure({
+        class: "provider_error",
+        message:
+          "Antigravity's saved conversation contains empty or corrupted media and can no longer be sent to the model. The next message starts a fresh Antigravity session with this thread's context.",
+        code: "INVALID_MEDIA",
+        retryable: true,
+      }),
+      threadDisposition: "broken",
+    };
+  }
   const rateLimited = httpStatus === "429" || status === "RESOURCE_EXHAUSTED";
   // A 404 before the model answered is an unknown or unentitled model; after, a transient edge error.
   const transientNotFound = httpStatus === "404" && step?.reachedModel === true;
@@ -317,9 +415,6 @@ function turnFailure(
 
 const conversationSegments = ["antigravity-acp", "conversations"];
 
-export const antigravityRefusalOutcome = (result: EffectAcpSchema.PromptResponse) =>
-  DateTime.now.pipe(Effect.map((now) => turnFailure(result.stopReason, undefined, now)));
-
 type PromptOutcomeCheck = (
   result: EffectAcpSchema.PromptResponse,
   options?: { readonly retired?: boolean },
@@ -335,26 +430,6 @@ interface PromptBaseline {
 // Where each check's prompt started, so a prompt-steer can read the whole turn.
 const promptBaselines = new WeakMap<PromptOutcomeCheck, PromptBaseline>();
 
-export function observeAntigravityPromptOutcome(
-  check: PromptOutcomeCheck,
-  onOutcome: (
-    result: EffectAcpSchema.PromptResponse,
-    outcome: Effect.Success<ReturnType<PromptOutcomeCheck>>,
-  ) => Effect.Effect<void>,
-): PromptOutcomeCheck {
-  const observed: PromptOutcomeCheck = (result, options) =>
-    check(result, options).pipe(
-      Effect.tap((outcome) =>
-        options?.retired === true && outcome === undefined
-          ? Effect.void
-          : onOutcome(result, outcome),
-      ),
-    );
-  const baseline = promptBaselines.get(check);
-  if (baseline !== undefined) promptBaselines.set(observed, baseline);
-  return observed;
-}
-
 /**
  * Antigravity reports an upstream API failure as a chat message and `end_turn`. Its
  * session log ends that turn with an error step, so the check reads only steps the
@@ -366,7 +441,8 @@ export const watchAntigravityPromptOutcome = Effect.fn("AntigravityTurnOutcome.w
   sessionId: string,
   turnStart?: PromptOutcomeCheck,
 ) {
-  const typedOnly = antigravityRefusalOutcome;
+  const typedOnly: PromptOutcomeCheck = (result) =>
+    DateTime.now.pipe(Effect.map((now) => turnFailure(result.stopReason, undefined, now)));
   if (!NATIVE_SESSION_ID.test(sessionId)) return typedOnly;
   const segments = [...conversationSegments, `${sessionId}.db`];
   const before = yield* Effect.tryPromise({
@@ -430,7 +506,10 @@ export const watchAntigravityPromptOutcome = Effect.fn("AntigravityTurnOutcome.w
       (before.identity === undefined ||
         (after.info.dev === before.identity.dev && after.info.ino === before.identity.ino));
     const step = sameFile
-      ? yield* readSteps(after.path, lastStepAfter(startIndex, turnStartIndex)).pipe(
+      ? yield* readSteps(
+          after.path,
+          lastStepAfter(startIndex, turnStartIndex, turnStart !== undefined),
+        ).pipe(
           Effect.tapError(() =>
             Effect.logWarning("Could not read the Antigravity session log after the prompt."),
           ),
@@ -440,8 +519,10 @@ export const watchAntigravityPromptOutcome = Effect.fn("AntigravityTurnOutcome.w
     // A retired prompt's check runs long after the error, so a relative delay has no anchor.
     const retired = options?.retired === true;
     const now = retired ? undefined : yield* DateTime.now;
-    // A completed planner step can be interim output; only the ACP response ends a prompt.
-    return turnFailure(result.stopReason, step, now);
+    const failure = turnFailure(result.stopReason, step, now);
+    // The reply finished but session/prompt never answered.
+    const finished = retired && failure === undefined && step?.plannerFinal === true;
+    return finished ? ("completed" as const) : failure;
   });
   promptBaselines.set(check, {
     root: before.root,

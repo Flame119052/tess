@@ -1,6 +1,6 @@
 import { type AssistantCitation } from "@t3tools/contracts";
 
-import { MARKDOWN_CHROME_SELECTOR, mathWrapperOf } from "../markdown-clipboard";
+import { MARKDOWN_CHROME_SELECTOR, mathWrapperOf } from "@t3tools/shared/markdownClipboard";
 
 export {
   createAssistantTextSelector,
@@ -18,6 +18,8 @@ export type AssistantCitationSourceAnchor = {
   source: HTMLElement;
   range: Range;
   viewport: HTMLElement;
+  /** Where Cite was clicked, relative to `source`. */
+  clickedAt?: { x: number; y: number };
 };
 
 export function findAssistantCitationSourceAnchor(
@@ -133,39 +135,17 @@ function selectedTextBoundary(range: Range, node: Node, last: boolean): Text | n
   return null;
 }
 
-export type CapturedAssistantTextSelection = {
-  source: HTMLElement;
-  selector: AssistantTextSelector;
-  range: Range;
-};
-
-const CITATION_SOURCE_SELECTOR = "[data-assistant-citation-source]";
-const WORK_ROW_KINDS = new Set(["work", "work-toggle", "work-live", "thinking"]);
-
-function selectedSlice(range: Range, text: Text): string {
-  const start = range.startContainer === text ? range.startOffset : 0;
-  const end = range.endContainer === text ? range.endOffset : text.length;
-  return start < end ? text.data.slice(start, end) : "";
-}
-
-export function captureAssistantTextSelections(
+export function captureAssistantTextSelection(
   viewport: HTMLElement,
   selection: Selection | null,
-): { range: Range; selections: CapturedAssistantTextSelection[] } | null {
+): { source: HTMLElement; selector: AssistantTextSelector; range: Range } | null {
   if (selection === null || selection.isCollapsed || selection.rangeCount !== 1) return null;
   const range = selection.getRangeAt(0).cloneRange();
   const first = selectedTextBoundary(range, range.commonAncestorContainer, false);
   const last = selectedTextBoundary(range, range.commonAncestorContainer, true);
   if (first === null || last === null) return null;
-  const firstSource = first.parentElement?.closest<HTMLElement>(CITATION_SOURCE_SELECTOR);
-  const lastSource = last.parentElement?.closest<HTMLElement>(CITATION_SOURCE_SELECTOR);
-  if (
-    !firstSource ||
-    !lastSource ||
-    !viewport.contains(firstSource) ||
-    !viewport.contains(lastSource)
-  )
-    return null;
+  const source = first.parentElement?.closest<HTMLElement>("[data-assistant-citation-source]");
+  if (!source || !viewport.contains(source)) return null;
 
   // Paragraph selection can end at the next block's offset 0 or a parent
   // boundary. Validate the text actually selected, not that empty endpoint.
@@ -176,97 +156,22 @@ export function captureAssistantTextSelections(
   else range.setStart(first, first === range.startContainer ? range.startOffset : 0);
   if (endFormula) range.setEndAfter(endFormula);
   else range.setEnd(last, last === range.endContainer ? range.endOffset : last.length);
+  if (!isUsableRange(source, range)) return null;
 
-  if (excludedAncestor(range.startContainer) || excludedAncestor(range.endContainer)) return null;
-  const sources = [firstSource];
-  if (firstSource !== lastSource) {
-    const { assistantCitationThread: thread, assistantCitationEnvironment: environment } =
-      firstSource.dataset;
-    if (!thread || !environment) return null;
-    let separated = false;
-    const collect = (node: Node): boolean => {
-      if (!range.intersectsNode(node)) return true;
-      if (isText(node))
-        return (
-          !selectedSlice(range, node).trim() ||
-          excludedAncestor(node) !== null ||
-          isUnselectable(node)
-        );
-      if (node.nodeType !== 1) return false;
-      const element = node as HTMLElement;
-      const kind = element.getAttribute("data-timeline-row-kind");
-      if (kind && WORK_ROW_KINDS.has(kind)) {
-        separated = true;
-        return true;
-      }
-      if (kind === "assistant-meta") return true;
-      if (element.matches(CITATION_SOURCE_SELECTOR)) {
-        if (element === firstSource) return true;
-        if (
-          !separated ||
-          element.dataset.assistantCitationThread !== thread ||
-          element.dataset.assistantCitationEnvironment !== environment ||
-          !element.dataset.assistantCitationSource
-        )
-          return false;
-        separated = false;
-        sources.push(element);
-        return true;
-      }
-      for (const child of element.childNodes) if (!collect(child)) return false;
-      return true;
-    };
-    if (
-      !firstSource.dataset.assistantCitationSource ||
-      !collect(range.commonAncestorContainer) ||
-      sources.at(-1) !== lastSource
-    )
-      return null;
+  const stream = readAssistantText(source);
+  let rawStart: number | null = null;
+  let rawEnd = 0;
+  for (const chunk of stream.chunks) {
+    if (!range.intersectsNode(chunk.node)) continue;
+    const start = range.startContainer === chunk.node ? range.startOffset : 0;
+    const end = range.endContainer === chunk.node ? range.endOffset : chunk.end - chunk.start;
+    if (start === end) continue;
+    rawStart ??= chunk.start + start;
+    rawEnd = chunk.start + end;
   }
-
-  const selections: CapturedAssistantTextSelection[] = [];
-  for (const source of sources) {
-    const stream = readAssistantText(source);
-    let rawStart: number | null = null;
-    let rawEnd = 0;
-    let firstChunk: TextChunk | null = null;
-    let lastChunk: TextChunk | null = null;
-    let firstOffset = 0;
-    let lastOffset = 0;
-    for (const chunk of stream.chunks) {
-      if (!range.intersectsNode(chunk.node)) continue;
-      const start = range.startContainer === chunk.node ? range.startOffset : 0;
-      const end = range.endContainer === chunk.node ? range.endOffset : chunk.end - chunk.start;
-      if (start === end) continue;
-      if (firstChunk === null) {
-        firstChunk = chunk;
-        firstOffset = start;
-      }
-      lastChunk = chunk;
-      lastOffset = end;
-      rawStart ??= chunk.start + start;
-      rawEnd = chunk.start + end;
-    }
-    if (rawStart === null || firstChunk === null || lastChunk === null) return null;
-    const selector = createAssistantTextSelector(stream.text, rawStart, rawEnd);
-    if (selector === null) return null;
-    const subrange = range.cloneRange();
-    if (isText(firstChunk.node)) subrange.setStart(firstChunk.node, firstOffset);
-    else subrange.setStartBefore(firstChunk.node);
-    if (isText(lastChunk.node)) subrange.setEnd(lastChunk.node, lastOffset);
-    else subrange.setEndAfter(lastChunk.node);
-    if (!isUsableRange(source, subrange)) return null;
-    selections.push({ source, selector, range: subrange });
-  }
-  return { range, selections };
-}
-
-export function captureAssistantTextSelection(
-  viewport: HTMLElement,
-  selection: Selection | null,
-): CapturedAssistantTextSelection | null {
-  const captured = captureAssistantTextSelections(viewport, selection);
-  return captured?.selections.length === 1 ? captured.selections[0]! : null;
+  if (rawStart === null) return null;
+  const selector = createAssistantTextSelector(stream.text, rawStart, rawEnd);
+  return selector === null ? null : { source, selector, range };
 }
 
 /** How much of a response a reply carries: enough to recognise it, not to resend it. */

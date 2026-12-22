@@ -8,7 +8,6 @@ export const TOOL_CALL = "tool_call";
 /** What a deferring client lists before it searches. Pi's extension declares the same three. */
 const DIRECT_TOOLS: ReadonlySet<string> = new Set([
   "orchestrator_capabilities",
-  "provider_usage",
   "delegate_task",
   "task_status",
   TOOL_SEARCH,
@@ -20,7 +19,7 @@ const MAX_RESULTS = 10;
 // Antigravity caps inline MCP tool results around 10 KB; stay comfortably under it so JSON schemas never truncate.
 const MAX_PROXY_SCHEMA_BYTES = 8_000;
 // Sessions that ended are never reported here, so keep only the newest.
-const MAX_SESSIONS = 1024;
+const MAX_SESSIONS = 256;
 
 export interface ListedTool {
   readonly name: string;
@@ -52,35 +51,17 @@ export class McpToolExposure extends Context.Service<
   }
 >()("t3/mcp/McpToolExposure") {}
 
-interface SearchToolMetadata {
-  readonly nameLower: string;
-  readonly descriptionLower: string;
-  withSchema?: ListedTool;
-  compact?: ListedTool;
-  withSchemaBytes?: number;
-  compactBytes?: number;
-}
-
-const searchToolMetadata = new WeakMap<SearchableTool, SearchToolMetadata>();
-
-const metadataFor = (tool: SearchableTool): SearchToolMetadata => {
-  const cached = searchToolMetadata.get(tool);
-  if (cached !== undefined) return cached;
-  const metadata: SearchToolMetadata = {
-    nameLower: tool.name.toLowerCase(),
-    descriptionLower: tool.description.toLowerCase(),
-  };
-  searchToolMetadata.set(tool, metadata);
-  return metadata;
-};
-
-const score = (tool: SearchableTool, terms: ReadonlyArray<string>) => {
-  const { nameLower, descriptionLower } = metadataFor(tool);
+const score = (
+  tool: Pick<SearchableTool, "name" | "description">,
+  terms: ReadonlyArray<string>,
+) => {
+  const name = tool.name.toLowerCase();
+  const description = tool.description.toLowerCase();
   let total = 0;
   for (const term of terms) {
-    if (term === nameLower) total += 100;
-    else if (nameLower.includes(term)) total += 3;
-    else if (descriptionLower.includes(term)) total += 1;
+    if (term === name) total += 100;
+    else if (name.includes(term)) total += 3;
+    else if (description.includes(term)) total += 1;
   }
   return total;
 };
@@ -98,19 +79,6 @@ export const make = (
   announceListChanged: () => Effect.Effect<void>,
 ) => {
   const loaded = new Map<string, Set<string>>();
-  const queryCacheByTools = new WeakMap<
-    ReadonlyArray<SearchableTool>,
-    {
-      readonly allUnconditional: boolean;
-      readonly entries: Map<
-        string,
-        {
-          readonly results: ReadonlyArray<ListedTool>;
-          readonly found: ReadonlyArray<SearchableTool>;
-        }
-      >;
-    }
-  >();
   const load = (providerSessionId: string, names: ReadonlyArray<string>) => {
     const listed = loaded.get(providerSessionId) ?? new Set<string>();
     loaded.delete(providerSessionId);
@@ -121,58 +89,8 @@ export const make = (
       loaded.delete(oldest);
     }
   };
-  const touchQueryCache = (
-    entries: Map<
-      string,
-      {
-        readonly results: ReadonlyArray<ListedTool>;
-        readonly found: ReadonlyArray<SearchableTool>;
-      }
-    >,
-    key: string,
-    value: {
-      readonly results: ReadonlyArray<ListedTool>;
-      readonly found: ReadonlyArray<SearchableTool>;
-    },
-  ) => {
-    entries.delete(key);
-    entries.set(key, value);
-    for (const oldest of entries.keys()) {
-      if (entries.size <= 128) break;
-      entries.delete(oldest);
-    }
-  };
   return McpToolExposure.of({
-    search: Effect.fnUntraced(function* (providerSessionId, query, options) {
-      const allTools = tools();
-      let queryCache = queryCacheByTools.get(allTools);
-      if (queryCache === undefined) {
-        queryCache = {
-          allUnconditional: allTools.every((tool) => tool.isEnabled === undefined),
-          entries: new Map(),
-        };
-        queryCacheByTools.set(allTools, queryCache);
-      }
-      const cacheKey = `${options?.mode ?? "default"}\0${query}`;
-      const revealFound = (found: ReadonlyArray<SearchableTool>) => {
-        if (options?.mode !== "deferred-proxy" && found.length > 0) {
-          load(
-            providerSessionId,
-            found.map((tool) => tool.name),
-          );
-          return announceListChanged();
-        }
-        return Effect.void;
-      };
-      if (queryCache.allUnconditional) {
-        const cached = queryCache.entries.get(cacheKey);
-        if (cached !== undefined) {
-          touchQueryCache(queryCache.entries, cacheKey, cached);
-          yield* revealFound(cached.found);
-          return cached.results;
-        }
-      }
-
+    search: Effect.fn("McpToolExposure.search")(function* (providerSessionId, query, options) {
       const terms = query
         .toLowerCase()
         .split(/[^a-z0-9_]+/u)
@@ -183,77 +101,53 @@ export const make = (
       ) {
         terms.push("schedule_task");
       }
-
-      const topTools: Array<SearchableTool> = [];
-      const topScores: Array<number> = [];
-      for (const tool of allTools) {
-        if (
-          tool.name === TOOL_SEARCH ||
-          tool.name === TOOL_CALL ||
-          (tool.isEnabled !== undefined && !tool.isEnabled())
-        ) {
-          continue;
-        }
-        const toolScore = score(tool, terms);
-        if (toolScore <= 0) continue;
-        let insertAt = topScores.length;
-        for (let index = 0; index < topScores.length; index += 1) {
-          if (topScores[index]! < toolScore) {
-            insertAt = index;
-            break;
-          }
-        }
-        topScores.splice(insertAt, 0, toolScore);
-        topTools.splice(insertAt, 0, tool);
-        if (topTools.length > MAX_RESULTS) {
-          topScores.pop();
-          topTools.pop();
-        }
-      }
-      const found = topTools;
-
-      let results: ReadonlyArray<ListedTool>;
+      const found = tools()
+        .filter(
+          (tool) =>
+            tool.name !== TOOL_SEARCH &&
+            tool.name !== TOOL_CALL &&
+            (tool.isEnabled === undefined || tool.isEnabled()),
+        )
+        .map((tool) => ({ tool, score: score(tool, terms) }))
+        .filter((match) => match.score > 0)
+        .sort((a, b) => b.score - a.score)
+        .slice(0, MAX_RESULTS)
+        .map((match) => match.tool);
       if (options?.mode === "deferred-proxy") {
-        const listed: Array<ListedTool> = [];
-        let usedBytes = 12;
+        const results: Array<ListedTool> = [];
         for (const tool of found) {
-          const metadata = metadataFor(tool);
-          metadata.withSchema ??= {
+          const withSchema: ListedTool = {
             name: tool.name,
             description: tool.description,
             inputSchema: tool.inputSchema,
           };
-          metadata.withSchemaBytes ??= utf8Bytes(metadata.withSchema);
-          const commaBytes = listed.length > 0 ? 1 : 0;
-          if (usedBytes + metadata.withSchemaBytes + commaBytes <= MAX_PROXY_SCHEMA_BYTES) {
-            usedBytes += metadata.withSchemaBytes + commaBytes;
-            listed.push(metadata.withSchema);
+          if (utf8Bytes({ tools: [...results, withSchema] }) <= MAX_PROXY_SCHEMA_BYTES) {
+            results.push(withSchema);
             continue;
           }
-          metadata.compact ??= { name: tool.name, description: tool.description };
-          metadata.compactBytes ??= utf8Bytes(metadata.compact);
-          if (usedBytes + metadata.compactBytes + commaBytes <= MAX_PROXY_SCHEMA_BYTES) {
-            usedBytes += metadata.compactBytes + commaBytes;
-            listed.push(metadata.compact);
+          const compact: ListedTool = { name: tool.name, description: tool.description };
+          if (utf8Bytes({ tools: [...results, compact] }) <= MAX_PROXY_SCHEMA_BYTES) {
+            results.push(compact);
             continue;
           }
-          if (listed.length === 0) {
-            listed.push({
+          if (results.length === 0) {
+            results.push({
               name: tool.name,
               description: `${tool.description.slice(0, 200)} (Truncated: exceeds response budget.)`,
             });
           }
           break;
         }
-        results = listed;
-      } else {
-        yield* revealFound(found);
-        results = found.map(({ name, description }) => ({ name, description }));
+        return results;
       }
-      if (queryCache.allUnconditional) {
-        touchQueryCache(queryCache.entries, cacheKey, { results, found });
+      if (found.length > 0) {
+        load(
+          providerSessionId,
+          found.map((tool) => tool.name),
+        );
+        yield* announceListChanged();
       }
-      return results;
+      return found.map(({ name, description }) => ({ name, description }));
     }),
     isListed: (providerSessionId, tool, mode = "deferred") =>
       mode === "deferred-proxy"

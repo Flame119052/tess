@@ -1,10 +1,10 @@
 # Keybindings
 
-Find every command ID and its default shortcut in **Settings → Keybindings** on web and desktop. Select a command there to change its binding.
+Customize keyboard shortcuts in **Settings → Keybindings** on web and desktop. That page lists every available command ID and default binding.
 
-From the binding's row menu, select **Unassign** to remove it or **Reset to default** to restore the built-in binding.
+To free a default shortcut, choose **Unassign** from its row menu (**Reset to default** restores it).
 
-Use `mod` for Command on macOS and Control on Windows or Linux.
+> Note: `mod` means `Cmd` on macOS and `Ctrl` on Windows and Linux.
 
 ## Common composer shortcuts
 
@@ -17,21 +17,21 @@ Use `mod` for Command on macOS and Control on Windows or Linux.
 | Send first queued message   | `Ctrl+Enter`    | Empty or unfocused composer on Windows/Linux; `mod+Shift+Enter` also works while typing. Steers if running, or starts a turn if stopped. |
 | Pick model                  | `mod+shift+m`   | `mod+shift+up/down` switches providers inside the picker.                                                                                |
 | Pick host / environment     | `mod+shift+h`   | Bind **Composer: Cycle Host** to step without a menu.                                                                                    |
-| Pick effort                 | `mod+shift+e`   | Bind **Increase/Decrease Effort** to step without a menu.                                                                                |
+| Pick effort                 | `mod+shift+e`   | Use `ctrl+shift+,` to decrease effort or `ctrl+shift+.` to increase it without opening the picker. Use Control on Mac too.               |
 | Pick permissions            | `mod+shift+a`   |                                                                                                                                          |
 | Pick workspace mode         | `mod+shift+x`   | `mod+shift+l` reuses the previous worktree directly.                                                                                     |
 | Pick Git branch             | `mod+shift+g`   |                                                                                                                                          |
 
-Under **Settings → Chat → Send shortcut**, choose `Enter` or `mod+Enter` for send. `Shift+Enter` inserts a newline in either case.
+Configure whether `Enter` sends or requires `mod+Enter` in **Settings → Chat → Send shortcut** (`Shift+Enter` always inserts a newline).
 
-Use `Left` or `Shift+Tab` to reach the provider list. Use `Right` to return to search or enter the effort picker, and select with `Up`, `Down`, and `Enter`.
+In the model picker, use `Left`/`Shift+Tab` to move to the provider list, `Right` to return to search or move into effort levels, and `Up`/`Down`/`Enter` to select.
 
 ## Copy pull request and thread references
 
-- Copy the open pull request URL with `mod+shift+c`. With no PR open, it copies a thread link that pastes as a chip.
-- Copy just the open pull request's `#number` with `mod+shift+k`.
+- `mod+shift+c`: Copies the open PR's URL (or copies a thread chip link when no PR is open).
+- `mod+shift+k`: Copies the open PR's `#number`.
 
-Change those shortcuts under **Copy Link or Thread** and **Copy Number** in **Settings → Keybindings**.
+Remap under **Copy Link or Thread** and **Copy Number** in **Settings → Keybindings**.
 
 ## Find
 
@@ -42,12 +42,12 @@ Change those shortcuts under **Copy Link or Thread** and **Copy Number** in **Se
 
 ## Hardware keyboards on iPad and Android
 
-- **iPad.** `Cmd+1` through `Cmd+9` open the first nine visible threads. `Cmd+K` opens the palette, where `>` filters to actions. `Cmd+Shift+H` cycles hosts for a new thread. `Return` sends, `Shift+Return` inserts a newline, and `Cmd+Return` uses the other follow-up action. Change Return under **Settings → Keyboard**.
-- **Android.** The hardware keyboard uses the same composer shortcuts with Control in place of Command. Return on the software keyboard inserts a newline.
+- **iPad**: `Cmd+1`–`Cmd+9` open the first nine visible threads; `Cmd+K` opens the command palette (prefix with `>` for actions only); `Cmd+Shift+H` cycles host on a new thread. `Return` sends (`Shift+Return` for newline; `Cmd+Return` for opposite follow-up). Change Return behavior in **Settings → Keyboard**.
+- **Android**: Same composer Return behavior using `Ctrl` instead of `Cmd`. The on-screen keyboard's Return always inserts a newline.
 
 ## Edit the configuration file
 
-On the environment's machine, edit the JSON array in `~/.tess/userdata/keybindings.json`.
+Keybindings are stored on the environment's machine at `~/.t3/userdata/keybindings.json` as a JSON array:
 
 ```json
 [
@@ -56,38 +56,42 @@ On the environment's machine, edit the JSON array in `~/.tess/userdata/keybindin
 ]
 ```
 
-On startup, Tess adds new defaults while keeping customized commands. It skips individual invalid rules. If it cannot parse the file, it uses the defaults.
+New default bindings are added on startup without overwriting customized commands. Invalid rules are ignored; an unparseable file falls back to defaults.
 
 ### Rule shape and key syntax
 
-Provide a `key` and `command` and optionally a `when` expression. To bind a project action, use `script.{id}.run`, such as `script.test.run`.
+Each rule requires `key` and `command`, plus an optional `when` condition. Project scripts use `script.{id}.run` (e.g. `script.test.run`).
 
-Use `+` between modifiers and a key. Accepted modifiers include `mod`, `cmd` or `meta`, `ctrl` or `control`, `alt` or `option`, and `shift`.
+Join modifiers and keys with `+` (`mod`, `cmd`/`meta`, `ctrl`/`control`, `alt`/`option`, `shift`).
 
 ### When conditions
 
 Available context keys: `terminalFocus`, `terminalOpen`, `previewFocus`, `previewOpen`, `rightPanelOpen`, `modelPickerOpen`, `usagePageOpen`, `composerFocus`, `draftThreadRoute`, `turnRunning`, `composerEmpty`, `editableFocus`, `isMac`, `isWeb`, `isDesktop`. Unknown keys evaluate to `false`.
 
-Use `!`, `&&`, `||`, and parentheses to combine context checks.
+Combine with `!`, `&&`, `||`, and parentheses:
 
 ```json
 { "key": "mod+j", "command": "terminal.toggle", "when": "terminalOpen && !terminalFocus" }
 ```
 
-The default `isDesktop` condition on `mod+1` through `mod+9` lets the browser keep those shortcuts for tabs. To use them for threads on web, remove the condition in Settings.
+> Tip: `mod+1`–`mod+9` default to `isDesktop` so they don't hijack browser tabs. Remove that condition in Settings if you want thread jumps on web.
 
 ## Precedence
 
-When rules overlap, the final matching entry in `keybindings.json` takes precedence, even if it runs a different command. Put specific rules below general ones.
+The last matching rule in `keybindings.json` wins, even across different commands. Place more specific rules after general ones.
 
 ## Commands with special behavior
 
 - `thread.stop` (`Escape`): Interrupts the running turn when no dialog, menu, Find bar, or text input (except an empty composer) has focus.
 - `thread.popout` (desktop only) opens the thread in its own window or returns it to the main window. Enable **Settings → Labs → Thread pop-out windows** and assign a shortcut to use it.
 - `thread.regenerateTitle`: Regenerates the focused thread's title (unbound by default).
+- `thread.previousTurn` / `thread.nextTurn` (unbound by default): Jumps to the previous or next prompt in the open thread, like the minimap arrows.
+- `thread.toggleRead` (unbound by default): Marks the focused thread's latest result read or unread.
 - `chat.citeSelection`: Cites the text selected in an assistant message, like clicking **Cite** (unbound by default).
 - `thread.undo` (`mod+z`): Undoes recent sidebar actions (unpin, settle, snooze, archive, discard draft) within 5 seconds, including consecutive actions of the same kind.
 - `navigation.back` (`mod+[`) / `navigation.forward` (`mod+]`): Moves through visited pages.
+- On desktop, `Ctrl+Tab` (`thread.next`) and `Ctrl+Shift+Tab` (`thread.previous`) cycle through the sidebar in the same order as `mod+1` through `mod+9`. Browsers reserve these shortcuts for tabs.
+- To switch by visit history, assign shortcuts to `thread.recent.next` and `thread.recent.previous` in **Settings → Keybindings**. With a Ctrl shortcut, hold Ctrl to see the list, press Tab to move, then release Ctrl to open the selected thread. Press Escape to cancel.
 - `chat.new` / `chat.newLocal` / `chat.newWithoutProject` (`mod+alt+n`): Start new threads using your [new-thread defaults](./thread-sidebar.md#start-a-thread) or [without a project](./thread-sidebar.md#start-without-a-project).
 
 ## Reserved and platform shortcuts
@@ -98,4 +102,4 @@ When rules overlap, the final matching entry in `keybindings.json` takes precede
 
 ## Desktop quit shortcut
 
-In **Hold** mode, the default, hold `Cmd+Q` on macOS or `Ctrl+Q` on Windows or Linux for 1.2 seconds, or press it twice within 500 ms. Choose **Direct** or **Double press** instead under **Settings → General → Confirmations → Quit shortcut**. The application menu's Quit action exits immediately.
+`Cmd+Q` (macOS) or `Ctrl+Q` (Windows/Linux) defaults to **Hold** mode: hold for 1.2 seconds or press twice within 500 ms. Change this in **Settings → General → Confirmations → Quit shortcut** to **Direct** or **Double press**. Quitting from the application menu always exits immediately.

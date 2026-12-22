@@ -61,7 +61,6 @@ import { appAtomRegistry } from "~/rpc/atomRegistry";
 import {
   ServerUpdateAction,
   ServerUpdatesAction,
-  serverUpdateStageLabel,
   type ServerUpdateTarget,
 } from "./ServerUpdateAction";
 
@@ -165,14 +164,6 @@ describe("ServerUpdateAction", () => {
       expect(testState.updateServer).toHaveBeenCalledTimes(allowed ? 1 : 0);
     },
   );
-});
-
-describe("serverUpdateStageLabel", () => {
-  it("reports installing separately from downloading", () => {
-    expect(serverUpdateStageLabel("downloading")).toBe("Downloading…");
-    expect(serverUpdateStageLabel("installing")).toBe("Installing…");
-    expect(serverUpdateStageLabel("resuming")).toBe("Restarting…");
-  });
 });
 
 describe("ServerUpdatesAction", () => {

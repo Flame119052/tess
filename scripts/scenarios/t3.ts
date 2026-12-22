@@ -1,3 +1,4 @@
+/// <reference lib="dom" />
 // `test` for web scenarios: e2e's web test plus `t3`, which seeds state and opens the signed-in
 // app. `t3-mobile.ts` is the same for the iOS app.
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -5,6 +6,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeWS from "@effect/platform-node/NodeWS";
 import { test as base, type Cookie } from "@e2e-dev/web";
 import {
+  type ClientSettings,
   CommandId,
   EnvironmentHttpApi,
   ORCHESTRATION_PROTOCOL_VERSION,
@@ -20,8 +22,6 @@ import * as FileSystem from "effect/FileSystem";
 import * as HttpApiClient from "effect/http-api/HttpApiClient";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
-import type { PlatformError } from "effect/PlatformError";
-import type * as Scope from "effect/Scope";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import {
@@ -32,7 +32,7 @@ import {
   HttpClientRequest,
   HttpClientResponse,
 } from "effect/http";
-import { RpcClient, type RpcClientError, RpcSerialization } from "effect/rpc";
+import { RpcClient, RpcSerialization } from "effect/rpc";
 import { Socket } from "effect/socket";
 
 import { APP_DIR, T3_HOME } from "../e2e.config.ts";
@@ -68,7 +68,7 @@ export interface T3 extends T3State {
    * Opens the app, signed in, at a path or on a thread `t3.thread` returned. Opening the thread
    * by its link is the reliable way to reach it: a sidebar row covers its own title text.
    */
-  readonly open: (target?: string | T3Thread) => Promise<void>;
+  readonly open: (target?: string | T3Thread, settings?: Partial<ClientSettings>) => Promise<void>;
 }
 
 /** e2e's fixtures are promise functions; this is the one place an Effect becomes a promise. */
@@ -318,14 +318,7 @@ export const environmentId = (baseUrl: string) =>
   );
 
 /** The typed RPC client of the server on `home` at `origin`, signed in through its own CLI. */
-export const rpcClient: (
-  home: string,
-  origin: string,
-) => Effect.Effect<
-  RpcClient.FromGroup<typeof WsRpcGroup, RpcClientError.RpcClientError>,
-  ScenarioError | PlatformError | HttpClientError.HttpClientError | Schema.SchemaError,
-  NodeServices.NodeServices | Scope.Scope
-> = Effect.fn("scenario.rpcClient")(function* (home: string, origin: string) {
+export const rpcClient = Effect.fn("scenario.rpcClient")(function* (home: string, origin: string) {
   const issued = yield* makeState(home).cli(["auth", "session", "issue", "--token-only"]);
   const { ticket } = yield* HttpClient.execute(
     HttpClientRequest.post(`${origin}/api/auth/websocket-ticket`).pipe(
@@ -357,7 +350,13 @@ export const test = base.extend<{ t3: T3 }>({
     await use({
       ...state,
       trackProject,
-      open: async (target = "/") => {
+      open: async (target = "/", settings) => {
+        if (settings) {
+          await browser.addInitScript(
+            (value) => localStorage.setItem("t3code:client-settings:v1", value),
+            JSON.stringify(settings),
+          );
+        }
         const baseUrl = app.baseUrl ?? "";
         await browser.setCookies(await runPromise(signIn(baseUrl)));
         await app.open(

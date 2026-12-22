@@ -1,23 +1,21 @@
+import { graphemePrefixByCodePoints } from "@t3tools/shared/graphemes";
+
 import {
   type McpServerConfig,
   type McpServerProjectOverride,
   type McpServerVariable,
   OrchestratorMcpFailure,
   type ProjectId,
-  type ProviderSetupError,
   type SecretRef,
   type ServerSettings,
 } from "@t3tools/contracts";
-import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Environment from "../../../environment/ServerEnvironment.ts";
 import * as HostResources from "../../../resourceTelemetry/HostResources.ts";
-import * as LoadGuard from "../../../loadGuard/LoadGuard.ts";
 import * as ThreadCommandExecutor from "../../../orchestration-v2/ThreadCommandExecutor.ts";
 import * as McpSignIn from "../../../mcpApps/McpSignIn.ts";
 import * as Project from "../../../project/ProjectService.ts";
-import * as ProviderLifecycleService from "../../../provider/ProviderLifecycleService.ts";
 import * as SecretRequests from "../../../secrets/SecretRequests.ts";
 import * as Settings from "../../../serverSettings.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
@@ -25,41 +23,26 @@ import * as McpToolAccess from "../../McpToolAccess.ts";
 import { readCaller, unavailable } from "../../threadAccess.ts";
 import { EnvironmentToolkit } from "./tools.ts";
 
-const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
-const MARK = /^\p{M}/u;
-
-// Keep whole grapheme clusters within the code point limit so a flag or joined emoji is never cut.
 function cutInstructions(text: string, limit: number) {
-  const starts: number[] = [];
-  let count = 0;
-  for (const { index, segment } of graphemes.segment(text)) {
-    count += Array.from(segment).length;
-    if (count > limit) {
-      // Segmenter splits some dependent vowel signs (Myanmar ါ) off their letter; drop the letter too.
-      let end = index;
-      while (end > 0 && MARK.test(text.slice(end, end + 2))) end = starts.pop() ?? 0;
-      return { text: text.slice(0, end), truncated: true };
-    }
-    starts.push(index);
-  }
-  return { text, truncated: false };
+  const kept = graphemePrefixByCodePoints(text, limit);
+  return { text: kept, truncated: kept.length < text.length };
 }
 
 export function preferences(settings: ServerSettings) {
   const {
+    environmentName,
     defaultThreadEnvMode,
     newWorktreesStartFromOrigin,
     enableProviderUpdateChecks,
-    autoUpdateProviders,
     backgroundActivity,
     sourceControlWritingStyle,
   } = settings;
   const instructions = cutInstructions(sourceControlWritingStyle.customInstructions, 4000);
   return {
+    environmentName,
     defaultThreadEnvMode,
     newWorktreesStartFromOrigin,
     enableProviderUpdateChecks,
-    autoUpdateProviders,
     backgroundActivity: { profile: backgroundActivity.profile },
     sourceControlWritingStyle: {
       ...sourceControlWritingStyle,
@@ -269,13 +252,11 @@ const requireProject = Effect.fn("EnvironmentToolkit.requireProject")(function* 
   if (Option.isNone(project)) return yield* invalid("The project was not found.");
 });
 
-const gigabytes = (bytes: number) => bytes / 1024 ** 3;
+const GB = 1e9;
+const gigabytes = (bytes: number) => Math.round((bytes / GB) * 10) / 10;
 
-const machine = Effect.fn("EnvironmentToolkit.machine")(function* (
-  reserve: ServerSettings["loadGuard"]["reserve"],
-) {
+const machine = Effect.gen(function* () {
   const hostResources = yield* HostResources.HostResources;
-  const guardState = yield* LoadGuard.LoadGuard.pipe(Effect.flatMap((guard) => guard.state));
   const [snapshot, pressure] = yield* Effect.all([hostResources.read, hostResources.readPressure], {
     concurrency: "unbounded",
   });
@@ -287,25 +268,14 @@ const machine = Effect.fn("EnvironmentToolkit.machine")(function* (
       disk: pressure.disk,
     },
     cpuCount: snapshot.cpuCount,
-    sampleAgeMs: Math.max(0, (yield* Clock.currentTimeMillis) - snapshot.sampledAt),
-    ...(reserve === undefined ? {} : { reserve }),
-    cpuUsedPercent: snapshot.cpuUtilization === null ? null : snapshot.cpuUtilization * 100,
+    cpuUsedPercent:
+      snapshot.cpuUtilization === null ? null : Math.round(snapshot.cpuUtilization * 100),
     memoryAvailableGb: gigabytes(snapshot.availableMemoryBytes),
     memoryTotalGb: gigabytes(snapshot.totalMemoryBytes),
     diskFreeGb:
       snapshot.diskFreeBytes === undefined || snapshot.diskFreeBytes === null
         ? null
         : gigabytes(snapshot.diskFreeBytes),
-    loadGuard: {
-      state:
-        guardState.level === "severe"
-          ? ("queueing" as const)
-          : guardState.level === "elevated" || guardState.held.length > 0
-            ? ("busy" as const)
-            : ("calm" as const),
-      queuedCount: guardState.held.length,
-    },
-    enforcesJobClass: guardState.enabled,
   };
 });
 
@@ -320,9 +290,6 @@ const access = Effect.gen(function* () {
     });
   return { ...context, descriptor, settings: yield* Settings.ServerSettingsService };
 });
-const providerFailure = (error: ProviderSetupError) =>
-  new OrchestratorMcpFailure({ code: "orchestration_error", message: error.detail });
-
 export const layer = McpToolAccess.toLayer(EnvironmentToolkit, {
   t3_environment_read: McpToolAccess.reads(() =>
     Effect.gen(function* () {
@@ -334,7 +301,7 @@ export const layer = McpToolAccess.toLayer(EnvironmentToolkit, {
         serverVersion: descriptor.serverVersion,
         platform: descriptor.platform,
         preferences: preferences(current),
-        machine: yield* machine(current.loadGuard.reserve),
+        machine: yield* machine,
       };
     }),
   ),
@@ -406,19 +373,6 @@ export const layer = McpToolAccess.toLayer(EnvironmentToolkit, {
       return yield* scope.thread === undefined
         ? update
         : executor.withLock(scope.thread.threadId, update);
-    }),
-  ),
-  t3_provider_removal_plan: McpToolAccess.reads((input) =>
-    Effect.gen(function* () {
-      const lifecycle = yield* ProviderLifecycleService.ProviderLifecycleService;
-      return yield* lifecycle.describe(input).pipe(Effect.mapError(providerFailure));
-    }),
-  ),
-  t3_provider_remove: McpToolAccess.writesEnvironment((input, check) =>
-    Effect.gen(function* () {
-      yield* check;
-      const lifecycle = yield* ProviderLifecycleService.ProviderLifecycleService;
-      return yield* lifecycle.remove(input).pipe(Effect.mapError(providerFailure));
     }),
   ),
 });

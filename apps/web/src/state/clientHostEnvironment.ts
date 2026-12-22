@@ -22,26 +22,6 @@ export function isClientHostEnvironment(
   }
 }
 
-export function clientHostEnvironmentId(
-  environments: ReadonlyArray<{
-    readonly environmentId: EnvironmentId;
-    readonly entry: { readonly target: ConnectionTarget | null };
-  }>,
-  hostEnvironmentId: string | null,
-  isDesktopRenderer: boolean,
-): EnvironmentId | null {
-  return (
-    environments.find((environment) =>
-      isClientHostEnvironment(
-        environment.environmentId,
-        hostEnvironmentId,
-        environment.entry.target,
-        isDesktopRenderer,
-      ),
-    )?.environmentId ?? null
-  );
-}
-
 export const clientHostEnvironmentAtom = Atom.family((environmentId: EnvironmentId | null) =>
   Atom.make((get) => {
     if (environmentId === null) return false;

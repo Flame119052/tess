@@ -14,11 +14,11 @@
       (() => {
         const LIGHT_BACKGROUND = "#ffffff";
         const DARK_BACKGROUND = "#000000";
-        const CUSTOM_THEMES_STORAGE_KEY = "tess:themes:v1";
-        const ENVIRONMENT_THEMES_STORAGE_KEY = "tess:environment-themes:v1";
-        const THEME_FOLLOW_SYSTEM_STORAGE_KEY = "tess:theme-follow-system";
-        const THEME_APPEARANCE_MODE_STORAGE_KEY = "tess:theme-appearance-mode";
-        const THEME_HALVES_STORAGE_KEY = "tess:theme-halves:v1";
+        const CUSTOM_THEMES_STORAGE_KEY = "t3code:themes:v1";
+        const ENVIRONMENT_THEMES_STORAGE_KEY = "t3code:environment-themes:v1";
+        const THEME_FOLLOW_SYSTEM_STORAGE_KEY = "t3code:theme-follow-system";
+        const THEME_APPEARANCE_MODE_STORAGE_KEY = "t3code:theme-appearance-mode";
+        const THEME_HALVES_STORAGE_KEY = "t3code:theme-halves:v1";
         const SPLASH_COLORS = {
           light: {
             background: "#ffffff",
@@ -52,48 +52,6 @@
         // Keep this small boot-time copy in sync with the built-in palettes so
         // the selected theme is visible before the app has mounted.
         const BUILT_IN_THEME_PALETTES = {
-          "tess-ink": {
-            light: {
-              background: "#f8f5ef",
-              foreground: "#302721",
-              accent: "#99502f",
-              chrome: "#f8f5ef",
-            },
-            dark: {
-              background: "#1c1916",
-              foreground: "#f4ece1",
-              accent: "#dca077",
-              chrome: "#1c1916",
-            },
-          },
-          "tess-jade": {
-            light: {
-              background: "#f4f6ee",
-              foreground: "#25352a",
-              accent: "#386c50",
-              chrome: "#f4f6ee",
-            },
-            dark: {
-              background: "#18211b",
-              foreground: "#e9f1e5",
-              accent: "#9acaa4",
-              chrome: "#18211b",
-            },
-          },
-          "tess-clay": {
-            light: {
-              background: "#f8f2ed",
-              foreground: "#392b27",
-              accent: "#995447",
-              chrome: "#f8f2ed",
-            },
-            dark: {
-              background: "#211b1a",
-              foreground: "#f5ebe5",
-              accent: "#e1a596",
-              chrome: "#211b1a",
-            },
-          },
           "t3-chat": {
             light: {
               background: "oklch(0.982446 0.010114 325.653)",
@@ -175,9 +133,6 @@
           "system",
           "light",
           "dark",
-          "tess-ink",
-          "tess-jade",
-          "tess-clay",
           "t3-chat",
           "grove",
           "ocean",
@@ -189,7 +144,6 @@
           "t3-ember",
           "t3-iris",
         ];
-        const NEW_TESS_THEME_IDS = ["tess-ink", "tess-jade", "tess-clay"];
         const setThemeColor = (color) => {
           for (const meta of document.querySelectorAll('meta[name="theme-color"]')) {
             meta.setAttribute("content", color);
@@ -229,7 +183,7 @@
           if (
             !isRecord(value) ||
             !isThemeId(value.id) ||
-            (RESERVED_THEME_IDS.includes(value.id) && !NEW_TESS_THEME_IDS.includes(value.id)) ||
+            RESERVED_THEME_IDS.includes(value.id) ||
             !isThemeLabel(value.label) ||
             !isThemeAppearance(value.appearance) ||
             !isRecord(value.colors)
@@ -244,13 +198,9 @@
               (appearance === value.appearance || isRecord(colors)),
           );
         };
-        const getStoredItem = (key) => {
-          const value = window.localStorage.getItem(key);
-          return value ?? window.localStorage.getItem(`t3code:${key.slice("tess:".length)}`);
-        };
         const findStoredTheme = (storageKey, themeId) => {
           try {
-            const parsed = JSON.parse(getStoredItem(storageKey) ?? "null");
+            const parsed = JSON.parse(window.localStorage.getItem(storageKey) ?? "null");
             if (!Array.isArray(parsed)) return null;
             return (
               parsed.find((value) => isStoredCustomTheme(value) && value.id === themeId) ?? null
@@ -261,8 +211,7 @@
         };
         // Same precedence as getThemeDefinition: saved custom themes, then published ones.
         const findCustomTheme = (themeId) => {
-          if (RESERVED_THEME_IDS.includes(themeId) && !NEW_TESS_THEME_IDS.includes(themeId))
-            return null;
+          if (RESERVED_THEME_IDS.includes(themeId)) return null;
           return (
             findStoredTheme(CUSTOM_THEMES_STORAGE_KEY, themeId) ??
             findStoredTheme(ENVIRONMENT_THEMES_STORAGE_KEY, themeId)
@@ -270,14 +219,7 @@
         };
 
         try {
-          const storedTheme = getStoredItem("tess:theme");
-          let hasStoredHalves = false;
-          try {
-            const halves = JSON.parse(getStoredItem(THEME_HALVES_STORAGE_KEY) ?? "null");
-            hasStoredHalves =
-              isRecord(halves) &&
-              ["light", "dark"].some((mode) => typeof halves[mode] === "string");
-          } catch {}
+          const storedTheme = window.localStorage.getItem("t3code:theme");
           const prefersDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
           const LEGACY_THEME_IDS = {
             "t3-chat-dark": "t3-chat",
@@ -288,14 +230,10 @@
           };
           const isLegacyT3ChatDark = storedTheme === "t3-chat-dark";
           const themeId =
-            storedTheme === null
-              ? hasStoredHalves
-                ? "system"
-                : "tess-ink"
-              : (LEGACY_THEME_IDS[storedTheme] ?? storedTheme);
+            storedTheme === null ? "" : (LEGACY_THEME_IDS[storedTheme] ?? storedTheme);
           const legacyMode = isLegacyT3ChatDark ? "dark" : null;
-          const customTheme = findCustomTheme(themeId);
-          const builtInModes = customTheme ? null : (BUILT_IN_THEME_MODES[themeId] ?? null);
+          const builtInModes = BUILT_IN_THEME_MODES[themeId] ?? null;
+          const customTheme = builtInModes ? null : findCustomTheme(themeId);
           const themeModes =
             builtInModes ??
             (customTheme
@@ -308,19 +246,14 @@
             storedTheme === "dark" ||
             storedTheme === "system" ||
             themeModes !== null;
-          const theme =
-            storedTheme === null
-              ? hasStoredHalves
-                ? "system"
-                : "tess-ink"
-              : isKnownTheme
-                ? storedTheme
-                : "system";
+          const theme = isKnownTheme && storedTheme ? storedTheme : "system";
           const isThemed = isKnownTheme && themeModes !== null;
           const baseAppearance = customTheme ? customTheme.appearance : "light";
           const systemMode = prefersDark ? "dark" : "light";
-          const storedAppearanceMode = getStoredItem(THEME_APPEARANCE_MODE_STORAGE_KEY);
-          const storedFollowSystem = getStoredItem(THEME_FOLLOW_SYSTEM_STORAGE_KEY);
+          const storedAppearanceMode = window.localStorage.getItem(
+            THEME_APPEARANCE_MODE_STORAGE_KEY,
+          );
+          const storedFollowSystem = window.localStorage.getItem(THEME_FOLLOW_SYSTEM_STORAGE_KEY);
           const preferenceMode =
             theme === "light" || theme === "dark" ? theme : (legacyMode ?? baseAppearance);
           const appearanceMode = isThemePreferenceMode(storedAppearanceMode)
@@ -329,7 +262,7 @@
               ? "system"
               : storedFollowSystem === "false"
                 ? preferenceMode
-                : theme === "system" || storedTheme === null
+                : theme === "system"
                   ? "system"
                   : preferenceMode;
           // A valid mix half for the wanted appearance takes over: it decides
@@ -339,12 +272,14 @@
           let halfThemeId = null;
           let halfCustomTheme = null;
           try {
-            const halvesRaw = JSON.parse(getStoredItem(THEME_HALVES_STORAGE_KEY) ?? "null");
+            const halvesRaw = JSON.parse(
+              window.localStorage.getItem(THEME_HALVES_STORAGE_KEY) ?? "null",
+            );
             const candidate = isRecord(halvesRaw) ? halvesRaw[wantedMode] : null;
             if (typeof candidate === "string") {
               const halfId = LEGACY_THEME_IDS[candidate] ?? candidate;
-              const halfCustom = findCustomTheme(halfId);
-              const halfBuiltIn = halfCustom ? null : (BUILT_IN_THEME_MODES[halfId] ?? null);
+              const halfBuiltIn = BUILT_IN_THEME_MODES[halfId] ?? null;
+              const halfCustom = halfBuiltIn ? null : findCustomTheme(halfId);
               const halfModes =
                 halfBuiltIn ??
                 (halfCustom
@@ -419,7 +354,7 @@
           }
           // A resolved half is a selection even when the base theme is gone
           // (deleting the base leaves the mix pointing at a real theme).
-          const hasSelection = halfThemeId !== null || isKnownTheme;
+          const hasSelection = halfThemeId !== null || (isKnownTheme && storedTheme !== null);
           if (hasSelection) {
             document.documentElement.dataset.themeSelected = "true";
           } else {
@@ -512,11 +447,56 @@
 
       #boot-shell-progress {
         position: absolute;
-        top: 100%;
-        width: min(360px, 80vw);
+        top: calc(100% + 8px);
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 8px;
+        width: min(280px, 80vw);
         text-align: center;
         font: 13px system-ui;
-        opacity: 0.7;
+      }
+
+      #boot-shell-progress[hidden] {
+        display: none;
+      }
+
+      #boot-shell-progress-title {
+        margin: 0;
+        font-weight: 500;
+      }
+
+      #boot-shell-progress-track {
+        position: relative;
+        width: 100%;
+        height: 4px;
+        overflow: hidden;
+        border-radius: 999px;
+        background: color-mix(in srgb, currentColor 12%, transparent);
+      }
+
+      #boot-shell-progress-track > div {
+        position: absolute;
+        inset: 0 auto 0 0;
+        border-radius: inherit;
+        background: currentColor;
+        transition: width 400ms ease-out;
+      }
+
+      #boot-shell-progress-step {
+        opacity: 0.3;
+      }
+
+      #boot-shell-progress-meta,
+      #boot-shell-progress-hint {
+        margin: 0;
+        opacity: 0.6;
+        font-variant-numeric: tabular-nums;
+      }
+
+      #boot-shell-progress-hint {
+        font-size: 12px;
+        line-height: 1.4;
       }
 
       /* App CSS locks body and #root scrolling once main loads, so the error screen scrolls itself. */
@@ -755,32 +735,74 @@
       if (desktopDisplayName) document.title = desktopDisplayName;
     </script>
     <!-- vite.config.ts stamps the web build's channel into this title. -->
-    <title>Tess</title>
+    <title>T3 Code</title>
   </head>
   <body>
     <div id="root">
       <div id="boot-shell">
-        <div id="boot-shell-card" aria-label="Tess splash screen">
-          <img id="boot-shell-logo" src="/apple-touch-icon.png" alt="Tess" />
-          <p id="boot-shell-progress" role="status" aria-live="polite"></p>
+        <div id="boot-shell-card" aria-label="T3 Code splash screen">
+          <img id="boot-shell-logo" src="/apple-touch-icon.png" alt="T3 Code" />
+          <div id="boot-shell-progress" hidden>
+            <p id="boot-shell-progress-title">Finishing update</p>
+            <div id="boot-shell-progress-track" aria-hidden="true">
+              <div id="boot-shell-progress-step"></div>
+              <div id="boot-shell-progress-done"></div>
+            </div>
+            <p id="boot-shell-progress-meta">
+              <span id="boot-shell-progress-count" role="status"></span
+              ><span id="boot-shell-progress-elapsed" aria-hidden="true"></span>
+            </p>
+            <p id="boot-shell-progress-hint" hidden>
+              This step can take a while with a lot of chat history. T3 Code opens when it's done.
+            </p>
+          </div>
         </div>
       </div>
     </div>
     <script>
-      const migrationLabel = document.getElementById("boot-shell-progress");
+      const migrationPanel = document.getElementById("boot-shell-progress");
       const readMigrationProgress = window.desktopBridge?.getDatabaseMigrationProgress;
-      if (readMigrationProgress && migrationLabel) {
-        const updateMigrationProgress = async () => {
-          if (!migrationLabel.isConnected) return;
-          try {
-            const progress = await readMigrationProgress();
-            migrationLabel.textContent = progress
-              ? `Upgrading database (${progress.current} of ${progress.total})`
-              : "";
-          } catch {
-            migrationLabel.textContent = "";
+      if (readMigrationProgress && migrationPanel) {
+        const byId = (id) => document.getElementById(`boot-shell-progress-${id}`);
+        const [done, step, count, elapsedLabel, hint] = [
+          "done",
+          "step",
+          "count",
+          "elapsed",
+          "hint",
+        ].map(byId);
+        // The step clock shows a long migration is still working, not stuck.
+        let stepKey = "";
+        let stepStartedAt = 0;
+        const formatElapsed = (ms) => {
+          const seconds = Math.floor(ms / 1000);
+          return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+        };
+        const render = (progress) => {
+          migrationPanel.hidden = !progress;
+          if (!progress) return;
+          const key = `${progress.current}/${progress.total}`;
+          if (key !== stepKey) {
+            stepKey = key;
+            stepStartedAt = Date.now();
           }
-          if (migrationLabel.isConnected) setTimeout(updateMigrationProgress, 1000);
+          const elapsed = Date.now() - stepStartedAt;
+          done.style.width = `${((progress.current - 1) / progress.total) * 100}%`;
+          step.style.width = `${(progress.current / progress.total) * 100}%`;
+          // Only the step count is live; announcing the clock would interrupt every second.
+          const countText = `Step ${progress.current} of ${progress.total}`;
+          if (count.textContent !== countText) count.textContent = countText;
+          elapsedLabel.textContent = elapsed >= 3000 ? ` · ${formatElapsed(elapsed)}` : "";
+          hint.hidden = !progress.long && elapsed < 15000;
+        };
+        const updateMigrationProgress = async () => {
+          if (!migrationPanel.isConnected) return;
+          try {
+            render(await readMigrationProgress());
+          } catch {
+            render(null);
+          }
+          if (migrationPanel.isConnected) setTimeout(updateMigrationProgress, 1000);
         };
         void updateMigrationProgress();
       }

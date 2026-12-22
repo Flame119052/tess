@@ -1,6 +1,5 @@
 import { assert, describe, it } from "@effect/vitest";
 import {
-  EnvironmentId,
   MessageId,
   NodeId,
   type OrchestrationV2Subagent,
@@ -107,29 +106,6 @@ describe("notificationTurnItem", () => {
     task("c", "Update docs", "running"),
   ];
 
-  it("carries the linked thread of a single remote delegated task", () => {
-    const remoteChild = {
-      environmentId: EnvironmentId.make("env-box"),
-      threadId: ThreadId.make("thread:remote"),
-      label: "Box",
-    };
-    const remoteTask = {
-      ...task("r", "Remote work", "completed"),
-      childThreadId: null,
-      remoteChild,
-    } as OrchestrationV2Subagent;
-    const item = notificationTurnItem(userMessage, delivery(["r"]), [remoteTask]);
-    assert.deepInclude(item, {
-      type: "notification",
-      summary: 'Delegated task "Remote work" finished',
-      source: {
-        kind: "delegated_task",
-        taskIds: [NodeId.make("r")],
-        remoteChild,
-      },
-    });
-  });
-
   it("opens the child thread of a single delegated task", () => {
     const item = notificationTurnItem(userMessage, delivery(["a"]), tasks);
     assert.deepInclude(item, {
@@ -141,5 +117,28 @@ describe("notificationTurnItem", () => {
         childThreadId: ThreadId.make("thread:a"),
       },
     });
+  });
+
+  it("counts each outcome separately when delegated tasks end differently", () => {
+    const mixed = [
+      task("a", "Review src/math.ts", "failed"),
+      task("b", "Write tests", "completed"),
+      task("c", "Update docs", "completed"),
+    ];
+    assert.deepInclude(notificationTurnItem(userMessage, delivery(["a", "b", "c"]), mixed), {
+      outcome: "failed",
+      summary:
+        "1 delegated task failed (Review src/math.ts) and 2 finished (Write tests, Update docs)",
+    });
+    assert.deepInclude(
+      notificationTurnItem(userMessage, delivery(["a", "b"]), [
+        ...mixed.slice(0, 2),
+        task("c", "Update docs", "running"),
+      ]),
+      {
+        summary:
+          "2 of 3 delegated tasks: 1 failed (Review src/math.ts) and 1 finished (Write tests)",
+      },
+    );
   });
 });

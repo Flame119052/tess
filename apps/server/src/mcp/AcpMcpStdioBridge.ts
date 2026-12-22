@@ -3,6 +3,7 @@
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as Result from "effect/Result";
 import * as Fiber from "effect/Fiber";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
@@ -41,17 +42,12 @@ const bridgeError = (cause: unknown): AcpMcpBridgeError =>
         cause,
       });
 
-const decodeJsonLine = (line: string): Option.Option<unknown> => {
-  try {
-    return Option.some(JSON.parse(line));
-  } catch {
-    return Option.none();
-  }
-};
+const decodeJsonLine = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
 
 interface JsonRpcEnvelope {
   readonly id?: unknown;
   readonly method?: unknown;
+  readonly params?: unknown;
   readonly error?: unknown;
   readonly result?: unknown;
 }
@@ -78,6 +74,46 @@ function protocolVersionOf(entry: unknown): string | null {
       ? (result as { readonly protocolVersion?: unknown }).protocolVersion
       : undefined;
   return typeof version === "string" && version.length > 0 ? version : null;
+}
+
+/** 2026-07-28 requests name their protocol in `_meta` instead of negotiating it with `initialize`. */
+function protocolVersionClaimOf(envelope: JsonRpcEnvelope): string | null {
+  const params = envelope.params;
+  const meta =
+    typeof params === "object" && params !== null
+      ? (params as { readonly _meta?: unknown })._meta
+      : undefined;
+  const version =
+    typeof meta === "object" && meta !== null
+      ? (meta as Record<string, unknown>)["io.modelcontextprotocol/protocolVersion"]
+      : undefined;
+  return typeof version === "string" && version.length > 0 ? version : null;
+}
+
+const BASE64_HEADER_PREFIX = "=?base64?";
+const BASE64_HEADER_SUFFIX = "?=";
+
+// https://modelcontextprotocol.io/specification/2026-07-28/basic/transports#custom-headers-from-tool-parameters
+const routingHeaderValue = (value: string) =>
+  /^[\x20-\x7e]*$/.test(value) &&
+  value.trim() === value &&
+  !(value.startsWith(BASE64_HEADER_PREFIX) && value.endsWith(BASE64_HEADER_SUFFIX))
+    ? value
+    : `${BASE64_HEADER_PREFIX}${Buffer.from(value, "utf8").toString("base64")}${BASE64_HEADER_SUFFIX}`;
+
+/** The 2026-07-28 transport requires `Mcp-Method`, and `Mcp-Name` for named targets. */
+function routingHeadersOf(envelope: JsonRpcEnvelope): Record<string, string> {
+  const method = envelope.method;
+  if (typeof method !== "string") return {};
+  const params = envelope.params;
+  const target =
+    typeof params === "object" && params !== null
+      ? (params as Record<string, unknown>)[method === "resources/read" ? "uri" : "name"]
+      : undefined;
+  const named = method === "tools/call" || method === "prompts/get" || method === "resources/read";
+  return named && typeof target === "string"
+    ? { "mcp-method": method, "mcp-name": routingHeaderValue(target) }
+    : { "mcp-method": method };
 }
 
 function replyToServerRequest(envelope: JsonRpcEnvelope): unknown {
@@ -137,7 +173,7 @@ export const mcpToolSession = (
     if (!response.ok) {
       yield* discardResponseBody(response);
       return yield* new AcpMcpBridgeError({
-        message: `Tess MCP endpoint responded with HTTP ${response.status}.`,
+        message: `T3 Code MCP endpoint responded with HTTP ${response.status}.`,
       });
     }
     const payloads: Array<unknown> = [];
@@ -163,7 +199,7 @@ export const mcpToolSession = (
     if (envelope === null || envelope.error !== undefined) {
       const rpcError = Option.getOrUndefined(decodeRpcError(envelope?.error));
       return yield* new AcpMcpBridgeError({
-        message: `Tess MCP ${method} failed${envelope?.error === undefined ? "." : `: ${JSON.stringify(envelope.error)}`}`,
+        message: `T3 Code MCP ${method} failed${envelope?.error === undefined ? "." : `: ${JSON.stringify(envelope.error)}`}`,
         ...(rpcError === undefined ? {} : { rpcError }),
       });
     }
@@ -221,7 +257,10 @@ export function runAcpMcpStdioBridge(options: AcpMcpStdioBridgeOptions): Effect.
   return Effect.gen(function* () {
     let sessionId: string | null = null;
     let protocolVersion: string | null = null;
+    let sessionGeneration = 0;
     const running = new Set<Fiber.Fiber<void>>();
+    // 2026-07-28 cancels a request by closing its HTTP stream; the server ignores `notifications/cancelled`.
+    const sessionless = new Map<unknown, Fiber.Fiber<void>>();
 
     const writeMessage = (message: unknown): Effect.Effect<void> =>
       Effect.sync(() => {
@@ -230,9 +269,12 @@ export function runAcpMcpStdioBridge(options: AcpMcpStdioBridgeOptions): Effect.
 
     const handleServerPayload = Effect.fn("AcpMcpStdioBridge.handleServerPayload")(function* (
       payload: unknown,
+      requestGeneration: number,
     ): Effect.fn.Return<void> {
       for (const entry of Array.isArray(payload) ? payload : [payload]) {
-        protocolVersion = protocolVersionOf(entry) ?? protocolVersion;
+        if (requestGeneration === sessionGeneration) {
+          protocolVersion = protocolVersionOf(entry) ?? protocolVersion;
+        }
         yield* writeMessage(entry);
       }
     });
@@ -252,6 +294,14 @@ export function runAcpMcpStdioBridge(options: AcpMcpStdioBridgeOptions): Effect.
       "AcpMcpStdioBridge.forward",
     )(
       function* (line: string, envelope: JsonRpcEnvelope) {
+        // Re-initializing starts a new session; MCP rejects initialize carrying a prior session id.
+        if (envelope.method === "initialize") {
+          sessionGeneration += 1;
+          sessionId = null;
+          protocolVersion = null;
+        }
+        const requestGeneration = sessionGeneration;
+        const requestProtocolVersion = protocolVersionClaimOf(envelope) ?? protocolVersion;
         const response = yield* Effect.tryPromise({
           try: (signal) =>
             fetchImplementation(options.endpoint, {
@@ -264,33 +314,40 @@ export function runAcpMcpStdioBridge(options: AcpMcpStdioBridgeOptions): Effect.
                   ? {}
                   : { [MCP_TOOL_EXPOSURE_HEADER]: options.toolExposure }),
                 ...(sessionId === null ? {} : { "mcp-session-id": sessionId }),
-                ...(protocolVersion === null ? {} : { "mcp-protocol-version": protocolVersion }),
+                ...(requestProtocolVersion === null
+                  ? {}
+                  : { "mcp-protocol-version": requestProtocolVersion }),
+                ...routingHeadersOf(envelope),
               },
               body: line,
               signal,
             }),
           catch: bridgeError,
         });
-        sessionId = response.headers.get("mcp-session-id") ?? sessionId;
+        if (requestGeneration === sessionGeneration) {
+          sessionId = response.headers.get("mcp-session-id") ?? sessionId;
+        }
         if (!response.ok) {
           if (envelope.id !== undefined) {
             yield* respondWithError(
               envelope.id,
-              `Tess MCP endpoint responded with HTTP ${response.status}.`,
+              `T3 Code MCP endpoint responded with HTTP ${response.status}.`,
             );
           }
           return yield* discardResponseBody(response);
         }
-        yield* Stream.runForEach(responsePayloads(response, bridgeError), handleServerPayload);
+        yield* Stream.runForEach(responsePayloads(response, bridgeError), (payload) =>
+          handleServerPayload(payload, requestGeneration),
+        );
       },
       (effect, _line, envelope) =>
         effect.pipe(
           Effect.catchCause((cause) => {
-            if (envelope.id === undefined) return Effect.void;
+            if (envelope.id === undefined || Cause.hasInterruptsOnly(cause)) return Effect.void;
             const error = Cause.squash(cause);
             return respondWithError(
               envelope.id,
-              `Tess MCP bridge request failed: ${error instanceof Error ? error.message : String(error)}`,
+              `T3 Code MCP bridge request failed: ${error instanceof Error ? error.message : String(error)}`,
             );
           }),
         ),
@@ -300,30 +357,23 @@ export function runAcpMcpStdioBridge(options: AcpMcpStdioBridgeOptions): Effect.
     let sessionBarrier: Effect.Effect<void> = Effect.void;
     let sessionBarrierPending = false;
 
-    // This runs once per stdio JSON-RPC frame; tracing would add a span to every frame.
-    const forkRunning = Effect.fnUntraced(function* (
+    const launch = Effect.fn("AcpMcpStdioBridge.launch")(function* (
       task: Effect.Effect<void>,
-      onComplete?: () => void,
-    ) {
-      let fiber: Fiber.Fiber<void> | undefined;
-      fiber = yield* Effect.forkChild(
-        task.pipe(
-          Effect.ensuring(
+      sessionlessId?: unknown,
+    ): Effect.fn.Return<void> {
+      const fiber = yield* Effect.forkChild(task);
+      running.add(fiber);
+      if (sessionlessId !== undefined) sessionless.set(sessionlessId, fiber);
+      yield* Effect.forkChild(
+        Fiber.await(fiber).pipe(
+          Effect.andThen(
             Effect.sync(() => {
-              if (fiber !== undefined) running.delete(fiber);
-              onComplete?.();
+              running.delete(fiber);
+              if (sessionless.get(sessionlessId) === fiber) sessionless.delete(sessionlessId);
             }),
           ),
         ),
       );
-      running.add(fiber);
-      return fiber;
-    });
-
-    const launch = Effect.fn("AcpMcpStdioBridge.launch")(function* (
-      task: Effect.Effect<void>,
-    ): Effect.fn.Return<void> {
-      yield* forkRunning(task);
     });
 
     const dispatch = Effect.fn("AcpMcpStdioBridge.dispatch")(function* (
@@ -344,22 +394,39 @@ export function runAcpMcpStdioBridge(options: AcpMcpStdioBridgeOptions): Effect.
       }
       if (isSessionHandshake) {
         const prior = sessionBarrier;
-        let barrier: Effect.Effect<void>;
-        const fiber = yield* forkRunning(
-          prior.pipe(Effect.andThen(forward(line, envelope))),
-          () => {
-            if (sessionBarrier === barrier) sessionBarrierPending = false;
-          },
-        );
-        barrier = Fiber.await(fiber).pipe(Effect.asVoid);
+        const fiber = yield* Effect.forkChild(prior.pipe(Effect.andThen(forward(line, envelope))));
+        running.add(fiber);
+        const barrier = Fiber.await(fiber).pipe(Effect.asVoid);
         sessionBarrier = barrier;
         sessionBarrierPending = true;
+        yield* Effect.forkChild(
+          Fiber.await(fiber).pipe(
+            Effect.andThen(
+              Effect.sync(() => {
+                running.delete(fiber);
+                if (sessionBarrier === barrier) sessionBarrierPending = false;
+              }),
+            ),
+          ),
+        );
         return;
+      }
+      if (envelope.method === "notifications/cancelled") {
+        const params = envelope.params;
+        const cancelled = sessionless.get(
+          typeof params === "object" && params !== null
+            ? (params as { readonly requestId?: unknown }).requestId
+            : undefined,
+        );
+        if (cancelled !== undefined) return yield* Fiber.interrupt(cancelled);
       }
       const task = sessionBarrierPending
         ? sessionBarrier.pipe(Effect.andThen(forward(line, envelope)))
         : forward(line, envelope);
-      return yield* launch(task);
+      return yield* launch(
+        task,
+        protocolVersionClaimOf(envelope) === null ? undefined : envelope.id,
+      );
     });
 
     // node:readline also splits on U+2028/U+2029, which JSON.stringify leaves raw inside strings.
@@ -430,14 +497,30 @@ export async function runAcpMcpCliFastPath(
     process.exitCode = 2;
     return;
   }
-  let result = await Effect.runPromise(
-    callAcpMcpTool({
-      endpoint,
-      authorization,
-      tool,
-      arguments: parsed as Record<string, unknown>,
-    }),
+  const outcome = await Effect.runPromise(
+    Effect.result(
+      callAcpMcpTool({
+        endpoint,
+        authorization,
+        tool,
+        arguments: parsed as Record<string, unknown>,
+      }),
+    ),
   );
+  // Agents often pipe or truncate terminal output, so a failure is one line, never a stack.
+  if (Result.isFailure(outcome)) {
+    const { rpcError, message } = outcome.failure;
+    // Effect's MCP server words an unknown or hidden tool exactly this way.
+    const missing = rpcError?.code === -32602 && rpcError.message === `Tool '${tool}' not found`;
+    process.stderr.write(
+      missing
+        ? `acp-mcp-call: Tool '${tool}' not found. This command reaches only T3 Code's own tools; tools of other MCP servers are not served here.\n`
+        : `acp-mcp-call ${tool} failed: ${message.replaceAll(/\s*\n\s*/g, " ")}\n`,
+    );
+    process.exitCode = 1;
+    return;
+  }
+  let result = outcome.success;
   // Terminal callers see both fields, unlike native MCP clients that choose one.
   if (
     typeof result === "object" &&

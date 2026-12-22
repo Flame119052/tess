@@ -1,8 +1,4 @@
 import {
-  CALM_LOAD_GUARD_STATE,
-  RunId,
-  ThreadId,
-  type LoadGuardState,
   DEFAULT_SERVER_SETTINGS,
   compactProviderModelCapabilities,
   diffServerSettingsWire,
@@ -21,7 +17,6 @@ import {
   applyServerConfigProjection,
   expandServerConfigStreamEvent,
   reuseUnchanged,
-  type ServerConfigProjection,
 } from "./serverConfigProjection.ts";
 
 describe("reuseUnchanged", () => {
@@ -39,6 +34,24 @@ describe("reuseUnchanged", () => {
     expect(next[0]!.models).toBe(previous[0]!.models);
     const dropped = reuseUnchanged({ a: 1, b: 2 }, { a: 1 });
     expect(dropped).toEqual({ a: 1 });
+
+    const beforeModel = {
+      slug: "opus",
+      aliases: ["claude-opus"],
+      capabilities: { reasoning: true },
+      badge: "new",
+    };
+    const afterModel = {
+      slug: "opus",
+      aliases: ["claude-opus"],
+      capabilities: { reasoning: true },
+    };
+    const pruned = reuseUnchanged(beforeModel, afterModel);
+    expect(pruned).toEqual(afterModel);
+    expect(pruned).not.toBe(beforeModel);
+    expect(pruned).not.toBe(afterModel);
+    expect(pruned.aliases).toBe(beforeModel.aliases);
+    expect(pruned.capabilities).toBe(beforeModel.capabilities);
   });
 });
 
@@ -143,59 +156,6 @@ describe("expandServerConfigStreamEvent", () => {
       type: "providerStatusDeltas",
       payload: { providers: expected },
     });
-  });
-});
-
-describe("applyServerConfigProjection load guard", () => {
-  const busy: LoadGuardState = {
-    enabled: true,
-    level: "severe",
-    reasons: ["memory"],
-    held: [
-      {
-        threadId: ThreadId.make("thread:queued"),
-        runId: RunId.make("run:queued"),
-        since: 1,
-        reason: "memory",
-      },
-    ],
-  };
-  const start = (): Option.Option<ServerConfigProjection> =>
-    Option.some({
-      config: { providers: [] } as unknown as ServerConfig,
-      latestEvent: {} as ServerConfigStreamEvent,
-      source: "live",
-    });
-  const update = (current: Option.Option<ServerConfigProjection>, payload: LoadGuardState) =>
-    Option.getOrThrow(
-      applyServerConfigProjection(current, {
-        version: 1,
-        type: "loadGuardUpdated",
-        payload,
-      }),
-    );
-
-  it("holds the queue while runs wait and drops it once nothing does", () => {
-    const waiting = update(start(), busy);
-    expect(waiting.config.loadGuard).toEqual(busy);
-    const settled = update(Option.some(waiting), CALM_LOAD_GUARD_STATE);
-    expect(settled.config.loadGuard).toBeUndefined();
-  });
-
-  it("keeps the same object for an unchanged queue so screens do not redraw", () => {
-    const waiting = update(start(), busy);
-    const again = update(Option.some(waiting), { ...busy, held: [...busy.held] });
-    expect(again.config.loadGuard).toBe(waiting.config.loadGuard);
-  });
-
-  it("stays quiet when a calm machine reports calm again", () => {
-    const current = start();
-    const result = applyServerConfigProjection(current, {
-      version: 1,
-      type: "loadGuardUpdated",
-      payload: CALM_LOAD_GUARD_STATE,
-    });
-    expect(result).toBe(current);
   });
 });
 
@@ -544,5 +504,55 @@ describe("applyServerConfigProjection checkStampsUpdated", () => {
       },
     });
     expect(Option.getOrThrow(unchanged).config).toBe(config);
+  });
+});
+
+describe("applyServerConfigProjection usageLimitSourcesUpdated", () => {
+  type Source = NonNullable<ServerConfig["usageLimitSources"]>[number];
+  const source = (usedPercent: number) =>
+    ({
+      id: "hub",
+      kind: "cliproxy",
+      label: "Hub",
+      checkedAt: "2026-10-25T00:00:00.000Z",
+      accounts: [
+        {
+          id: "acc-1",
+          driver: "codex",
+          usageLimits: {
+            checkedAt: "2026-10-25T00:00:00.000Z",
+            windows: [{ id: "weekly", kind: "weekly", label: "Weekly", usedPercent }],
+          },
+        },
+      ],
+    }) as unknown as Source;
+  const update = (sources: ReadonlyArray<Source>) =>
+    ({ version: 1, type: "usageLimitSourcesUpdated", payload: { sources } }) as const;
+
+  it("keeps the projection on unchanged sources and omits the key when they clear", () => {
+    const snap = {
+      version: 1,
+      type: "snapshot",
+      config: {
+        environment: { capabilities: {} },
+        providers: [],
+        settings: DEFAULT_SERVER_SETTINGS,
+      } as unknown as ServerConfig,
+    } as const;
+    const initial = applyServerConfigProjection(Option.none(), snap);
+    expect(applyServerConfigProjection(initial, update([]))).toBe(initial);
+
+    const populated = applyServerConfigProjection(initial, update([source(20)]));
+    expect(applyServerConfigProjection(populated, update([source(20)]))).toBe(populated);
+
+    const changed = applyServerConfigProjection(populated, update([source(35)]));
+    expect(changed).not.toBe(populated);
+
+    const cleared = applyServerConfigProjection(changed, update([]));
+    const clearedConfig = Option.getOrThrow(cleared).config;
+    expect(Object.hasOwn(clearedConfig, "usageLimitSources")).toBe(false);
+    // A reconnect snapshot must reuse the cleared config, which an `undefined` key would defeat.
+    const resnapped = applyServerConfigProjection(cleared, snap);
+    expect(Option.getOrThrow(resnapped).config).toBe(clearedConfig);
   });
 });

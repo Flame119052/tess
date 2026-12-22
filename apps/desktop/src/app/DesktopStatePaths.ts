@@ -1,5 +1,3 @@
-// oxlint-disable-next-line effecttsgo/node-builtin-import -- Electron reads desktop settings before an Effect runtime exists.
-import * as NodeFS from "node:fs";
 import * as Option from "effect/Option";
 
 export type JoinPath = (first: string, ...segments: string[]) => string;
@@ -17,11 +15,9 @@ export function resolveDesktopBaseDir(input: {
   readonly joinPath: JoinPath;
   readonly t3Home: Option.Option<string>;
 }): string {
-  return Option.getOrElse(normalizeConfiguredBaseDir(input.t3Home), () => {
-    const legacy = input.joinPath(input.homeDirectory, ".t3");
-    const current = input.joinPath(input.homeDirectory, ".tess");
-    return !NodeFS.existsSync(current) && NodeFS.existsSync(legacy) ? legacy : current;
-  });
+  return Option.getOrElse(normalizeConfiguredBaseDir(input.t3Home), () =>
+    input.joinPath(input.homeDirectory, ".t3"),
+  );
 }
 
 export function resolveDesktopStateDir(input: {

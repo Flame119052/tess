@@ -1,4 +1,3 @@
-import type { DeliveryRetry } from "./threadOutboxDelivery";
 import {
   acknowledgedThreadMessagesAtom,
   pruneCaughtUpAcknowledgedThreadMessages,
@@ -172,7 +171,6 @@ import {
   prepareQueuedMessageAttachments,
   restoreRejectedQueuedMessage,
 } from "./threadOutboxDelivery";
-import { removeAcknowledgedExistingThreadMessage } from "./threadOutboxDelivery";
 
 function queuedMessage(input: {
   readonly messageId: string;
@@ -215,6 +213,7 @@ beforeEach(() => {
 afterEach(() => {
   appAtomRegistry.set(harness.manager.queuedMessagesByThreadKeyAtom, {});
   appAtomRegistry.set(composerDrafts.composerDraftsAtom, {});
+  appAtomRegistry.set(composerDrafts.composerCloudDraftsAtom, { accountId: null, signedOut: {} });
   appAtomRegistry.set(editingQueuedMessageIdsAtom, {});
   appAtomRegistry.set(pendingThreadCreationOutcomesAtom, {});
   appAtomRegistry.set(threadComposerErrorsAtom, {});
@@ -223,9 +222,6 @@ afterEach(() => {
   harness.removeOutboxMessage.mockClear();
   harness.prepareTurnAttachments.mockReset();
 });
-
-const handled = (step: Effect.Effect<void, DeliveryRetry>) =>
-  step.pipe(Effect.as(true), Effect.catchTags({ DeliveryRetry: () => Effect.succeed(false) }));
 
 describe("thread outbox attachment preparation", () => {
   it.effect("uses the known next revision after persisting uploaded references", () =>
@@ -318,27 +314,6 @@ describe("thread outbox drain delivery cleanup", () => {
         );
         expect(appAtomRegistry.get(acknowledgedThreadMessagesAtom)).toEqual([]);
       }),
-  );
-
-  it.effect("retries only cleanup after an acknowledged send removal fails", () =>
-    Effect.gen(function* () {
-      const message = queuedMessage({ messageId: "message-acknowledged", text: "delivered" });
-      const acknowledged = new Set([message.messageId]);
-      harness.removeOutboxMessage.mockRejectedValueOnce(new Error("storage unavailable"));
-      yield* Effect.promise(() => harness.manager.enqueue(message));
-
-      expect(yield* handled(removeAcknowledgedExistingThreadMessage(message, acknowledged))).toBe(
-        false,
-      );
-      expect(remainingMessages()).toEqual([message]);
-      expect(acknowledged).toEqual(new Set([message.messageId]));
-
-      expect(yield* handled(removeAcknowledgedExistingThreadMessage(message, acknowledged))).toBe(
-        true,
-      );
-      expect(remainingMessages()).toEqual([]);
-      expect(acknowledged).toEqual(new Set());
-    }),
   );
 
   it.effect(

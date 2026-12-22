@@ -14,10 +14,10 @@ import { EyeIcon, type LucideIcon } from "lucide-react";
 import type * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
-import { msg, T, useGT, useMessages, Var, type Msg } from "gt-react";
-import { type ReactNode, useEffect, useState } from "react";
+import { getMessages, msg, T, useGT, useMessages, Var, type Msg } from "gt-react";
+import { useEffectEvent, type ReactNode, useEffect, useState } from "react";
 
-import { m, type MessageResolver } from "../../i18n/messages";
+import type { MessageResolver } from "../../i18n/messages";
 
 import { PrimaryEnvironmentHttpClient } from "~/environments/primary/httpClient";
 import { runPrimaryHttp } from "~/lib/runtime";
@@ -84,11 +84,12 @@ export interface McpApprovalTransport {
   ) => Promise<McpApprovalAnswer<unknown>>;
 }
 
-function runApproval<A>(
+async function runApproval<A>(
   call: (
     client: Context.Service.Shape<typeof PrimaryEnvironmentHttpClient>,
   ) => Effect.Effect<A | { readonly redirectTo: string }, unknown>,
 ): Promise<McpApprovalAnswer<A>> {
+  const m = await getMessages();
   return runPrimaryHttp(
     PrimaryEnvironmentHttpClient.pipe(
       Effect.flatMap(call),
@@ -120,7 +121,7 @@ const primaryTransport: McpApprovalTransport = {
 const decodeAuthorizationRequest = Schema.decodeSync(AuthMcpAuthorizationRequest);
 
 /** The agent's OAuth request from this page's query; other parameters are ignored. */
-function readAuthorizationRequest(): AuthMcpAuthorizationRequest {
+export function readAuthorizationRequest(): AuthMcpAuthorizationRequest {
   return decodeAuthorizationRequest(Object.fromEntries(new URL(window.location.href).searchParams));
 }
 
@@ -133,7 +134,7 @@ export function ConnectAgentSurface() {
  * The consent screen for one agent sign-in. `acceptsCode` shows the sign-in code field;
  * `requireLevelChoice` starts with no level picked; `footer` sits under the actions.
  */
-function McpConsent({
+export function McpConsent({
   authorization,
   transport,
   acceptsCode = false,
@@ -150,6 +151,7 @@ function McpConsent({
 }) {
   const gt = useGT();
   const messages = useMessages();
+  const readMessages = useEffectEvent(() => messages);
   const [loaded, setLoaded] = useState<Loaded>({ status: "loading" });
   const [requestedAccess, setAccess] = useState<AuthMcpClientAccess | null>(null);
   const [pairingCode, setPairingCode] = useState("");
@@ -172,7 +174,7 @@ function McpConsent({
       if (cancelled) return;
       if (answer.kind === "redirect") {
         if (!followRedirect(answer.url)) {
-          setLoaded({ status: "invalid", message: m(UNSAFE_REDIRECT) });
+          setLoaded({ status: "invalid", message: readMessages()(UNSAFE_REDIRECT) });
         }
         return;
       }
@@ -347,12 +349,13 @@ function McpConsent({
               onChange={(event) => setPairingCode(event.currentTarget.value)}
               placeholder={gt`Paste a code`}
               spellCheck={false}
+              data-broadcast-field
               value={pairingCode}
             />
             <p className="text-xs text-muted-foreground">
               <T>
-                Get one from Use Tess in another app (MCP), Settings → Sharing & access, or{" "}
-                <code>tess auth pairing create</code> on this machine.
+                Get one from Use T3 Code in another app (MCP), Settings → Sharing & access, or{" "}
+                <code>t3 auth pairing create</code> on this machine.
               </T>
             </p>
           </div>
@@ -450,7 +453,7 @@ function ceilingReason(
 }
 
 /** One access level in a radio group; `description` replaces the level's own, null hides it. */
-function AccessOption({
+export function AccessOption({
   access,
   selected,
   disabledReason,

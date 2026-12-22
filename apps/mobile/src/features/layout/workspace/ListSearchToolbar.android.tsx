@@ -1,4 +1,3 @@
-import { APP_NAME } from "../../../lib/branding";
 import { useNavigation } from "@react-navigation/native";
 import { useGT } from "gt-react-native";
 import { useEffect } from "react";
@@ -62,7 +61,7 @@ export function ListSearchToolbar(props: {
   }, [searching, closeSearch, navigation, isTabActive, section]);
   return (
     <AppBar
-      title={APP_NAME}
+      title="T3 Code"
       titleContent={
         <WorkspaceConnectionTitle
           grow

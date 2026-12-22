@@ -1,35 +1,35 @@
 # Settings and project overrides
 
-Device preferences, such as Appearance and Confirmations, stay with the client. Threads, Worktrees, and Source control settings live on the environment.
+T3 Code separates **device preferences** (saved locally per browser/device, like Appearance and Confirmations) from **server settings** (stored on each environment, like Threads, Worktrees, and Source control).
 
 ## Scope and inheritance
 
-Use **Applying settings for …** at the top of desktop or web Settings, or the header filter on mobile, to select environments and a project.
+Use the **"Applying settings for …"** selector at the top of Settings (web/desktop) or the header filter (mobile) to choose which **environment(s)** and **project** you are editing:
 
-- **All environments** edits connected hosts in bulk and leaves offline hosts as they are. A **Mixed** control indicates different values.
-- A project selection edits that project's override and keeps the environment default. A setting without project support is read-only.
-- In order, Tess checks the project override, environment value, repo's `t3.json`, and built-in default. Use **Inherit** to take the next value.
-- Select the layers icon to see the source of a server setting, jump to overriding projects, or use **Reset all** to restore the environment value.
-- To enable or disable a provider only in one project, select it in **Settings → Providers** first. Existing turns finish after disabling, and new ones cannot use it.
+- **All environments**: Bulk-edits every currently connected environment (offline environments keep their values). Controls show **Mixed** where environments disagree.
+- **Project scope**: Creates a project override for that setting without changing environment defaults. Settings that cannot be overridden appear read-only.
+- **Inheritance order**: `Project override` → `Environment setting` → `t3.json` in the repo → `Built-in default`. Leave a setting on **Inherit** to defer to the next tier.
+- Click the **layers icon** beside a server setting to inspect its inheritance chain, jump to overriding projects, or **Reset all** back to the environment default.
+- **Per-project providers**: With a project selected in **Settings → Providers**, toggling a provider enables or disables it for that project only (in either direction). Running turns finish; no new turns start on a disabled provider.
 
 ## Pin and archive projects
 
-- Pin from **Settings → Projects** or use `mod+shift+p` on a highlighted project. Pinned projects sort first in pickers, the palette, sidebar filters, and mobile.
-- Archive in **Settings → Projects**, or **Settings → Projects → Organize** on mobile. Archived projects leave the pickers, while their files, settings, and history stay available. Restore them in Settings.
-- When a project spans hosts, connect every host before pinning or archiving.
+- **Pin**: Pinned projects sort first in project pickers, the command palette, the sidebar filter, and mobile (`mod+shift+p` on a highlighted row, or **Settings → Projects**).
+- **Archive**: Archive finished projects in **Settings → Projects** (mobile: **Settings → Projects → Organize**). Archived projects leave pickers while keeping their threads, settings, and files; unarchive anytime from Settings.
+- Pinning or archiving a project that exists on multiple machines requires all of those machines to be connected.
 
 ## Project icons and multi-repo projects
 
-- Under **Settings → Projects**, choose an icon, image, emoji, or monogram across all checkouts. The default is a two-character monogram or one CJK character from the name.
+- **Icons**: In **Settings → Projects**, set an icon, emoji, monogram, or image (applies across checkouts). Without one, T3 Code generates a two-character monogram (or single CJK character) from the project name.
 - **Multiple repositories**: See [Projects with several repositories](./multi-repo-projects.md).
 
 ## Worktree settings
 
-Set worktree behavior in **Settings → Worktrees** for the environment or a project override.
+Configure worktrees in **Settings → Worktrees** (environment default or project override):
 
-- **Projects inside another repository**: A project folder that sits inside a repository without being committed to it can't start a worktree; Tess names that repository's root instead of checking out the whole parent tree. Add the repository root as the project, or run `git init` in the folder and create an initial commit.
+- **Projects inside another repository**: A project folder that sits inside a repository without being committed to it can't start a worktree; T3 Code names that repository's root instead of checking out the whole parent tree. Add the repository root as the project, or run `git init` in the folder and create an initial commit.
 
-- **Branch naming**: Choose a static prefix (default `t3/`), model-selected semantic prefix (`feat/`, `fix/`), or custom instructions. Falls back to the temporary branch name if generation fails or collides.
+- **Branch naming**: Choose a static prefix (default `t3/`), model-selected semantic prefix (`feat/`, `fix/`), or custom instructions. With a static prefix, a thread or task that already has a title gets its branch name from that title. Falls back to the temporary branch name if generation fails or collides.
 - **Submodules** (under Advanced): Defaults to recursive checkout; set to **Top level only** or **Skip** (or `"worktreeSubmodules"` in `t3.json`) for repos with heavy nested submodules.
 - **Sparse checkout**: Set `"worktreeSparsePatternsPath"` in `t3.json` to a repo-relative file of Git sparse-checkout patterns (non-cone syntax; requires Git 2.35+; enables `extensions.worktreeConfig`). Set Submodules to **Skip** if you don't want submodules initialized under excluded paths.
 - **Worktree location** (per machine): Set an absolute path (e.g. `D:\worktrees` or `~/worktrees`) to store new worktrees elsewhere. Existing worktrees stay where they are; cleanup covers both folders.
@@ -37,35 +37,37 @@ Set worktree behavior in **Settings → Worktrees** for the environment or a pro
 
 ### Storage cleanup
 
-Enable automatic cleanup under **Settings → Worktrees → Cleanup**. It starts off disabled and runs on startup, on a change, and hourly when active. Set each project's **Automatic worktree cleanup** to **Inherit**, **Off**, or **Custom**.
+Enable automatic cleanup in **Settings → Worktrees → Cleanup** (off by default; runs on startup, on change, and hourly). Projects can set **Automatic worktree cleanup** to **Inherit**, **Off**, or **Custom**.
 
-- Rules can use days inactive, days since settlement (`0` means the next cleanup), a merged PR including GitHub squash or rebase into the default branch, or a settled or archived thread with no commits beyond the default branch.
-- Cleanup skips active sessions and shared worktrees. The default, **Uncommitted changes**, keeps tracked edits and untracked files and allows removal of ignored files such as `.env` or build output. **Any local files** also protects ignored files except `node_modules`. **Edited tracked files** only protects edits to tracked files.
-- Use **Delete worktrees with deleted threads** to clean up eligible worktrees after the last associated thread is deleted.
-- Inactivity and settlement can also remove [scratch folders](./thread-sidebar.md#start-without-a-project). Tess skips folders with a Git repo or enabled task. Files outside Git cannot be recovered from Git after cleanup.
-- **Delete now** runs the rules and reports removed, retained, or orphaned folders. Untracked folders appear in the result without automatic removal.
-- The host keeps separate retention settings for browser captures and rotated logs.
+- **Triggers**: Inactive days, days after settlement (`0` = next cleanup), merged PRs (including GitHub squash/rebase merges into the default branch), or settled/archived threads with no commits beyond the default branch.
+- **Safety**: Active sessions and shared worktrees are never removed. **Keep worktrees with local changes** defaults to **Uncommitted changes** (protects tracked edits and untracked files; removes ignored files like `.env`/build output). Choose **Any local files** (also protects ignored files except `node_modules`) or **Edited tracked files** (protects tracked edits only).
+- **Delete with deleted threads**: Enable **Delete worktrees with deleted threads** to automatically clean up safe worktrees once their last thread is deleted.
+- **Scratch folders**: Inactive and settled rules also apply to [no-project scratch folders](./thread-sidebar.md#start-without-a-project) (skipped if they contain a Git repo or enabled scheduled task). Because scratch files aren't in Git, deleted files cannot be recovered.
+- **Manual run**: Click **Delete now** in **Settings → Maintenance → Cleanup** to run rules immediately and inspect what was removed, kept, or orphaned (untracked folders are listed but never auto-deleted).
+- **Captures and logs**: Browser captures and rotated logs have separate machine-wide retention periods.
 
 ## Keep the default branch current
 
-Turn on **Settings → Source control & issues → Automatically pull** to fast-forward clean checkouts of the default branch with a configured upstream. A local change, untracked file, unpublished commit, other branch, or missing upstream skips the pull.
+Enable **Settings → Source control & issues → Automatically pull** to fast-forward clean default-branch checkouts from their configured upstream. Skips checkouts with local changes, untracked files, local commits, other branches, or no upstream.
 
 ## Scheduled tasks and webhooks
 
-Open **Settings → Scheduled tasks** on web, desktop, or mobile to create and manage tasks.
+Create and manage scheduled tasks in **Settings → Scheduled tasks** (web, desktop, and mobile).
 
-- Fixed recurring times follow the environment's time zone. **Once** uses your local time zone and can run after an offline host reconnects.
-- Choose **New thread each run**, **One thread (continue conversation)**, or **One thread (fresh session each run)**. Deleting a target thread also removes its tasks. Use settlement to get a thread out of the way because archiving causes scheduled runs to fail.
-- From the list, edit, pause, resume, run now, or delete. Webhook tasks do not offer a manual run.
+- **Schedules**: Recurring fixed-time schedules use the target environment's time zone. **Once** uses your local time zone (runs on reconnect if offline).
+- **Destination**: Choose **New thread each run**, **One thread (continue conversation)**, or **One thread (fresh session each run)**. Deleting a target thread deletes tasks bound to it; archiving a target thread causes runs to fail (settle it instead).
+- **Delivery** applies when runs continue a conversation in one thread. **Queue** waits for the current turn to finish. This is the default. Choose **Steer or start** to reach an agent that stays in one long turn. It sends the prompt to the active turn if the agent can accept it without interrupting work. It queues the prompt during approvals, questions, compaction, or a queue pause. Both modes start a turn if the thread is idle. Web and desktop show **Queued** while the prompt waits.
+- **Quiet runs**: A successful run with no reply (for example, a check that found nothing) moves its thread to Settled without a completion alert, even if the thread was active. The thread stays if, for example, it is pinned, snoozed, has auto-settle turned off for that thread, watches a pull request, or waits on you or on work. If that changes later, the earlier check does not settle it. A reply, a failure, or a question works as usual.
+- **Controls**: Edit, pause, resume, run now (except webhook tasks), or delete from the list.
 
 ### Webhook automations
 
-To run a task from an external service, set its schedule to **On webhook**. A public caller such as GitHub needs an HTTPS route to your host. Use **Rotate** to invalidate a URL and generate a new one.
+Choose **On webhook** as a task's schedule to trigger runs from external services (e.g., GitHub PR or CI events). A public URL requires a [T3 Connect](./remote-access.md) tunnel; click **Rotate** to invalidate and replace the URL.
 
-- Reference a payload with `{{body.path}}`, `{{headers.name}}`, `{{query.name}}`, `{{body}}`, or `{{request}}`. Missing values become empty text.
-- Tess wraps substituted values in `<webhook-data-…>` and neutralizes `$`, `@`, and leading `/` tokens to prevent invoking skills or commands.
-- In desktop or web setup, use **Require signature** for HMAC validation. GitHub uses `x-hub-signature-256`, hex encoding, `sha256=` as the prefix, the shared secret, and `application/json`.
-- Write filter paths without braces. For example, set `headers.x-github-event` to `pull_request` or accept `body.action` values `opened, reopened`. Every filter must match or the delivery is **Filtered**.
-- **Duplicate request key**, such as `{{headers.delivery-id}}`, ignores repeats for seven days. **Coalesce key** waits 10 to 3600 seconds (120 by default) and runs once with the latest payload. Coalesced updates above 60 per minute return HTTP 429.
-- A direct webhook needs a reachable host. If the host is offline, the caller must retry.
-- On web or desktop, open the task's **Deliveries** menu to inspect recent payloads and the corresponding prompts.
+- **Prompt placeholders**: Insert `{{body.path}}`, `{{headers.name}}`, `{{query.name}}`, `{{body}}`, or `{{request}}`. Missing values render empty.
+- **Untrusted input protection**: Placeholder values are wrapped in `<webhook-data-…>` tags, and `$`/`@`/leading `/` tokens are neutralized so untrusted payloads can't invoke skills or commands.
+- **Signatures** (web/desktop setup): Enable **Require signature** to verify HMAC signatures (for GitHub, keep `x-hub-signature-256`, hex, and `sha256=` prefix with the same secret and `application/json`).
+- **Filters**: Add conditions (using paths without braces, e.g. `headers.x-github-event` equals `pull_request`, or `body.action` is one of `opened, reopened`). All filters must match; non-matching requests are logged as **Filtered**.
+- **Deduplication & coalescing**: Set a **Duplicate request key** (e.g. `{{headers.delivery-id}}`; ignores repeats for 7 days) or a **Coalesce key** with a 10–3600s window (default 120s; runs once with the latest payload when the window closes). Coalesced updates are rate-limited to 60/min (`HTTP 429`).
+- **Offline delivery**: By default, offline environments return an error. Enable **Settings → Sharing & access → Hold webhooks while offline** to buffer T3 Connect webhooks for up to 24 hours, and optionally set **Skip requests older than** on the task.
+- **Debugging**: Open **Deliveries** from a task's menu (web/desktop) to inspect recent payloads and rendered prompts.

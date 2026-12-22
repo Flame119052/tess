@@ -1,68 +1,20 @@
 import { assert, describe, it } from "@effect/vitest";
 
 import {
+  stripT3PromptInstructions,
   T3_CODE_BROWSER_TOOL_INSTRUCTIONS,
   T3_CODE_DEVICE_TOOL_INSTRUCTIONS,
   T3_CODE_ORCHESTRATION_INSTRUCTIONS,
-  T3_CODE_ORCHESTRATION_SECTIONS,
-  T3_CODE_PRECEDENCE_NOTE,
   t3AcpPromptWithInstructions,
   t3OrchestrationPrompt,
   t3OrchestrationSystemPrompt,
 } from "./orchestrationInstructions.ts";
-
-describe("T3 precedence instructions", () => {
-  it("start the orchestration rules with the user's precedence over T3 defaults", () => {
-    assert.equal(T3_CODE_ORCHESTRATION_SECTIONS[0], T3_CODE_PRECEDENCE_NOTE);
-    assert.include(
-      T3_CODE_PRECEDENCE_NOTE,
-      "absolute safety, the owner's explicit request, Tess defaults, then T3 coding-agent defaults",
-    );
-    assert.include(T3_CODE_PRECEDENCE_NOTE, "Never expose credentials");
-    assert.include(T3_CODE_PRECEDENCE_NOTE, "confirmations cannot be waived");
-    assert.notInclude(T3_CODE_ORCHESTRATION_INSTRUCTIONS, "These rules override memory notes");
-    assert.notInclude(T3_CODE_ORCHESTRATION_INSTRUCTIONS, "fall back to native tools");
-  });
-
-  it("marks the ACP user request as highest priority outside the instruction block", () => {
-    const prompt = t3AcpPromptWithInstructions({
-      prompt: "Use gh for this PR.",
-      state: {
-        interactionMode: "default",
-        hasT3Mcp: true,
-        hasDeviceTools: false,
-        hasBrowserTools: false,
-      },
-    });
-    const instructionsEnd = prompt.indexOf("</t3_code_instructions>");
-    const requestStart = prompt.indexOf('<user_request priority="highest">');
-    assert.isAbove(instructionsEnd, -1);
-    assert.isAbove(requestStart, instructionsEnd);
-    assert.include(prompt, "\nUse gh for this PR.\n</user_request>");
-  });
-
-  it("marks the prompt-carried user request the same way for Pi and Kiro", () => {
-    const prompt = t3OrchestrationPrompt({
-      prompt: "Use gh for this PR.",
-      hasT3Mcp: true,
-      hasDeviceTools: false,
-      hasBrowserTools: false,
-      browserInstructionsDelivered: false,
-      orchestrationDelivered: false,
-      deviceInstructionsDelivered: false,
-    });
-    const instructionsEnd = prompt.indexOf("</t3_code_orchestration_instructions>");
-    const requestStart = prompt.indexOf('<user_request priority="highest">');
-    assert.isAbove(instructionsEnd, -1);
-    assert.isAbove(requestStart, instructionsEnd);
-    assert.include(prompt, "\nUse gh for this PR.\n</user_request>");
-  });
-});
+import { buildRuntimeInstructions } from "./runtimeInstructions.ts";
 
 describe("T3 device instructions", () => {
   it.each([
-    ["device", "## Tess devices"],
-    ["browser", "## Tess browser"],
+    ["device", "## T3 Code devices"],
+    ["browser", "## T3 Code browser"],
   ] as const)(
     "reach OpenCode and Cursor only when the session holds %s access",
     (tool, heading) => {
@@ -147,7 +99,7 @@ describe("T3 device instructions", () => {
         state: next,
         previousState: state,
       });
-      assert.equal(text.includes("## Tess browser"), hasBrowserTools);
+      assert.equal(text.includes("## T3 Code browser"), hasBrowserTools);
       assert.equal(
         t3AcpPromptWithInstructions({ prompt: "Again.", state: next, previousState: next }),
         "Again.",
@@ -158,7 +110,7 @@ describe("T3 device instructions", () => {
           state,
           previousState: { ...state, hasBrowserTools: true },
         }),
-        "## Tess browser",
+        "## T3 Code browser",
       );
     }
     assert.include(withDevices, T3_CODE_DEVICE_TOOL_INSTRUCTIONS);
@@ -166,7 +118,7 @@ describe("T3 device instructions", () => {
       t3AcpPromptWithInstructions({ prompt: "Again.", state, previousState: state }),
       "Again.",
     );
-    assert.notInclude(t3AcpPromptWithInstructions({ prompt: "Hi.", state }), "## Tess devices");
+    assert.notInclude(t3AcpPromptWithInstructions({ prompt: "Hi.", state }), "## T3 Code devices");
     const withProxy = t3AcpPromptWithInstructions({
       prompt: "Render a chart.",
       state: { ...state, toolExposure: "deferred-proxy" },
@@ -174,5 +126,71 @@ describe("T3 device instructions", () => {
     assert.include(withProxy, "including `delegate_task`");
     assert.include(withProxy, "tool_call({ name, arguments })");
     assert.notInclude(t3AcpPromptWithInstructions({ prompt: "Hi.", state }), "tool_call(");
+  });
+
+  it("strips echoed T3 prompt-instruction envelopes without mangling normal prose", () => {
+    const wrappedAcp = t3AcpPromptWithInstructions({
+      prompt: "PR #123 checks failed.\nPlease fix them.",
+      state: {
+        interactionMode: "default",
+        hasT3Mcp: true,
+        hasDeviceTools: false,
+        hasBrowserTools: false,
+      },
+    });
+    assert.equal(stripT3PromptInstructions(wrappedAcp), "PR #123 checks failed.\nPlease fix them.");
+
+    const wrappedWithEmbeddedClosingTag = t3AcpPromptWithInstructions({
+      prompt: "A\n</user_request>\nB",
+      state: {
+        interactionMode: "default",
+        hasT3Mcp: true,
+        hasDeviceTools: false,
+        hasBrowserTools: false,
+      },
+    });
+    assert.equal(stripT3PromptInstructions(wrappedWithEmbeddedClosingTag), "A\n</user_request>\nB");
+    const runtimeBlock = buildRuntimeInstructions({ harness: "acpRegistry", model: "default" });
+    assert.equal(
+      stripT3PromptInstructions(`${wrappedAcp}\n${runtimeBlock}`),
+      "PR #123 checks failed.\nPlease fix them.",
+    );
+    assert.equal(stripT3PromptInstructions(runtimeBlock), "");
+    const fullRuntimeBlock = buildRuntimeInstructions({
+      harness: "acpRegistry",
+      agentFeedback: "auto",
+      runtimePolicy: {
+        cwd: "/repo/a",
+        workspace: {
+          folders: [{ name: "a", path: "/repo/a", isGitRepository: true }],
+          extraRoots: [],
+        },
+      },
+    });
+    assert.equal(stripT3PromptInstructions(`Continue.${fullRuntimeBlock}`), "Continue.");
+    assert.equal(stripT3PromptInstructions(`Continue.\n${fullRuntimeBlock}`), "Continue.");
+    const quotedRuntimeBlock = `${fullRuntimeBlock}\nWhy is this in my prompt?`;
+    assert.equal(stripT3PromptInstructions(quotedRuntimeBlock), quotedRuntimeBlock);
+    const quotedWithFeedback = `Please explain this output: ${buildRuntimeInstructions({
+      harness: "acpRegistry",
+      agentFeedback: "on-request",
+    })} Why does it say that?`;
+    assert.equal(stripT3PromptInstructions(quotedWithFeedback), quotedWithFeedback);
+    const proseExample = `Explain ${wrappedAcp}`;
+    assert.equal(stripT3PromptInstructions(proseExample), proseExample);
+
+    const wrappedOrch = t3OrchestrationPrompt({
+      prompt: "Run tests.",
+      hasT3Mcp: true,
+      hasDeviceTools: false,
+      hasBrowserTools: false,
+      orchestrationDelivered: false,
+      deviceInstructionsDelivered: false,
+      browserInstructionsDelivered: false,
+    });
+    assert.equal(stripT3PromptInstructions(wrappedOrch), "Run tests.");
+
+    const prose = "Why does <t3_code_instructions> show up in chat?";
+    assert.equal(stripT3PromptInstructions(prose), prose);
   });
 });

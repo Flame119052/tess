@@ -25,7 +25,6 @@ import {
 } from "@t3tools/contracts";
 import type { ReviewGuideStackLayer } from "@t3tools/provider-core/server/textGeneration";
 import { withoutRemoteUrlCredentials } from "@t3tools/shared/cloneUrl";
-import { LOCAL_GIT_ENV, NON_INTERACTIVE_GIT_ENV } from "@t3tools/shared/localGit";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { sourceControlDefinitions } from "../sourceControl/sourceControlDefinitions.ts";
@@ -210,7 +209,6 @@ const make = Effect.gen(function* () {
     const fetch = (args: ReadonlyArray<string>) =>
       git.execute({
         operation: "PullRequestReviewGuideService.fetch",
-        env: NON_INTERACTIVE_GIT_ENV,
         cwd: workspaceRoot,
         args: ["fetch", "--quiet", "--no-tags", "--", remote, ...args],
         timeoutMs: 5 * 60_000,
@@ -338,7 +336,6 @@ const make = Effect.gen(function* () {
     const path = `${directory}/checkout`;
     yield* git.execute({
       operation: "PullRequestReviewGuideService.addWorktree",
-      env: { ...LOCAL_GIT_ENV, GIT_LFS_SKIP_SMUDGE: "1" },
       cwd: workspaceRoot,
       // Scratch checkout for reading the change: repository hooks (installs, LFS) only slow or fail it.
       args: [

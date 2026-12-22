@@ -1,23 +1,23 @@
 #!/bin/sh
-# Installs the Tess CLI from a GitHub Release archive. Needs only sh, tar,
+# Installs the T3 Code CLI from a GitHub Release archive. Needs only sh, tar,
 # sha256sum or shasum, and curl or wget; no Node, npm, or compiler.
 #
-#   curl -fsSL https://raw.githubusercontent.com/Flame119052/tess/main/scripts/install.sh | sh
+#   curl -fsSL https://t3.codes/install.sh | sh
 #
 # Environment:
 #   T3CODE_CHANNEL           release train to follow: stable, nightly, or preview
-#                            (default: nightly; this fork publishes nightlies)
+#                            (default: stable; preview is a maintainers' test train)
 #   T3CODE_VERSION           exact version to install (overrides T3CODE_CHANNEL)
 #   T3CODE_HOME              T3 home directory (default: ~/.t3)
-#   T3CODE_INSTALL_BIN_DIR   where the `tess` command goes (default: ~/.local/bin)
+#   T3CODE_INSTALL_BIN_DIR   where the `t3` command goes (default: ~/.local/bin)
 #   T3CODE_RELEASE_BASE_URL  mirror for releases/download (default: GitHub)
 #
 # The archive is unpacked into $T3CODE_HOME/runtime/versions/<version>, the
-# same layout `tess service install` uses, so the service reuses this download
+# same layout `t3 service install` uses, so the service reuses this download
 # instead of fetching the release again.
 set -eu
 
-repo="Flame119052/tess"
+repo="pingdotgg/t3code"
 base_url="${T3CODE_RELEASE_BASE_URL:-https://github.com/${repo}/releases/download}"
 t3_home="${T3CODE_HOME:-$HOME/.t3}"
 case "$t3_home" in
@@ -29,14 +29,14 @@ case "$t3_home" in
     ;;
 esac
 bin_dir="${T3CODE_INSTALL_BIN_DIR:-$HOME/.local/bin}"
-# Trailing slashes would put `//` in the paths the launcher ownership check compares.
+# Trailing slashes would put `//` in the paths the t3 command guard compares.
 while [ "${t3_home%/}" != "$t3_home" ] && [ "$t3_home" != / ]; do t3_home="${t3_home%/}"; done
 while [ "${bin_dir%/}" != "$bin_dir" ] && [ "$bin_dir" != / ]; do bin_dir="${bin_dir%/}"; done
 # Absolute, so the PATH hint never adds a folder that changes with the working directory.
 case "$bin_dir" in /*) ;; *) bin_dir="$PWD/$bin_dir" ;; esac
 
 fail() {
-  printf '\ntess install: %s\n' "$1" >&2
+  printf '\nt3 install: %s\n' "$1" >&2
   exit 1
 }
 
@@ -55,7 +55,7 @@ step() {
 if "$interactive"; then
   printf '\n%s' "$bold" >&2
   printf '  %s\n' '██████████ ████████ ' >&2
-  printf '  %s\n' '    ███       ▄██▀       Tess' >&2
+  printf '  %s\n' '    ███       ▄██▀       T3 Code' >&2
   printf '  %s%s     %sCLI installer%s\n' '    ███       ████▄ ' "$reset" "$muted" "$reset$bold" >&2
   printf '  %s\n' '    ███    ▄     ███' >&2
   printf '  %s\n' '    ███    ███████▀ ' >&2
@@ -163,7 +163,7 @@ download() {
 case "$(uname -s)" in
   Darwin) platform="darwin" ;;
   Linux) platform="linux" ;;
-  *) fail "unsupported operating system $(uname -s); use the desktop app or build Tess from source" ;;
+  *) fail "unsupported operating system $(uname -s); use the desktop app or npm" ;;
 esac
 case "$(uname -m)" in
   arm64 | aarch64) arch="arm64" ;;
@@ -171,7 +171,7 @@ case "$(uname -m)" in
   *) fail "unsupported architecture $(uname -m)" ;;
 esac
 if [ "${platform}-${arch}" = darwin-x64 ]; then
-  fail "there is no Tess CLI for Intel Macs. Install the desktop app from https://github.com/${repo}/releases, or run a server from source: https://github.com/${repo}/blob/main/docs/user/install.md#intel-macs"
+  fail "there is no t3 CLI for Intel Macs. Install the desktop app from https://t3.codes/download, or run a server from source: https://github.com/${repo}/blob/main/docs/user/install.md#intel-macs"
 fi
 command -v tar >/dev/null 2>&1 || fail "tar is required"
 if command -v sha256sum >/dev/null 2>&1; then
@@ -182,7 +182,7 @@ else
   fail "sha256sum or shasum is required"
 fi
 
-channel="${T3CODE_CHANNEL:-nightly}"
+channel="${T3CODE_CHANNEL:-stable}"
 version="${T3CODE_VERSION:-}"
 if [ -z "$version" ]; then
   case "$channel" in
@@ -192,7 +192,7 @@ if [ -z "$version" ]; then
   esac
   tmp_index="$(mktemp)"
   if [ "$channel" = stable ]; then
-    # GitHub marks only plain stable releases latest. This is a github.com
+    # release.yml marks only plain stable releases latest. This is a github.com
     # page, so it is not cut off by a page of newer nightlies or the API quota.
     fetch "https://github.com/${repo}/releases/latest" "$tmp_index" application/json
     version="$(sed -n "s/.*\"tag_name\": *\"${tag_pattern}\".*/\1/p" "$tmp_index" | head -n 1)"
@@ -211,29 +211,23 @@ fi
 case "$version" in
   *-preview.*)
     printf '%s\n' \
-      "Tess ${version} is a preview build." \
+      "t3 ${version} is a preview build." \
       "  Preview builds are cut by maintainers from unreleased branches to exercise the release" \
       "  pipeline. They can be broken, receive no fixes, and are never offered as updates." \
-      "  Set T3CODE_CHANNEL=nightly (the default) for a build this fork publishes." >&2
+      "  Set T3CODE_CHANNEL=stable (the default) for a supported build." >&2
     if [ "$channel" != "preview" ] && [ -z "${T3CODE_VERSION:-}" ]; then
       fail "refusing a preview build that was not explicitly requested"
     fi
     ;;
 esac
 
+stem="t3-${version}-${platform}-${arch}"
+archive="${stem}.tar.gz"
 versions_dir="${t3_home}/runtime/versions"
 target_dir="${versions_dir}/${version}"
 
-runtime_entry() {
-  if [ -f "$1/tess" ] && [ -x "$1/tess" ]; then printf '%s' "$1/tess"
-  else printf '%s' "$1/t3"; fi
-}
-
-archive_checksum() {
-  awk -v archive="$1" '{ sub(/^\*/, "", $2); if ($2 == archive) { print $1; exit } }' "$2"
-}
-
-if [ -f "${target_dir}/.install-complete" ] && [ "$(cat "${target_dir}/.install-complete")" = "$version" ]; then
+if [ -f "${target_dir}/t3" ] && [ -x "${target_dir}/t3" ] &&
+  [ -f "${target_dir}/.install-complete" ] && [ "$(cat "${target_dir}/.install-complete")" = "$version" ]; then
   step "Version ${version} is already downloaded."
 else
   mkdir -p "$versions_dir"
@@ -244,32 +238,27 @@ else
   trap 'printf "\n" >&2; exit 143' TERM
 
   if "$interactive"; then printf '\r\033[2K' >&2; fi
-  printf '  %sInstalling%s Tess %s%s%s\n\n' "$muted" "$reset" "$bold" "$version" "$reset" >&2
+  printf '  %sInstalling%s T3 Code %s%s%s\n\n' "$muted" "$reset" "$bold" "$version" "$reset" >&2
   step "Downloading..."
   fetch_status=0
   fetch "${base_url}/v${version}/SHA256SUMS" "${staging}/SHA256SUMS" || fetch_status=$?
   if [ "$fetch_status" -eq 44 ]; then
-    fail "Tess ${version} has no release archive for ${platform}-${arch}"
+    fail "t3 ${version} has no release archive for ${platform}-${arch}; releases before the self-contained CLI can only be installed with \`npm install -g t3@${version}\`"
   elif [ "$fetch_status" -ne 0 ]; then
     fail "could not download the release checksums"
   fi
-  archive="tess-${version}-${platform}-${arch}.tar.gz"
-  expected="$(archive_checksum "$archive" "${staging}/SHA256SUMS")"
-  if [ -z "$expected" ]; then
-    archive="t3-${version}-${platform}-${arch}.tar.gz"
-    expected="$(archive_checksum "$archive" "${staging}/SHA256SUMS")"
-  fi
-  [ -n "$expected" ] || fail "Tess ${version} has no release archive for ${platform}-${arch}"
+  expected="$(grep " \*\{0,1\}${archive}\$" "${staging}/SHA256SUMS" | cut -d' ' -f1)"
+  [ -n "$expected" ] || fail "t3 ${version} has no release archive for ${platform}-${arch}"
   download "${base_url}/v${version}/${archive}" "${staging}/${archive}" || fail "could not download ${archive}"
 
   step "Verifying the download..."
   actual="$(checksum "${staging}/${archive}")"
   [ "$actual" = "$expected" ] || fail "checksum mismatch for ${archive}"
 
-  step "Extracting Tess..."
+  step "Extracting T3 Code..."
   tar -xzf "${staging}/${archive}" -C "$staging" --strip-components=1
   rm -f "${staging}/${archive}" "${staging}/SHA256SUMS"
-  "$(runtime_entry "$staging")" --version >/dev/null || fail "the downloaded executable does not run"
+  "${staging}/t3" --version >/dev/null || fail "the downloaded executable does not run"
   printf '%s\n' "$version" > "${staging}/.install-complete"
 
   rm -rf "$target_dir"
@@ -279,11 +268,10 @@ else
   trap - EXIT
 fi
 
-entry="$(runtime_entry "$target_dir")"
-step "Setting up the tess command..."
+step "Setting up the t3 command..."
 mkdir -p "$bin_dir"
 # Exec by absolute path: through a symlink, argv0 is the link, and the Cursor SDK looks for its
-# helpers beside it. tess update and tess install write the same script.
+# helpers beside it. t3 update and t3 install write the same script.
 nl='
 '
 launcher_head="#!/bin/sh${nl}exec '"
@@ -305,67 +293,63 @@ script_t3() {
   [ -n "$unquoted" ] && [ "$(launcher_script "$unquoted"; printf x)" = "${contents}x" ] && printf '%s' "$unquoted"
   return 0
 }
-# Match only launchers into this home's versions or its desktop shim.
-real_versions_dir="$(CDPATH='' cd -P -- "$versions_dir" && pwd)"
-version_entry() {
+# Replace only this home's own t3 launchers: into its versions, or the desktop app's launcher.
+# Anything else (a user's script, a copied binary) belongs to someone else.
+# Exactly <versions>/<version>/t3 ($1 under $2), never another program inside a version.
+version_t3() {
   case "$1" in "$2"/*) ;; *) return 1 ;; esac
-  case "${1#"$2"/}" in */*/*) return 1 ;; */tess | */t3) return 0 ;; *) return 1 ;; esac
-}
-owns_launcher() {
-  if [ -L "$1" ]; then
-    existing="$(readlink "$1" 2>/dev/null || true)"
-    case "$existing" in /*) ;; *) existing="${bin_dir}/${existing}" ;; esac
-  else
-    existing="$(script_t3 "$1")"
-  fi
-  [ -n "$existing" ] || return 1
-  existing_dir="$(CDPATH='' cd -P -- "$(dirname -- "$existing")" 2>/dev/null && pwd || true)"
-  case "$existing" in
-    */./* | */../* | */. | */..) ;;
-    *)
-      if version_entry "$existing" "$versions_dir" || version_entry "$existing" "$real_versions_dir" ||
-        { [ "$bin_dir" != "${t3_home}/bin" ] && [ "$existing" = "${t3_home}/bin/${1##*/}" ]; }; then
-        return 0
-      fi
-      ;;
-  esac
-  [ -n "$existing_dir" ] && version_entry "${existing_dir}/${existing##*/}" "$real_versions_dir"
+  case "${1#"$2"/}" in */*/*) return 1 ;; */t3) return 0 ;; *) return 1 ;; esac
 }
 slot_empty=true
-if [ -e "${bin_dir}/tess" ] || [ -L "${bin_dir}/tess" ]; then
+if [ -e "${bin_dir}/t3" ] || [ -L "${bin_dir}/t3" ]; then
   slot_empty=false
-  owns_launcher "${bin_dir}/tess" || fail "another tess is already at ${bin_dir}/tess. Remove it and run this again, or run ${entry} directly."
+  owned=false
+  real_versions_dir="$(CDPATH='' cd -P -- "$versions_dir" && pwd)"
+  if [ -L "${bin_dir}/t3" ]; then
+    existing="$(readlink "${bin_dir}/t3" 2>/dev/null || true)"
+    case "$existing" in /*) ;; *) existing="${bin_dir}/${existing}" ;; esac
+  else
+    existing="$(script_t3 "${bin_dir}/t3")"
+  fi
+  if [ -n "$existing" ]; then
+    # Through a symlinked T3 home the path names the alias; resolve its folder to compare.
+    existing_dir="$(CDPATH='' cd -P -- "$(dirname -- "$existing")" 2>/dev/null && pwd || true)"
+    # The text alone counts only without . or .. segments (a pruned version leaves a dangling path).
+    case "$existing" in
+      */./* | */../* | */. | */..) ;;
+      *)
+        if version_t3 "$existing" "$versions_dir" || version_t3 "$existing" "$real_versions_dir" ||
+          [ "$existing" = "${t3_home}/bin/t3" ]; then owned=true; fi
+        ;;
+    esac
+    if [ -n "$existing_dir" ] && version_t3 "${existing_dir}/${existing##*/}" "$real_versions_dir"; then
+      owned=true
+    fi
+  fi
+  "$owned" || fail "another t3 is already at ${bin_dir}/t3. Remove it and run this again, or run ${target_dir}/t3 directly."
 fi
 launcher_tmp="$(mktemp "${bin_dir}/.t3.XXXXXX")"
 trap 'rm -f "$launcher_tmp"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
-launcher_script "$entry" > "$launcher_tmp"
+launcher_script "${target_dir}/t3" > "$launcher_tmp"
 chmod 755 "$launcher_tmp"
 # An empty spot is hard-linked without -f, so a file that appears after the check above is kept.
 if "$slot_empty"; then
-  ln "$launcher_tmp" "${bin_dir}/tess" || fail "could not write ${bin_dir}/tess; something else was created there."
+  ln "$launcher_tmp" "${bin_dir}/t3" || fail "could not write ${bin_dir}/t3; something else was created there."
 else
   # Known race, accepted: a file written here after the ownership check above is overwritten.
   # mv replaces a legacy symlink rather than writing through it.
-  mv -f "$launcher_tmp" "${bin_dir}/tess"
-fi
-rm -f "$launcher_tmp"
-if owns_launcher "${bin_dir}/t3"; then
-  ln -s tess "$launcher_tmp"
   mv -f "$launcher_tmp" "${bin_dir}/t3"
 fi
+rm -f "$launcher_tmp"
 trap - EXIT
 # Pruning keeps what this launcher points at; a background service cannot see bin_dir otherwise.
-launcher="$(CDPATH='' cd -P -- "$bin_dir" && pwd)/tess"
+launcher="$(CDPATH='' cd -P -- "$bin_dir" && pwd)/t3"
 launchers="${t3_home}/runtime/launchers"
-if [ "$(readlink "${bin_dir}/t3" 2>/dev/null || true)" = tess ]; then
-  legacy_launcher="${launcher%/*}/t3"
-  grep -qxF "$legacy_launcher" "$launchers" 2>/dev/null || printf '%s\n' "$legacy_launcher" >> "$launchers"
-fi
 grep -qxF "$launcher" "$launchers" 2>/dev/null || printf '%s\n' "$launcher" >> "$launchers"
 if "$interactive"; then printf '\r\033[2K' >&2; fi
-printf '  %sInstalled Tess %s%s\n\n' "$green" "$version" "$reset" >&2
+printf '  %sInstalled T3 Code %s%s\n\n' "$green" "$version" "$reset" >&2
 # The folder a shell reads its startup file from: $1 when set and safe to paste, else $2 when
 # unset. A set but unsafe folder prints nothing, since the default would never be read.
 read_from() {
@@ -374,7 +358,7 @@ read_from() {
     /*) case "$1" in *[!A-Za-z0-9_./-]*) ;; *) printf '%s' "$1" ;; esac ;;
   esac
 }
-# A command to paste for zsh, Linux bash, or fish, like `tess install` prints. macOS bash reads only
+# A command to paste for zsh, Linux bash, or fish, like `t3 install` prints. macOS bash reads only
 # one of several startup files, so no single file is safe to change there.
 path_command=
 path_rest="$bin_dir"
@@ -382,7 +366,7 @@ path_prefix=
 case "$bin_dir" in "$HOME"/*) path_rest="${bin_dir#"$HOME"}" path_prefix='$HOME' ;; esac
 case "$path_rest" in *[!A-Za-z0-9_./-]*) path_rest= ;; esac
 if [ -n "$path_rest" ]; then
-  # Last on PATH, so it never shadows another tess.
+  # Last on PATH, so it never shadows another t3.
   path_line="export PATH=\"\$PATH:${path_prefix}${path_rest}\""
   shell_name="${SHELL:-}"
   case "${shell_name##*/}" in
@@ -398,20 +382,21 @@ if [ -n "$path_rest" ]; then
       [ -z "$config_dir" ] || path_command="mkdir -p ${fish_dir} && printf '\\n%s\\n' 'fish_add_path --append --path ${path_prefix}${path_rest}' >> ${fish_dir}/config.fish" ;;
   esac
 fi
-# A tess earlier on PATH runs instead; the PATH command adds this folder last.
-# A PATH entry with a trailing slash gives `dir//tess`.
-first_tess="$(command -v tess 2>/dev/null | tr -s / || true)"
-case "$first_tess" in "" | "${bin_dir}/tess") first_tess= ;; esac
-if [ -n "$first_tess" ]; then
-  printf '  Another tess at %s runs first, so run %s%s/tess%s to use this one.\n\n' "$first_tess" "$bold" "$bin_dir" "$reset"
+# A t3 earlier on PATH runs instead; the PATH command adds this folder last.
+# A PATH entry with a trailing slash gives `dir//t3`.
+first_t3="$(command -v t3 2>/dev/null | tr -s / || true)"
+case "$first_t3" in "" | "${bin_dir}/t3") first_t3= ;; esac
+if [ -n "$first_t3" ]; then
+  shown="$(printf '%sx' "${bin_dir}/t3" | sed "s/'/'\\\\''/g")"
+  printf "  Another t3 at %s runs first, so run %s'%s'%s to use this one.\\n\\n" "$first_t3" "$bold" "${shown%x}" "$reset"
 else
   case ":${PATH}:" in
-    *":${bin_dir}:"* | *":${bin_dir}/:"*) printf '  Run %stess%s to use Tess here, or %stess up%s to use it from your other devices.\n\n' "$bold" "$reset" "$bold" "$reset" ;;
+    *":${bin_dir}:"* | *":${bin_dir}/:"*) printf '  Run %st3%s to use T3 Code here, or %st3 up%s to use it from your other devices.\n\n' "$bold" "$reset" "$bold" "$reset" ;;
     *)
       if [ -n "$path_command" ]; then
-        printf '  %s is not on your PATH yet. Add it with:\n\n    %s\n\n  Then open a new terminal and run %stess%s.\n\n' "$bin_dir" "$path_command" "$bold" "$reset"
+        printf '  %s is not on your PATH yet. Add it with:\n\n    %s\n\n  Then open a new terminal and run %st3%s.\n\n' "$bin_dir" "$path_command" "$bold" "$reset"
       else
-        printf '  Add %s to your PATH, then run %stess%s.\n\n' "$bin_dir" "$bold" "$reset"
+        printf '  Add %s to your PATH, then run %st3%s.\n\n' "$bin_dir" "$bold" "$reset"
       fi
       ;;
   esac

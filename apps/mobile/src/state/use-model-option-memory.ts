@@ -12,8 +12,9 @@ function recordModelOptionsInState(
   model: string,
   options: ReadonlyArray<ProviderOptionSelection>,
 ): ModelOptionMemoryState {
-  // An explicit empty list clears older picks, including ones still being hydrated.
-  if (state[instanceId]?.[model] === options) return state;
+  if (options.length === 0) {
+    return state;
+  }
   return {
     ...state,
     [instanceId]: {
@@ -36,6 +37,9 @@ export function rememberModelOptions(
   model: string,
   options: ReadonlyArray<ProviderOptionSelection>,
 ): void {
+  if (options.length === 0) {
+    return;
+  }
   const current = appAtomRegistry.get(modelOptionMemoryAtom);
   const next = recordModelOptionsInState(current, String(instanceId), model, options);
   if (next !== current) {
@@ -62,7 +66,12 @@ export function withRememberedModelOptions<
     readonly options?: ReadonlyArray<ProviderOptionSelection>;
   },
 >(selection: T): T {
-  if (selection.options?.length) return selection;
   const remembered = rememberedModelOptions(selection.instanceId, selection.model);
-  return remembered === undefined ? selection : { ...selection, options: remembered };
+  if (
+    remembered === undefined ||
+    JSON.stringify(remembered) === JSON.stringify(selection.options ?? [])
+  ) {
+    return selection;
+  }
+  return { ...selection, options: remembered };
 }

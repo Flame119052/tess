@@ -80,7 +80,6 @@ export function renderUrlHandlerDesktopEntry(input: {
   readonly displayName: string;
   readonly execTarget: string;
   readonly scheme: string;
-  readonly additionalSchemes?: ReadonlyArray<string>;
   readonly iconPath?: string;
 }): string {
   return [
@@ -92,7 +91,7 @@ export function renderUrlHandlerDesktopEntry(input: {
     "Terminal=false",
     "NoDisplay=true",
     "StartupNotify=false",
-    `MimeType=${[input.scheme, ...(input.additionalSchemes ?? [])].map((scheme) => `x-scheme-handler/${scheme};`).join("")}`,
+    `MimeType=x-scheme-handler/${input.scheme};`,
     "",
   ].join("\n");
 }
@@ -125,13 +124,17 @@ export function renderAppImageUrlHandler(input: {
   readonly appImagePath: string;
   readonly executablePath: string;
   readonly pid: number;
+  readonly t3Home: Option.Option<string>;
 }): string {
   return [
     "#!/bin/sh",
-    "# Written by Tess: opens links in the AppImage without mounting it again.",
+    "# Written by T3 Code: opens links in the AppImage without mounting it again.",
     `app=${shellWord(input.appImagePath)}`,
     `exe=${shellWord(input.executablePath)}`,
     `pid=${input.pid}`,
+    ...(Option.isSome(input.t3Home)
+      ? [`[ -n "$T3CODE_HOME" ] || export T3CODE_HOME=${shellWord(input.t3Home.value)}`]
+      : []),
     'if [ -O "/proc/$pid" ] && [ "$(readlink "/proc/$pid/exe")" = "$exe" ]; then',
     '  mount="/proc/$pid/root${exe%/*}"',
     '  APPDIR="$mount" APPIMAGE="$app" "$mount/AppRun" "$@"',
@@ -197,7 +200,6 @@ export const make = Effect.gen(function* () {
   const assets = yield* DesktopAssets.DesktopAssets;
 
   const scheme = ElectronProtocol.getDesktopScheme(environment.isDevelopment);
-  const additionalSchemes = [environment.isDevelopment ? "tess-dev" : "tess"];
   const desktopEntryPath = environment.path.join(
     environment.linuxApplicationsDir,
     environment.linuxDesktopEntryName,
@@ -225,6 +227,7 @@ export const make = Effect.gen(function* () {
         appImagePath,
         executablePath: process.execPath,
         pid: process.pid,
+        t3Home: Option.map(environment.configuredT3Home, environment.path.resolve),
       });
       const currentScript = yield* fileSystem
         .readFileString(appImageHandlerPath)
@@ -244,7 +247,6 @@ export const make = Effect.gen(function* () {
       displayName: environment.displayName,
       execTarget,
       scheme,
-      additionalSchemes,
       ...(environment.isPackaged ? { iconPath } : {}),
     });
     // Avoid truncating the pre-ready entry while the portal may be reading it.
@@ -357,13 +359,7 @@ export const make = Effect.gen(function* () {
     Effect.gen(function* () {
       const command = ChildProcess.make(
         "xdg-mime",
-        [
-          "default",
-          environment.linuxDesktopEntryName,
-          ...[scheme, ...additionalSchemes].map(
-            (handledScheme) => `x-scheme-handler/${handledScheme}`,
-          ),
-        ],
+        ["default", environment.linuxDesktopEntryName, `x-scheme-handler/${scheme}`],
         {
           stdin: "ignore",
           stdout: "ignore",
@@ -393,8 +389,13 @@ export const make = Effect.gen(function* () {
     ),
   );
 
-  // Icons come from the packaged bundle, so an unpacked build has none to install.
-  const installHandlerIcons = Effect.gen(function* () {
+  const register = Effect.gen(function* () {
+    if (environment.platform !== "linux") {
+      return;
+    }
+    yield* writeDesktopEntry;
+    if (!environment.isPackaged) return;
+
     yield* Effect.gen(function* () {
       const { png } = yield* assets.iconPaths;
       if (Option.isNone(png)) return;
@@ -409,18 +410,7 @@ export const make = Effect.gen(function* () {
     );
 
     yield* installThemeIcons;
-  });
 
-  const register = Effect.gen(function* () {
-    if (environment.platform !== "linux") {
-      return;
-    }
-    yield* writeDesktopEntry;
-
-    if (environment.isPackaged) yield* installHandlerIcons;
-
-    // The association, not the icon, is what delivers a t3code:// link, and it comes from
-    // the entry an unpacked build writes too.
     yield* updateDesktopDatabase.pipe(
       // GIO verifies scheme associations through mimeinfo.cache. A missing cache updater must not block xdg-mime.
       Effect.catch((error) =>

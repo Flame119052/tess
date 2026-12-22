@@ -1,13 +1,5 @@
 # Web UI
 
-## Designing for Tess
-
-Keep work visible as the user changes context. A shortcut into Usage or Settings should return to the same place, with the same draft, focus and selection. Keep thread groups, machine, provider and current work recognizable in the sidebar. Separate the recipient of a message from the account and machine that will run it.
-
-Give a setting one home. Search and related pages should take the user to that same control. Put the current state and the next useful action together, with recovery steps beside a failure. Show the scope only where it affects a choice. Keep diagnostics available on demand. Never summarize different plans or reset windows as one allowance.
-
-Use the active theme's roles on every surface, including the sidebar, selected rows and first paint. Pair state colors with text. Check the full path at 768 and 1440 pixels in light and dark, with a custom theme, a long translation, keyboard navigation and reduced motion. Stable placement and a short path back matter more than decorative motion.
-
 ## Primitives
 
 Controls come from [`components/ui`](../../apps/web/src/components/ui), and those exports own
@@ -31,6 +23,32 @@ Style with Tailwind classes in the component that renders the element.
 - No `style={{ ... }}` or inline `<style>` for static values a class covers. Values computed at
   runtime are fine.
 - Theme-only rules use `@variant dark` and `@variant light`, not `.dark` selectors.
+
+## Text direction
+
+Names, titles and comments can be right to left in any interface language. `truncate`,
+`line-clamp-*`, tooltips, `Input` and `Textarea` already follow the first letter of their text, so a
+call site is readable without a `dir`. Code and monospace text stay left to right.
+
+- Set `dir="ltr"` on a path, file name, command or branch that is not monospace, in a field (a
+  search over them too) or cut off on screen. Otherwise a right-to-left folder name moves the file
+  name in front of it.
+- Set `dir="auto"` on cut-off text that people or agents write. The default is only a fallback
+  there: on right-to-left text Safari draws its ellipsis over the first letters. A file name alone in
+  a narrow spot, such as a tab, also uses `auto`, or its first word is what gets cut. A wrapped
+  tooltip has no ellipsis and needs nothing, nor do `Input` and `Textarea`.
+
+Set `dir={textDirection(text)}` where the first letter is a poor guide or the default does not reach:
+
+- Thread, issue and pull request titles, which often open with an English term. `textDirection` goes
+  by most of the words.
+- A name inside a longer line, as in "project · machine". Wrap it in `<bdi>` so it cannot reorder
+  the text around it.
+- Prose that wraps without a clamp.
+
+A `dir` on the element or an ancestor below `<body>` turns the default off; `Input`, `Textarea` and
+`TooltipPopup` only look at their own. A field's own side padding flips with its text, so space
+reserved for an icon beside it uses `pl`/`pr`, not `ps`/`pe`.
 
 ## Composition
 

@@ -2,17 +2,20 @@ import {
   EnvironmentId,
   EventId,
   MessageId,
-  ThreadId,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2ThreadHistoryPage,
   type OrchestrationV2ThreadStreamItem,
+  type OrchestrationV2TurnItem,
   type PeerLinkClientPairingResult,
   RunId,
+  TurnItemId,
 } from "@t3tools/contracts";
 import { describe, expect, it } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import { TestClock } from "effect/testing";
@@ -21,7 +24,6 @@ import {
   connectLinkedEnvironment,
   followLinkedThread,
   LINKED_THREAD_RETRY_MS,
-  resolveChildThreadOpen,
   type LinkedThreadView,
 } from "./linkedThread.ts";
 import { v2Now, v2Projection } from "./state/orchestrationV2TestFixtures.ts";
@@ -63,7 +65,7 @@ it.effect("keeps what it read while a linked environment is out of reach, and as
     let opened = 0;
     const views = yield* Queue.unbounded<LinkedThreadView>();
     const following = yield* followLinkedThread({
-      items: Stream.suspend(() => attempts[opened++]!),
+      items: () => Stream.suspend(() => attempts[opened++]!),
       historyPage: () => Effect.die("unused"),
     }).pipe(
       Stream.runForEach((view) => Queue.offer(views, view)),
@@ -103,7 +105,7 @@ it.effect("loads the turns before a snapshot's window once per request", () =>
     };
     const views = yield* Queue.unbounded<LinkedThreadView>();
     yield* followLinkedThread({
-      items: Stream.make(snapshot(1, "cursor-1")).pipe(Stream.concat(Stream.never)),
+      items: () => Stream.make(snapshot(1, "cursor-1")).pipe(Stream.concat(Stream.never)),
       historyPage: (cursor) =>
         Effect.sync(() => {
           asked.push(cursor);
@@ -154,7 +156,7 @@ it.effect("preserves older loaded messages across a same-sequence linked snapsho
     const items = yield* Queue.unbounded<OrchestrationV2ThreadStreamItem>();
     const views = yield* Queue.unbounded<LinkedThreadView>();
     yield* followLinkedThread({
-      items: Stream.fromQueue(items),
+      items: () => Stream.fromQueue(items),
       historyPage: () => Effect.succeed(page),
     }).pipe(
       Stream.runForEach((view) => Queue.offer(views, view)),
@@ -173,6 +175,147 @@ it.effect("preserves older loaded messages across a same-sequence linked snapsho
     const refreshed = yield* Queue.take(views);
     expect(refreshed.thread.projection?.messages.some((m) => m.id === olderMessage.id)).toBe(true);
   }).pipe(Effect.scoped),
+);
+
+it.effect(
+  "resubscribes on unappliable text deltas and drops acceptTextDeltas after repeated mismatches",
+  () =>
+    Effect.gen(function* () {
+      const messageId = MessageId.make("msg-stream");
+      const itemId = TurnItemId.make("item-stream");
+      const runId = RunId.make("run-stream");
+      const later = DateTime.makeUnsafe("2026-06-20T00:00:01.000Z");
+      const snap = (
+        snapshotSequence: number,
+        text: string,
+        streaming = true,
+      ): OrchestrationV2ThreadStreamItem => {
+        const message: OrchestrationV2ConversationMessage = {
+          id: messageId,
+          threadId: v2Projection.thread.id,
+          runId,
+          nodeId: null,
+          role: "assistant",
+          text,
+          streaming,
+          attachments: [],
+          createdBy: "agent",
+          creationSource: "provider",
+          createdAt: v2Now,
+          updatedAt: v2Now,
+        };
+        const item: OrchestrationV2TurnItem = {
+          id: itemId,
+          type: "assistant_message",
+          threadId: v2Projection.thread.id,
+          runId,
+          nodeId: null,
+          providerThreadId: null,
+          providerTurnId: null,
+          nativeItemRef: null,
+          parentItemId: null,
+          ordinal: 1,
+          status: streaming ? "running" : "completed",
+          title: null,
+          startedAt: v2Now,
+          completedAt: streaming ? null : later,
+          updatedAt: v2Now,
+          messageId,
+          text,
+          streaming,
+        };
+        return {
+          kind: "snapshot",
+          snapshotSequence,
+          projection: {
+            ...v2Projection,
+            messages: [message],
+            turnItems: [item],
+            visibleTurnItems: [
+              {
+                position: 0,
+                visibility: "local",
+                sourceThreadId: v2Projection.thread.id,
+                sourceItemId: itemId,
+                item,
+              },
+            ],
+          },
+        };
+      };
+      const delta = (
+        sequence: number,
+        offset: number,
+        chunk: string,
+      ): OrchestrationV2ThreadStreamItem => ({
+        kind: "text-delta",
+        sequence,
+        target: "message",
+        id: messageId,
+        mirrorItemId: itemId,
+        offset,
+        chunk,
+        occurredAt: later,
+      });
+
+      const subs = yield* Queue.unbounded<{
+        readonly acceptTextDeltas: boolean;
+        readonly items: Queue.Queue<OrchestrationV2ThreadStreamItem>;
+        readonly closed: Deferred.Deferred<void>;
+      }>();
+      const views = yield* Queue.unbounded<LinkedThreadView>();
+      yield* followLinkedThread({
+        items: ({ acceptTextDeltas }) =>
+          Stream.unwrap(
+            Effect.gen(function* () {
+              const items = yield* Queue.unbounded<OrchestrationV2ThreadStreamItem>();
+              const closed = yield* Deferred.make<void>();
+              yield* Queue.offer(subs, { acceptTextDeltas, items, closed });
+              return Stream.fromQueue(items).pipe(
+                Stream.ensuring(Deferred.succeed(closed, undefined)),
+              );
+            }),
+          ),
+        historyPage: () => Effect.die("unused"),
+      }).pipe(
+        Stream.runForEach((view) => Queue.offer(views, view)),
+        Effect.forkScoped,
+      );
+
+      const first = yield* Queue.take(subs);
+      expect(first.acceptTextDeltas).toBe(true);
+      yield* Queue.offerAll(first.items, [snap(10, "Hel"), delta(11, 3, "lo")]);
+      expect((yield* Queue.take(views)).thread.projection?.messages[0]?.text).toBe("Hel");
+      expect((yield* Queue.take(views)).thread.projection?.messages[0]?.text).toBe("Hello");
+
+      // Mismatch #1: closes stale stream, drops trailing items, resubscribes with deltas.
+      yield* Queue.offerAll(first.items, [delta(12, 99, "CORRUPT"), retitled(13, "Stale")]);
+      const second = yield* Queue.take(subs);
+      yield* Deferred.await(first.closed);
+      expect(second.acceptTextDeltas).toBe(true);
+      yield* Queue.offer(second.items, snap(15, "Hello recovered!"));
+      const recovered = yield* Queue.take(views);
+      expect(recovered.thread.projection?.messages[0]?.text).toBe("Hello recovered!");
+      expect(titleOf(recovered)).toBe(v2Projection.thread.title);
+
+      // Mismatch #2: stops asking for text deltas after 2 resyncs; #3 backs off 250 ms.
+      yield* Queue.offer(second.items, delta(16, 99, "CORRUPT"));
+      const third = yield* Queue.take(subs);
+      yield* Deferred.await(second.closed);
+      expect(third.acceptTextDeltas).toBe(false);
+      yield* Queue.offerAll(third.items, [snap(17, "Still streaming"), delta(18, 99, "CORRUPT")]);
+      yield* Queue.take(views);
+      yield* Deferred.await(third.closed);
+      yield* TestClock.adjust("249 millis");
+      expect(Option.isNone(yield* Queue.poll(subs))).toBe(true);
+      yield* TestClock.adjust("1 millis");
+      const fourth = yield* Queue.take(subs);
+      expect(fourth.acceptTextDeltas).toBe(false);
+      yield* Queue.offer(fourth.items, snap(20, "Hello fallback!", false));
+      expect((yield* Queue.take(views)).thread.projection?.messages[0]?.text).toBe(
+        "Hello fallback!",
+      );
+    }).pipe(Effect.scoped),
 );
 
 describe("connectLinkedEnvironment", () => {
@@ -248,109 +391,5 @@ describe("connectLinkedEnvironment", () => {
       label: "VM",
       host: lan,
     });
-  });
-});
-
-describe("resolveChildThreadOpen", () => {
-  const here = EnvironmentId.make("env-here");
-  const there = EnvironmentId.make("env-there");
-  const parent = ThreadId.make("thread-parent");
-  const child = ThreadId.make("thread-child");
-  const base = {
-    environmentId: there,
-    viaEnvironmentId: here,
-    own: undefined,
-    linked: false,
-    threadId: child,
-    panelHost: { environmentId: here, threadId: parent },
-    panelHostPoppedOut: false,
-    preference: "panel" as const,
-    intent: "primary" as const,
-  };
-
-  it("opens a local child beside its parent, and on the main screen when asked", () => {
-    const local = { ...base, environmentId: here };
-    expect(resolveChildThreadOpen(local)).toEqual({
-      transport: "direct",
-      place: "panel",
-      panelAvailable: true,
-    });
-    expect(resolveChildThreadOpen({ ...local, intent: "alternate" as const })).toEqual({
-      transport: "direct",
-      place: "main",
-      panelAvailable: true,
-    });
-    expect(resolveChildThreadOpen({ ...local, panelHost: null })).toEqual({
-      transport: "direct",
-      place: "main",
-      panelAvailable: false,
-    });
-  });
-
-  it("opens a directly connected remote child beside its parent through the link, not over it", () => {
-    // Regression: connected to both environments, a click used to replace the parent window.
-    const directLinked = {
-      ...base,
-      own: { connected: true },
-      linked: true,
-    };
-    expect(resolveChildThreadOpen(directLinked)).toEqual({
-      transport: "linked",
-      place: "panel",
-      panelAvailable: true,
-    });
-    expect(resolveChildThreadOpen({ ...directLinked, intent: "alternate" as const })).toEqual({
-      transport: "direct",
-      place: "main",
-      panelAvailable: true,
-    });
-    expect(resolveChildThreadOpen({ ...directLinked, intent: "panel" as const })).toEqual({
-      transport: "linked",
-      place: "panel",
-      panelAvailable: true,
-    });
-  });
-
-  it("opens a directly connected remote child on the main screen when no link can read it into the panel", () => {
-    const directOnly = { ...base, own: { connected: true } };
-    expect(resolveChildThreadOpen(directOnly)).toEqual({
-      transport: "direct",
-      place: "main",
-      panelAvailable: false,
-    });
-  });
-
-  it("reads a linked-only remote child through the link, in the panel or on the main screen", () => {
-    const linkedOnly = { ...base, linked: true };
-    expect(resolveChildThreadOpen(linkedOnly)).toEqual({
-      transport: "linked",
-      place: "panel",
-      panelAvailable: true,
-    });
-    expect(resolveChildThreadOpen({ ...linkedOnly, intent: "main" as const })).toEqual({
-      transport: "linked",
-      place: "main",
-      panelAvailable: true,
-    });
-  });
-
-  it("honors a main-screen preference and a popped-out or self panel host", () => {
-    const linkedOnly = { ...base, linked: true };
-    expect(resolveChildThreadOpen({ ...linkedOnly, preference: "main" as const })).toEqual({
-      transport: "linked",
-      place: "main",
-      panelAvailable: true,
-    });
-    expect(resolveChildThreadOpen({ ...linkedOnly, panelHostPoppedOut: true })).toEqual({
-      transport: "linked",
-      place: "main",
-      panelAvailable: false,
-    });
-    expect(
-      resolveChildThreadOpen({
-        ...linkedOnly,
-        panelHost: { environmentId: here, threadId: child },
-      }),
-    ).toEqual({ transport: "linked", place: "main", panelAvailable: false });
   });
 });

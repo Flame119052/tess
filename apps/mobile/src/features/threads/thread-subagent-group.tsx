@@ -1,6 +1,8 @@
 import { useAtomValue } from "@effect/atom-react";
+import { useFormattingLocale } from "../../i18n/formattingLocale";
+import * as DateTime from "effect/DateTime";
 import { part, plural, useGT, useMessages } from "gt-react-native";
-import { Pressable, View } from "react-native";
+import { Pressable } from "react-native";
 import { StackActions, useNavigation } from "@react-navigation/native";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { isActiveSubagentStatus } from "@t3tools/client-runtime/state/subagentRuntime";
@@ -10,9 +12,9 @@ import type { ThreadFeedEntry } from "@t3tools/client-runtime/work-log/thread-fe
 import { environmentThreadDetails } from "../../state/threads";
 import { subagentCardElapsed } from "./subagent-card-presentation";
 import { SubagentProviderMark, useSubagentProvider } from "./SubagentRow";
-import { SUBAGENT_TONE_TEXT_CLASS, SubagentStatusDot } from "./SubagentStatusDot";
+import { SubagentStatusDot } from "./SubagentStatusDot";
 import { resolveSubagentRowPresentation } from "./threadAgentsPresentation";
-import { useVisibleSecondClock } from "./use-visible-second-clock";
+import { useVisibleElapsedClock } from "./use-visible-second-clock";
 import { subagentThreadTarget } from "@t3tools/client-runtime/state/thread-subagents";
 import { useLinkedThreadReach } from "../../state/linkedThread";
 import { WorkLogBlock, WorkLogIconSlot, WorkLogPressable } from "./work-log-layout";
@@ -26,8 +28,12 @@ function AgentMark({ environmentId, item }: { environmentId: EnvironmentId; item
 }
 
 function AgentElapsed({ agent }: { agent: SubagentItem }) {
-  const nowMs = useVisibleSecondClock(isActiveSubagentStatus(agent.status));
-  const elapsed = subagentCardElapsed([agent], nowMs, useMessages());
+  const nowMs = useVisibleElapsedClock(
+    isActiveSubagentStatus(agent.status) && agent.startedAt
+      ? DateTime.toEpochMillis(agent.startedAt)
+      : null,
+  );
+  const elapsed = subagentCardElapsed([agent], nowMs, useMessages(), useFormattingLocale());
   return elapsed ? (
     <Text className="text-xs tabular-nums text-foreground-muted">{elapsed}</Text>
   ) : null;
@@ -60,7 +66,6 @@ export function ThreadSubagentGroup(props: {
       completedAt: live?.completedAt ?? item.completedAt,
       result: live?.result ?? item.result,
       progress: live?.progress ?? item.progress,
-      remoteChild: live?.remoteChild ?? item.remoteChild,
     };
   });
   const reach = useLinkedThreadReach(props.environmentId, agents);
@@ -121,23 +126,12 @@ export function ThreadSubagentGroup(props: {
             <WorkLogIconSlot>
               <AgentMark item={agent} environmentId={props.environmentId} />
             </WorkLogIconSlot>
-            <View className="min-w-0 flex-1">
-              <Text numberOfLines={1} className="font-t3-medium text-sm text-foreground">
-                {presentation.title}
-              </Text>
-              {presentation.detail ? (
-                <Text
-                  numberOfLines={1}
-                  className={`text-xs ${
-                    presentation.tone === "failed"
-                      ? SUBAGENT_TONE_TEXT_CLASS.failed
-                      : "text-foreground-muted"
-                  }`}
-                >
-                  {presentation.detail}
-                </Text>
-              ) : null}
-            </View>
+            <Text
+              numberOfLines={1}
+              className="min-w-0 flex-1 font-t3-medium text-sm text-foreground"
+            >
+              {presentation.title}
+            </Text>
             <AgentElapsed agent={agent} />
             <Text className="text-xs text-foreground-muted">{presentation.statusLabel}</Text>
             <SubagentStatusDot tone={presentation.tone} placement="sheet" />

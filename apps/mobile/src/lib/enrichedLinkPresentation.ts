@@ -29,8 +29,9 @@ export function enrichedContextLinkPresentation(
   const reference = parseComposerContextHref(href);
   if (!reference) return undefined;
   const record = records?.find((candidate) => candidate.contextId === reference.contextId);
+  // A saved key is named by the message's text, not by a context record.
   const presentation =
-    records && !record
+    records && !record && reference.kind !== "secret"
       ? UNAVAILABLE_CONTEXT_CHIP_PRESENTATION
       : contextChipPresentation(reference.kind, record);
   const size = composerChipSizeSuffix(record, resolve, locale);
@@ -66,9 +67,7 @@ export function threadChipTargets(
 ): ReadonlyArray<ThreadChipTarget> {
   const targets = new Map<string, ThreadChipTarget>();
   if (hasThreadLinks(markdown)) {
-    for (const [, href = ""] of markdown.matchAll(
-      /\]\(<?((?:t3|tess)-thread:\/\/v[12]\/[^\s>)]+)>?\)/g,
-    )) {
+    for (const [, href = ""] of markdown.matchAll(/\]\(<?(t3-thread:\/\/v[12]\/[^\s>)]+)>?\)/g)) {
       const link = parseThreadLinkHref(href);
       if (link) {
         targets.set(href, {

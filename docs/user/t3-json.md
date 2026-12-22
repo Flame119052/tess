@@ -1,10 +1,10 @@
 # Project configuration (`t3.json`) and actions
 
-Put `t3.json` in the repository root to share setup, test, development, and cleanup actions, worktree defaults, icons, and multi-repo settings.
+Check a `t3.json` file into your repository root to share project actions (setup, dev, test, and cleanup scripts), worktree defaults, icons, and multi-repo settings with everyone opening the repo in T3 Code.
 
 ## Inheritance order
 
-For each field declared by `t3.json`, Tess uses the first value that does not inherit in this order.
+Settings that `t3.json` can declare resolve in this order (first non-inherited value wins):
 
 1. **Project override** in Settings
 2. **Environment setting** in Settings
@@ -13,10 +13,11 @@ For each field declared by `t3.json`, Tess uses the first value that does not in
 
 ## Schema reference
 
-The example combines setup, preview, and cleanup actions with worktree settings.
+Add `"$schema": "https://t3.codes/schema/t3.json"` for editor autocomplete and validation:
 
 ```json
 {
+  "$schema": "https://t3.codes/schema/t3.json",
   "iconPath": "assets/logo.svg",
   "defaultThreadEnvMode": "worktree",
   "worktreeSubmodules": "top-level",
@@ -62,7 +63,7 @@ The example combines setup, preview, and cleanup actions with worktree settings.
 
 ## Project actions (`scripts`)
 
-In **Settings → Projects → Actions**, import `t3.json` scripts or define local actions. Run one from thread details, the command palette, or a [keybinding](./keybindings.md) for `script.<id>.run`.
+Import `t3.json` scripts or define local actions in **Settings → Projects → Actions** (run them from the thread details panel, command palette, or [keybindings](./keybindings.md) via `script.<id>.run`).
 
 | Field                 | Description                                                                                                                                                                                   |
 | --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -76,4 +77,4 @@ In **Settings → Projects → Actions**, import `t3.json` scripts or define loc
 | `previewUrl`          | Opens this URL in the in-app browser when the script runs (desktop only).                                                                                                                     |
 | `autoOpenPreview`     | Automatically opens the browser panel at `previewUrl` on script start.                                                                                                                        |
 
-For several repositories in one project, Tess reads the one `t3.json` in the project folder.
+> Note: In multi-repo projects, only the project folder's `t3.json` is read—nested repo `t3.json` files are ignored.

@@ -1,6 +1,7 @@
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import {
   linkableMachines,
+  linkedEnvironmentName,
   linkedEnvironmentNames,
   offersLinkedEnvironments,
 } from "@t3tools/client-runtime/link-request";
@@ -12,55 +13,23 @@ import {
 import { AuthAccessReadScope, AuthAccessWriteScope, type EnvironmentId } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import { Atom } from "effect/reactivity";
-import { useContext, useEffect } from "react";
+import { useContext, useEffect, useEffectEvent } from "react";
 
 import { useNowMinute } from "../hooks/useNowMinute";
 import { connectionAtomRuntime } from "../connection/runtime";
 import { environmentAtomList, environmentIdsKey } from "./environmentAtomList";
-import { useEnvironmentIdentities, useEnvironments } from "./environments";
+import { useEnvironmentIdentities, useEnvironmentLabel, useEnvironments } from "./environments";
 import { environmentPresentations } from "./presentation";
+import { relayEnvironmentDiscovery } from "./relay";
 import { useEnvironmentQuery } from "./query";
 import { useEnvironmentsWithScope } from "./session";
+import { useAtomCommand } from "./use-atom-command";
 
-export const peerLinkEnvironment = createPeerLinkEnvironmentAtoms(
-  connectionAtomRuntime,
-  Atom.family((environmentId: EnvironmentId) =>
-    Atom.make(
-      (get) =>
-        get(environmentPresentations.presentationAtom(environmentId))?.serverConfig
-          ?.peerLinksRevision ?? 0,
-    ),
-  ),
-);
-
-/** This machine's local Nexus sign-in status for its settings. */
-export function useNexusMachineStatus(environmentId: EnvironmentId | null) {
-  return useEnvironmentQuery(
-    environmentId === null
-      ? null
-      : peerLinkEnvironment.nexusMachineStatus({ environmentId, input: {} }),
-  );
-}
-
-/** Per-provider linked-machine sync status for `environmentId`'s settings. */
-export function useProviderCredentialSyncStatus(environmentId: EnvironmentId | null) {
-  const status = useEnvironmentQuery(
-    environmentId === null
-      ? null
-      : peerLinkEnvironment.providerSyncStatus({ environmentId, input: {} }),
-  );
-  return status.data?.providers ?? [];
-}
+export const peerLinkEnvironment = createPeerLinkEnvironmentAtoms(connectionAtomRuntime);
 
 /** Each environment's link list as the settings list loads it, in the order of the ids. */
 export const peerLinkListsAtom = environmentAtomList("peer-links:lists", (environmentId) =>
   peerLinkEnvironment.list({ environmentId, input: {} }),
-);
-
-/** Each environment's provider sign-in sharing status, in the order of the ids. */
-export const providerSyncStatusListsAtom = environmentAtomList(
-  "provider-sync:lists",
-  (environmentId) => peerLinkEnvironment.providerSyncStatus({ environmentId, input: {} }),
 );
 
 /** Whether `environmentId` offers links, so its threads may name another machine. */
@@ -103,6 +72,37 @@ export function useLinkedEnvironments(
   });
 }
 
+/**
+ * The display name for `targetEnvironmentId` when `environmentId` links to it, or `undefined`.
+ * Subscribes only to `targetEnvironmentId`'s catalog label so unrelated environment changes do not re-render.
+ */
+export function useLinkedEnvironmentLabel(
+  environmentId: EnvironmentId | null,
+  targetEnvironmentId: EnvironmentId,
+): string | undefined {
+  const offered = useAtomValue(
+    environmentId === null ? offersNoLinksAtom : offersLinkedEnvironmentsAtom(environmentId),
+  );
+  const active = offered && environmentId !== null;
+  const links = useEnvironmentQuery(
+    active ? peerLinkEnvironment.names({ environmentId, input: {} }) : null,
+  );
+  const localLabel = useEnvironmentLabel(active ? targetEnvironmentId : null);
+  const registry = useContext(RegistryContext);
+  const queried = active ? environmentId : null;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- links made outside this client are not pushed, so meeting an unknown machine asks the server again
+  useEffect(() => {
+    if (queried === null) return;
+    peerLinkEnvironment.refreshNamesLacking(registry, queried, [targetEnvironmentId]);
+  }, [registry, queried, targetEnvironmentId]);
+  if (!active) return undefined;
+  return linkedEnvironmentName({
+    links: links.data?.links ?? [],
+    environmentId: targetEnvironmentId,
+    localLabel,
+  });
+}
+
 export function usePeerLinkHosts() {
   const { environments } = useEnvironments();
   const supported = environments.filter(
@@ -115,12 +115,25 @@ export function usePeerLinkHosts() {
 }
 
 /**
- * The user's other reachable machines, for picking one to link `environmentId` to.
- * Reads that environment's links only while `enabled`, since listing them asks every
- * linked machine whether it answers.
+ * The user's other machines, for picking one to link `environmentId` to,
+ * including those only on their T3 Connect account. Reads that environment's
+ * links only while `enabled`, since listing them asks every linked machine
+ * whether it answers.
  */
 export function useLinkableMachines(environmentId: EnvironmentId, enabled: boolean) {
   const { environments } = useEnvironments();
+  const discovery = useAtomValue(relayEnvironmentDiscovery.stateValueAtom);
+  const refreshDiscovery = useAtomCommand(relayEnvironmentDiscovery.refresh, {
+    reportFailure: false,
+  });
+  // Connect hosts are listed only once something asked for them, so ask on open.
+  const discoverIfUnasked = useEffectEvent(() => {
+    if (discovery.environments.size === 0 && !discovery.refreshing) void refreshDiscovery();
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- discovery follows the picker's visibility, which a card's mount or a dialog's open sets
+  useEffect(() => {
+    if (enabled) discoverIfUnasked();
+  }, [enabled]);
   const links = useEnvironmentQuery(
     enabled ? peerLinkEnvironment.list({ environmentId, input: {} }) : null,
   );
@@ -128,6 +141,7 @@ export function useLinkableMachines(environmentId: EnvironmentId, enabled: boole
     environments,
     threadEnvironmentId: environmentId,
     links: links.data?.links ?? [],
+    connect: discovery.environments,
   });
 }
 
@@ -174,11 +188,13 @@ export function useLinkBackOffers(
   enabled: boolean,
 ) {
   const { environments } = useEnvironments();
+  const discovery = useAtomValue(relayEnvironmentDiscovery.stateValueAtom);
   const writable = useEnvironmentsWithScope(environments, AuthAccessWriteScope);
   const source = linkableMachines({
     environments,
     threadEnvironmentId: null,
     links: [],
+    connect: discovery.environments,
   }).find((machine) => machine.environmentId === sourceId);
   const wanted = new Set(targetIds);
   const targets = environments.filter((environment) => wanted.has(environment.environmentId));

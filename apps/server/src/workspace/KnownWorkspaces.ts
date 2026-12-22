@@ -14,7 +14,6 @@ import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { isFilesystemRoot, managedWorktreesDirectories } from "../worktreesDirectory.ts";
-import { isSameOrInsideVolumeAwarePathSync, resolveStoredPathSync } from "./volumeRelocation.ts";
 
 export class UnknownWorkspaceError extends Schema.TaggedError<UnknownWorkspaceError>()(
   "UnknownWorkspaceError",
@@ -60,12 +59,10 @@ export const make = Effect.gen(function* () {
   // Registered roots may be missing. Worktree entries must still resolve to grant access.
   const resolveRoot = (value: string, allowMissing = true) => {
     const resolvedPath = path.resolve(value);
-    const relocation = resolveStoredPathSync(resolvedPath);
-    if (relocation.status === "blocked") return Effect.succeed(null);
-    return fileSystem.realPath(relocation.path).pipe(
+    return fileSystem.realPath(resolvedPath).pipe(
       Effect.catchTags({
         PlatformError: (cause) =>
-          Effect.succeed(allowMissing && cause.reason._tag === "NotFound" ? relocation.path : null),
+          Effect.succeed(allowMissing && cause.reason._tag === "NotFound" ? resolvedPath : null),
       }),
       Effect.map((root) => (root === null || isFilesystemRoot(root, path) ? null : root)),
     );
@@ -102,10 +99,11 @@ export const make = Effect.gen(function* () {
 
       const threads = yield* sql<{ readonly worktreePath: string; readonly projectId: string }>`
         SELECT DISTINCT
-          json_extract(payload_json, '$.worktreePath') AS "worktreePath",
+          CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.worktreePath') END AS "worktreePath",
           project_id AS "projectId"
         FROM orchestration_v2_projection_threads
-        WHERE deleted_at IS NULL AND json_extract(payload_json, '$.worktreePath') IS NOT NULL
+        WHERE deleted_at IS NULL
+          AND CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.worktreePath') END IS NOT NULL
       `.pipe(
         NodeSqliteClient.readOnly,
         Effect.orElseSucceed(() => []),
@@ -119,16 +117,11 @@ export const make = Effect.gen(function* () {
         if (project === undefined) return false;
         let listed = projectWorktrees.get(projectId);
         if (listed === undefined) {
-          const rootResolution = resolveStoredPathSync(path.resolve(project.workspaceRoot));
-          listed = yield* rootResolution.status === "blocked"
-            ? Effect.succeed([] as ReadonlyArray<string>)
-            : git.listWorktreePaths(rootResolution.path).pipe(
-                Effect.flatMap((paths) =>
-                  Effect.forEach(paths, (root) => resolveRoot(root, false)),
-                ),
-                Effect.map((paths) => paths.filter((listedPath) => listedPath !== null)),
-                Effect.orElseSucceed((): ReadonlyArray<string> => []),
-              );
+          listed = yield* git.listWorktreePaths(project.workspaceRoot).pipe(
+            Effect.flatMap((paths) => Effect.forEach(paths, (root) => resolveRoot(root, false))),
+            Effect.map((paths) => paths.filter((listedPath) => listedPath !== null)),
+            Effect.orElseSucceed((): ReadonlyArray<string> => []),
+          );
           projectWorktrees.set(projectId, listed);
         }
         return listed.includes(realWorktreePath);
@@ -139,11 +132,7 @@ export const make = Effect.gen(function* () {
         const real = yield* resolveRoot(worktreePath, false);
         if (real === null || !within(real)) continue;
         const lexical = path.resolve(worktreePath);
-        if (
-          managedDirectories.some((directory) =>
-            isSameOrInsideVolumeAwarePathSync(directory, lexical),
-          )
-        ) {
+        if (managedDirectories.some((directory) => isWithinRoot(path, lexical, directory))) {
           return true;
         }
         if (yield* isProjectWorktree(projectId, real)) return true;
@@ -156,11 +145,8 @@ export const make = Effect.gen(function* () {
     "KnownWorkspaces.assertContains",
   )(function* (cwd) {
     // `..` collapses on the path as named before symlinks resolve, as the write does.
-    const resolvedCwd = path.resolve(cwd);
-    const relocation = resolveStoredPathSync(resolvedCwd);
-    if (relocation.status === "blocked") return yield* new UnknownWorkspaceError({ cwd });
     const realCwd = yield* fileSystem
-      .realPath(relocation.path)
+      .realPath(path.resolve(cwd))
       .pipe(Effect.mapError((cause) => new UnknownWorkspaceError({ cwd, cause })));
     if (!(yield* contains(realCwd))) return yield* new UnknownWorkspaceError({ cwd });
   });

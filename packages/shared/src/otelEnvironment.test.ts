@@ -1,8 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
-import * as Layer from "effect/Layer";
-import * as OtlpResource from "effect/observability/OtlpResource";
 
 import * as OtelEnvironment from "./otelEnvironment.ts";
 
@@ -37,6 +35,14 @@ describe("OtelEnvironment", () => {
       name: "a percent-encoded list",
       env: { OTEL_RESOURCE_ATTRIBUTES: "team=core,message=hello%20world" },
       resourceAttributes: { team: "core", message: "hello world" },
+      warnings: [],
+    },
+    {
+      name: "trims whitespace around keys and values without touching encoded spaces",
+      env: {
+        OTEL_RESOURCE_ATTRIBUTES: "team=core, host.name = build-7 ,message=%20kept%20",
+      },
+      resourceAttributes: { team: "core", "host.name": "build-7", message: " kept " },
       warnings: [],
     },
   ])("resource attributes: $name", ({ env, resourceAttributes, warnings }) =>
@@ -220,79 +226,59 @@ describe("OtelEnvironment", () => {
       );
     });
   });
+});
 
-  it.effect("an exporter of none keeps the Settings endpoint from re-enabling its signal", () =>
-    Effect.gen(function* () {
-      const otel = yield* load({ OTEL_LOGS_EXPORTER: "none" });
-      const t3 = {
-        url: undefined,
-        export: { protocol: "http/json", headers: undefined, exportIntervalMs: 10_000 },
-      } as const;
-      assert.strictEqual(
-        OtelEnvironment.resolveSignalEndpoint(otel, "logs", t3, {
-          bootstrapUrl: undefined,
-          settingsUrl: "http://settings:4318/v1/logs",
-        }),
-        undefined,
-      );
-      assert.strictEqual(
-        OtelEnvironment.resolveSignalEndpoint(otel, "traces", t3, {
-          bootstrapUrl: undefined,
-          settingsUrl: "http://settings:4318/v1/traces",
-        })?.url,
-        "http://settings:4318/v1/traces",
-      );
-    }),
-  );
+describe("isRelayTracingEnabled", () => {
+  it("turns off for DO_NOT_TRACK, even when T3 telemetry is on", () => {
+    assert.isFalse(OtelEnvironment.isRelayTracingEnabled({ DO_NOT_TRACK: "1" }));
+    assert.isFalse(
+      OtelEnvironment.isRelayTracingEnabled({
+        DO_NOT_TRACK: "true",
+        T3CODE_TELEMETRY_ENABLED: "1",
+      }),
+    );
+    assert.isTrue(OtelEnvironment.isRelayTracingEnabled({ DO_NOT_TRACK: "0" }));
+    assert.isTrue(OtelEnvironment.isRelayTracingEnabled({ DO_NOT_TRACK: "" }));
+  });
 
-  describe("layerResourceAttributes", () => {
-    it.effect.each([
-      { name: "a list that does not decode", raw: "team=%zz", attributes: [] },
-      { name: "encoded separators", raw: "a%2Cb=x%3Dy", attributes: ["a,b"] },
-    ])("lets the exporters' own read succeed with $name", ({ raw, attributes }) =>
-      Effect.gen(function* () {
-        const layerEnv = ConfigProvider.layer(
-          ConfigProvider.fromEnv({ env: { OTEL_RESOURCE_ATTRIBUTES: raw } }),
-        );
-        const otel = yield* OtelEnvironment.load.pipe(Effect.provide(layerEnv));
-        const resource = yield* OtlpResource.fromConfig({ serviceName: "t3" }).pipe(
-          Effect.provide(
-            Layer.provide(
-              OtelEnvironment.layerResourceAttributes(otel.resourceAttributes),
-              layerEnv,
-            ),
-          ),
-        );
-        assert.deepStrictEqual(
-          resource.attributes
-            .map((attribute) => attribute.key)
-            .filter((key) => !key.startsWith("telemetry.sdk.")),
-          [...attributes, "service.name"],
-        );
+  it("defaults on and respects the T3CODE SDK override of the standard kill switch", () => {
+    assert.isTrue(OtelEnvironment.isRelayTracingEnabled({}));
+    assert.isFalse(OtelEnvironment.isRelayTracingEnabled({ OTEL_SDK_DISABLED: "true" }));
+    assert.isTrue(
+      OtelEnvironment.isRelayTracingEnabled({
+        OTEL_SDK_DISABLED: "true",
+        T3CODE_OTEL_SDK_DISABLED: "false",
+      }),
+    );
+    assert.isFalse(
+      OtelEnvironment.isRelayTracingEnabled({
+        OTEL_SDK_DISABLED: "false",
+        T3CODE_OTEL_SDK_DISABLED: "true",
       }),
     );
   });
+
+  it.effect("product opt-out beats SDK enable without disabling user-configured tracing", () =>
+    Effect.gen(function* () {
+      const env = {
+        T3CODE_TELEMETRY_ENABLED: "false",
+        T3CODE_OTEL_SDK_DISABLED: "false",
+        OTEL_SDK_DISABLED: "true",
+        OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: "https://user.example.test/v1/traces",
+      };
+      assert.isFalse(OtelEnvironment.isRelayTracingEnabled(env));
+
+      const otel = yield* load(env);
+      assert.isFalse(otel.disabled);
+      assert.deepStrictEqual(
+        otel.traces,
+        OtelEnvironment.OtelSignal.Export({
+          url: env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT,
+          variable: "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
+          protocol: "http/protobuf",
+          headers: undefined,
+        }),
+      );
+    }),
+  );
 });
-
-it.effect("user-configured tracing stays independent of product telemetry opt-out", () =>
-  Effect.gen(function* () {
-    const env = {
-      T3CODE_TELEMETRY_ENABLED: "false",
-      T3CODE_OTEL_SDK_DISABLED: "false",
-      OTEL_SDK_DISABLED: "true",
-      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: "https://user.example.test/v1/traces",
-    };
-
-    const otel = yield* load(env);
-    assert.isFalse(otel.disabled);
-    assert.deepStrictEqual(
-      otel.traces,
-      OtelEnvironment.OtelSignal.Export({
-        url: env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT,
-        variable: "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
-        protocol: "http/protobuf",
-        headers: undefined,
-      }),
-    );
-  }),
-);

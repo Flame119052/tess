@@ -21,25 +21,34 @@ const workspaceFiles = [
   "apps/mobile/modules/t3-source-text/package.json",
   "apps/mobile/modules/t3-review-diff/package.json",
   "apps/mobile/modules/t3-terminal/package.json",
+  "apps/mobile-nitro/package.json",
+  "apps/mobile-nitro/Modules/T3Clerk/package.json",
+  "apps/mobile-nitro/Modules/T3Highlights/package.json",
+  "apps/mobile-nitro/Modules/T3Markdown/package.json",
+  "apps/mobile-nitro/Modules/T3Platform/package.json",
+  "apps/mobile-nitro/Modules/T3ReviewDiff/package.json",
+  "apps/mobile-nitro/Modules/T3Terminal/package.json",
+  "apps/mobile-nitro/Modules/T3UIKit/package.json",
+  "apps/mobile-nitro/Modules/T3Voice/package.json",
+  "apps/docs/package.json",
+  "apps/marketing/package.json",
+  "infra/relay/package.json",
   "oxlint-plugin-t3code/package.json",
   "packages/audio-cpp/package.json",
   "packages/client-runtime/package.json",
   "packages/contracts/package.json",
   "packages/shared/package.json",
-  "packages/tess-kernel/package.json",
   "packages/ssh/package.json",
   "packages/tailscale/package.json",
+  "packages/terminal-ghostty/package.json",
   "packages/provider-core/package.json",
   "packages/provider-testing/package.json",
   "packages/provider-pi/package.json",
   "packages/provider-acp/package.json",
   "packages/provider-acp-registry/package.json",
   "packages/provider-cursor/package.json",
-  "packages/provider-devin/package.json",
   "packages/provider-fx/package.json",
   "packages/provider-kiro/package.json",
-  "packages/provider-mistral/package.json",
-  "packages/provider-qoder/package.json",
   "packages/provider-muse/package.json",
   "packages/provider-opencode/package.json",
   "packages/issue-tracker-jira/package.json",
@@ -225,6 +234,12 @@ function assertMissing(path: string, message: string): void {
 const tempRoot = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-release-smoke-"));
 
 try {
+  NodeChildProcess.execFileSync(
+    process.execPath,
+    ["--test", NodePath.resolve(repoRoot, ".github/scripts/relay-state-output.test.cjs")],
+    { stdio: "inherit" },
+  );
+
   copyWorkspaceManifestFixture(tempRoot);
 
   NodeChildProcess.execFileSync(

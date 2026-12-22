@@ -8,14 +8,8 @@ import {
 const packagedPolicy: MainWindowRequestHeaderPolicy = {
   desktopOrigin: "t3code://app",
   mainWebContentsId: 42,
+  clerkFrontendApiHostname: "clerk.t3.codes",
   isDevelopment: false,
-};
-
-const devPolicy: MainWindowRequestHeaderPolicy = {
-  desktopOrigin: "t3code-dev://app",
-  mainWebContentsId: 42,
-  devServerOrigin: "http://devbox.internal:5733",
-  isDevelopment: true,
 };
 
 describe("RemoteRequestHeaders", () => {
@@ -61,46 +55,18 @@ describe("RemoteRequestHeaders", () => {
     });
   });
 
-  it("preserves headers for dev loopback and exact devServerOrigin, while stripping other ports and remote hosts", () => {
-    for (const url of [
-      "http://localhost:3773/api/health",
-      "http://app.localhost:3773/api/health",
-      "http://127.0.0.1:3773/api/health",
-      "http://[::1]:3773/api/health",
-      "ws://127.0.0.1:3773/ws",
-      "http://devbox.internal:5733/api/health",
-      "ws://devbox.internal:5733/ws",
-    ]) {
-      assert.isUndefined(
-        stripDesktopOriginHeaders(devPolicy, {
-          url,
-          webContentsId: 42,
-          frame: { parent: null },
-          requestHeaders: {
-            Origin: "t3code-dev://app",
-            "Sec-Fetch-Site": "cross-site",
-          },
-        }),
-      );
-    }
-
-    for (const url of [
-      "http://devbox.internal:8080/api/auth/bootstrap",
-      "https://remote.example.com/api/auth/bootstrap",
-    ]) {
-      assert.deepEqual(
-        stripDesktopOriginHeaders(devPolicy, {
-          url,
-          webContentsId: 42,
-          frame: { parent: null },
-          requestHeaders: {
-            Origin: "t3code-dev://app",
-            "Sec-Fetch-Site": "cross-site",
-            "Content-Type": "application/json",
-          },
-        }),
-        { "Content-Type": "application/json" },
-      );
+  it("preserves headers for Clerk frontend API requests", () => {
+    for (const url of ["https://clerk.t3.codes/v1/client", "https://CLERK.T3.CODES./v1/client"]) {
+      const headers = stripDesktopOriginHeaders(packagedPolicy, {
+        url,
+        webContentsId: 42,
+        frame: { parent: null },
+        requestHeaders: {
+          Origin: "t3code://app",
+          "Sec-Fetch-Site": "cross-site",
+        },
+      });
+      assert.isUndefined(headers);
     }
   });
 

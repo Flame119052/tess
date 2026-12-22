@@ -3,71 +3,53 @@ import type { EnvironmentId, ProviderDriverKind } from "@t3tools/contracts";
 import { T, Var } from "gt-react";
 import { InfoIcon } from "lucide-react";
 
-import { serverEnvironment } from "../../state/server";
-import { Alert, AlertAction, AlertDescription } from "../ui/alert";
-import { Button } from "../ui/button";
+import { providersIgnoringCheckedAtAtom } from "../../state/server";
+import { Alert, AlertDescription } from "../ui/alert";
 
-const CLIPROXY_HUB_DOCS_URL =
-  "https://github.com/Flame119052/tess/blob/main/docs/user/usage.md#connect-a-cliproxyapi-hub";
+const MULTIPLE_ACCOUNTS_FAQ_URL =
+  "https://github.com/pingdotgg/t3code/blob/main/docs/user/faq.md#can-i-add-a-bunch-of-accounts-for-one-provider";
 
 const PROVIDER_NAMES = new Map<string, string>([
   ["codex", "Codex"],
   ["claudeAgent", "Claude"],
 ]);
 
-export function useHasSignedInAccount(
-  environmentId: EnvironmentId,
-  driver: ProviderDriverKind,
-): boolean {
-  const providers = useAtomValue(serverEnvironment.providersValueAtom(environmentId));
-  return (
-    PROVIDER_NAMES.has(driver) &&
-    (providers?.some(
-      (provider) => provider.driver === driver && provider.auth.status === "authenticated",
-    ) ??
-      false)
-  );
-}
-
 /** Shown while adding a Claude or Codex account when the environment already has one signed in. */
 export function MultipleAccountsNote({
   environmentId,
   driver,
-  onAddHub,
 }: {
   readonly environmentId: EnvironmentId;
   readonly driver: ProviderDriverKind;
-  readonly onAddHub: (() => void) | null;
 }) {
-  const hasSignedInAccount = useHasSignedInAccount(environmentId, driver);
   const providerName = PROVIDER_NAMES.get(driver);
-  if (!hasSignedInAccount || providerName === undefined) return null;
+  const hasSignedInAccount = useAtomValue(
+    providersIgnoringCheckedAtAtom(environmentId),
+    (providers) =>
+      providerName !== undefined &&
+      providers.some(
+        (provider) => provider.driver === driver && provider.auth.status === "authenticated",
+      ),
+  );
+  if (!hasSignedInAccount) return null;
   return (
     <Alert variant="info" role="note">
       <InfoIcon aria-hidden />
       <AlertDescription>
         <p>
           <T>
-            For more <Var>{providerName}</Var> accounts, sign them in to a CLIProxyAPI hub and
-            connect the hub here.{" "}
+            We do not recommend managing multiple <Var>{providerName}</Var> accounts in T3 Code.{" "}
             <a
-              href={CLIPROXY_HUB_DOCS_URL}
+              href={MULTIPLE_ACCOUNTS_FAQ_URL}
               target="_blank"
               rel="noreferrer"
               className="underline underline-offset-2 hover:text-foreground"
             >
-              How it works
+              More info
             </a>
           </T>
         </p>
       </AlertDescription>
-      {onAddHub ? (
-        <AlertAction>
-          <Button size="xs" variant="outline" onClick={onAddHub}>
-            <T>Connect a hub</T>
-          </Button>
-        </AlertAction>
-      ) : null}
     </Alert>
   );
 }

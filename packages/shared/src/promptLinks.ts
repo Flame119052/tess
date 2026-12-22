@@ -1,4 +1,4 @@
-import { DEFAULT_HOSTED_APP_URL, LEGACY_HOSTED_APP_URL } from "./hostedAppUrl.ts";
+import { DEFAULT_HOSTED_APP_URL } from "./connectAuth.ts";
 import { trimMessageText } from "./model.ts";
 import { parseUrl } from "./url.ts";
 
@@ -47,9 +47,9 @@ export type NewThreadLink =
       readonly prompt: LinkedPrompt | null;
     };
 
-export type PromptLinkResult<T> =
+export type PromptLinkResult<T, E extends string = string> =
   | { readonly ok: true; readonly value: T }
-  | { readonly ok: false; readonly error: string };
+  | { readonly ok: false; readonly error: E };
 
 // Hidden characters let models read instructions invisible to the person reviewing the prompt.
 const HIDDEN_CHARACTERS =
@@ -84,7 +84,7 @@ export function sanitizeLinkedPrompt(raw: string): LinkedPrompt {
 
 // `owner/name` and `owner/name/123` (or `#123`) are short for GitHub.
 const SHORT_FORM_HOST = "github.com";
-const OWNER = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
+const OWNER = /^[A-Za-z0-9](?:[A-Za-z0-9_-]{0,37}[A-Za-z0-9-])?$/;
 const NAME = /^[A-Za-z0-9._-]{1,100}$/;
 
 function shortFormRepositoryUrl(owner: string, name: string): string | null {
@@ -134,30 +134,29 @@ export type PromptLinkError =
 function englishPromptLinkError(error: PromptLinkError): string {
   switch (error) {
     case "prompt-too-long":
-      return `This prompt is longer than ${PROMPT_LINK_MAX_PROMPT_LENGTH.toLocaleString("en-US")} characters, so Tess did not open it.`;
+      return `This prompt is longer than ${PROMPT_LINK_MAX_PROMPT_LENGTH.toLocaleString("en-US")} characters, so T3 Code did not open it.`;
     case "prompt-only-hidden":
-      return "This prompt had only hidden characters, so it may be malicious. Tess did not open it.";
+      return "This prompt had only hidden characters, so it may be malicious. T3 Code did not open it.";
     case "unreadable-pull-request":
-      return "This link names a pull request Tess cannot read.";
+      return "This link names a pull request T3 Code cannot read.";
     case "missing-prompt":
       return "This link has no prompt.";
     case "unreadable-repository":
-      return "This link names a repository Tess cannot read.";
+      return "This link names a repository T3 Code cannot read.";
   }
 }
 
-function readPrompt(
+export function readPrompt(
   params: URLSearchParams,
-  describe: (error: PromptLinkError) => string,
-): PromptLinkResult<LinkedPrompt | null> {
+): PromptLinkResult<LinkedPrompt | null, PromptLinkError> {
   const raw = params.get("prompt");
   if (raw === null) return { ok: true, value: null };
   if (raw.length > PROMPT_LINK_MAX_PROMPT_LENGTH) {
-    return { ok: false, error: describe("prompt-too-long") };
+    return { ok: false, error: "prompt-too-long" };
   }
   const prompt = sanitizeLinkedPrompt(raw);
   if (prompt.text.length === 0 && prompt.hiddenCharacters > 0) {
-    return { ok: false, error: describe("prompt-only-hidden") };
+    return { ok: false, error: "prompt-only-hidden" };
   }
   return { ok: true, value: prompt.text.length > 0 ? prompt : null };
 }
@@ -170,8 +169,8 @@ export function parseNewThreadLink(
   describe: (error: PromptLinkError) => string = englishPromptLinkError,
 ): PromptLinkResult<NewThreadLink> {
   const params = new URLSearchParams(search);
-  const prompt = readPrompt(params, describe);
-  if (!prompt.ok) return prompt;
+  const prompt = readPrompt(params);
+  if (!prompt.ok) return { ok: false, error: describe(prompt.error) };
   const pr = params.get("pr");
   if (pr !== null) {
     const pullRequest = readPullRequest(pr, sourceControl);
@@ -202,7 +201,8 @@ export function parseThreadLinkPrompt(
   search: string,
   describe: (error: PromptLinkError) => string = englishPromptLinkError,
 ): PromptLinkResult<LinkedPrompt | null> {
-  return readPrompt(new URLSearchParams(search), describe);
+  const prompt = readPrompt(new URLSearchParams(search));
+  return prompt.ok ? prompt : { ok: false, error: describe(prompt.error) };
 }
 
 export function withoutPromptLinkParams(search: string): string {
@@ -219,8 +219,7 @@ export function buildNewThreadLink(input: {
   readonly model?: string | null;
   readonly origin?: string;
 }): string {
-  const origin = input.origin ?? DEFAULT_HOSTED_APP_URL;
-  const url = origin === DEFAULT_HOSTED_APP_URL ? new URL("tess://new") : new URL("/new", origin);
+  const url = new URL("/new", input.origin ?? DEFAULT_HOSTED_APP_URL);
   url.searchParams.set("prompt", input.prompt);
   if (input.repository) {
     const { host, path, url: repositoryUrl } = input.repository;
@@ -231,7 +230,7 @@ export function buildNewThreadLink(input: {
   return url.toString();
 }
 
-const APP_SCHEME = /^(?:t3code|tess)(?:-[a-z]+)?:$/;
+const APP_SCHEME = /^t3code(?:-[a-z]+)?:$/;
 const THREAD_PATH = /^\/([^/]+)\/([^/]+)\/?$/;
 
 export function promptLinkAppPath(
@@ -247,8 +246,7 @@ export function promptLinkAppPath(
     const thread = url.host === "threads" ? THREAD_PATH.exec(url.pathname) : null;
     return thread ? `/${thread[1]}/${thread[2]}${url.search}` : null;
   }
-  if (url.origin !== parseUrl(hostedAppUrl)?.origin && url.origin !== LEGACY_HOSTED_APP_URL)
-    return null;
+  if (url.origin !== parseUrl(hostedAppUrl)?.origin) return null;
   if (url.pathname === "/new" || url.pathname === "/new/") return `/new${url.search}`;
   // The web app's own thread route is a link only with a prompt, so reloading a tab never asks.
   const thread = url.pathname.startsWith("/threads/")
@@ -259,7 +257,7 @@ export function promptLinkAppPath(
   return thread ? `/${thread[1]}/${thread[2]}${url.search}` : null;
 }
 
-export function promptLinkDeepLink(appPath: string, scheme = "tess"): string {
+export function promptLinkDeepLink(appPath: string, scheme = "t3code"): string {
   const url = new URL(appPath, "https://app.invalid");
   const host = url.pathname === "/new" ? "new" : `threads${url.pathname}`;
   return `${scheme}://${host}${url.search}`;

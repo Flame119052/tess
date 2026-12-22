@@ -7,15 +7,17 @@ import type {
   PeerLinkClientPairingResult,
   ThreadId,
 } from "@t3tools/contracts";
+import * as Deferred from "effect/Deferred";
+import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Queue from "effect/Queue";
 import * as Result from "effect/Result";
 import * as Stream from "effect/Stream";
-import { mFallback, msg } from "gt-i18n";
+import { mSource, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 
-import { resolveSideThreadOpenTarget, type SideThreadOpenIntent } from "./sideThread.ts";
-import type { SideThreadOpenTarget } from "@t3tools/contracts";
+import { subscriptionRetryDelay } from "./rpc/client.ts";
 import {
   deriveRunlessWorkStartedAt,
   deriveThreadStructureRuntime,
@@ -29,7 +31,9 @@ import {
   applyThreadHistoryPage,
   applyThreadStreamItem,
   initialThreadStreamState,
+  MAX_TEXT_DELTA_RESYNCS,
   prependThreadHistory,
+  THREAD_SUBSCRIPTION_RETRY_DELAY,
   type ThreadStreamState,
 } from "./state/threadStream.ts";
 
@@ -46,57 +50,6 @@ export interface LinkedThreadTarget {
 }
 
 export type LinkedThreadOpen = "direct" | "linked" | "unavailable";
-
-export interface ChildThreadOpen {
-  /** How the thread is read: its own environment, or through the linking one. */
-  readonly transport: "direct" | "linked";
-  /** Where it opens for this click. */
-  readonly place: SideThreadOpenTarget;
-  /** Whether the panel beside the parent can show it. */
-  readonly panelAvailable: boolean;
-}
-
-/**
- * Where a child thread opens from its parent, the same for a child here and one on a linked
- * environment: beside the parent where the click asks, on the main screen otherwise. A child on
- * another environment opens in the panel read through the parent environment's link when one
- * exists, and directly on the main screen when this client is connected there.
- */
-export function resolveChildThreadOpen(input: {
-  readonly environmentId: EnvironmentId;
-  readonly viaEnvironmentId: EnvironmentId;
-  readonly own: { readonly connected: boolean } | undefined;
-  readonly linked: boolean;
-  readonly threadId: ThreadId;
-  /** The thread whose right panel would show the child, or null for no panel. */
-  readonly panelHost: { readonly environmentId: EnvironmentId; readonly threadId: ThreadId } | null;
-  readonly panelHostPoppedOut: boolean;
-  readonly preference: SideThreadOpenTarget;
-  readonly intent: SideThreadOpenIntent;
-}): ChildThreadOpen {
-  const { panelHost } = input;
-  const panelAvailable =
-    panelHost !== null &&
-    !input.panelHostPoppedOut &&
-    panelHost.threadId !== input.threadId &&
-    (panelHost.environmentId === input.environmentId || input.linked);
-  const place = resolveSideThreadOpenTarget({
-    preference: input.preference,
-    intent: input.intent,
-    panelAvailable,
-  });
-  const open = resolveLinkedThreadOpen({
-    environmentId: input.environmentId,
-    viaEnvironmentId: input.viaEnvironmentId,
-    own: input.own,
-    linked: input.linked,
-  });
-  const transport =
-    open !== "direct" || (place === "panel" && panelHost?.environmentId !== input.environmentId)
-      ? "linked"
-      : "direct";
-  return { transport, place, panelAvailable };
-}
 
 /**
  * How a client opens a thread on `environmentId` that a thread or link in `viaEnvironmentId`
@@ -193,7 +146,7 @@ export interface LinkedThreadFailure {
 export function linkedThreadFailure(
   error: unknown,
   names: { readonly via: string; readonly label: string },
-  resolve: M = mFallback,
+  resolve: M = mSource,
 ): LinkedThreadFailure {
   const via = names.via;
   const serverMessage = hasStringField(error, "message") ? error.message : "";
@@ -214,9 +167,12 @@ export function linkedThreadFailure(
     case "disabled":
       return {
         title: resolve(msg`Linked environments is off on ${{ via }}`),
-        detail: resolve(
-          msg`Turn it on in ${{ via }}'s Settings → Labs to read threads on the machines it links to.`,
-        ),
+        // Older versions turn links off in Labs; newer ones only by policy, which names itself.
+        detail:
+          serverMessage ||
+          resolve(
+            msg`Turn it on in ${{ via }}'s Settings → Labs to read threads on the machines it links to.`,
+          ),
         retryable,
       };
     case "unknown_link":
@@ -299,6 +255,8 @@ function includesHistoryAnchor(rows: ReadonlyArray<HistoryAnchor>, anchor: Histo
 /** A linked thread as its view holds it: the thread's own stream, reduced as any thread's is. */
 export interface LinkedThreadView {
   readonly thread: ThreadStreamState;
+  /** Original window, before the view added any history pages. */
+  readonly snapshot: Extract<OrchestrationV2ThreadStreamItem, { readonly kind: "snapshot" }> | null;
   /** Why the stream stopped, while the view waits to ask again; the next item clears it. */
   readonly error: unknown;
   readonly history: { readonly loading: boolean; readonly failed: boolean };
@@ -327,6 +285,7 @@ export const keepLinkedThreadView = (
     : {
         ...next,
         thread: { ...kept.thread, historyCursor: null },
+        snapshot: kept.snapshot,
         loadedHistory: kept.loadedHistory,
       };
 
@@ -337,7 +296,10 @@ export const keepLinkedThreadView = (
  * after a wait, with what was read kept; any other failure ends the stream.
  */
 export const followLinkedThread = <E, R, E2, R2>(source: {
-  readonly items: Stream.Stream<OrchestrationV2ThreadStreamItem, E, R>;
+  readonly items: (options: {
+    readonly acceptTextDeltas: boolean;
+    readonly ifSnapshotMatches: string | null;
+  }) => Stream.Stream<OrchestrationV2ThreadStreamItem, E, R>;
   readonly historyPage: (cursor: string) => Effect.Effect<OrchestrationV2ThreadHistoryPage, E2, R2>;
   readonly previous?: LinkedThreadView | null;
 }): Stream.Stream<LinkedThreadView, E, R | R2> =>
@@ -347,6 +309,8 @@ export const followLinkedThread = <E, R, E2, R2>(source: {
       let requested = false;
       let previous = source.previous ?? null;
       let snapshotWindow: LinkedHistoryWindow | null = null;
+      let deltaResyncs = 0;
+      let activeAttempt: Deferred.Deferred<Duration.Input | null> | null = null;
       const requestPage = (
         window: LinkedHistoryWindow,
         cursor: string,
@@ -358,6 +322,7 @@ export const followLinkedThread = <E, R, E2, R2>(source: {
       };
       let view: LinkedThreadView = {
         thread: initialThreadStreamState,
+        snapshot: null,
         error: null,
         history: { loading: false, failed: false },
         loadedHistory: null,
@@ -372,9 +337,16 @@ export const followLinkedThread = <E, R, E2, R2>(source: {
         return view;
       };
 
-      const onItem = (item: OrchestrationV2ThreadStreamItem) => {
+      const onItem = (item: OrchestrationV2ThreadStreamItem): LinkedThreadView | null => {
         let thread = applyThreadStreamItem(view.thread, item);
-        if (item.kind !== "snapshot") return show({ thread, error: null });
+        if (
+          item.kind === "text-delta" &&
+          item.sequence > view.thread.sequence &&
+          thread === view.thread
+        ) {
+          return null;
+        }
+        if (item.kind !== "snapshot") return show({ thread, snapshot: null, error: null });
 
         const kept = view.thread.projection === null ? previous : view;
         previous = null;
@@ -422,29 +394,67 @@ export const followLinkedThread = <E, R, E2, R2>(source: {
         }
         return show({
           thread,
+          snapshot: item.snapshotHash ? item : null,
           loadedHistory,
           history: { loading: requested, failed: false },
           error: null,
         });
       };
 
-      const attempt = (): Stream.Stream<
-        | { readonly kind: "item"; readonly item: OrchestrationV2ThreadStreamItem }
-        | { readonly kind: "unreachable"; readonly error: E },
-        E,
-        R
-      > =>
-        source.items.pipe(
-          Stream.map((item) => ({ kind: "item" as const, item })),
-          Stream.catch((error) =>
-            isLinkedThreadUnreachable(error)
-              ? Stream.make({ kind: "unreachable" as const, error }).pipe(
-                  Stream.concat(
-                    Stream.unwrap(Effect.sleep(LINKED_THREAD_RETRY_MS).pipe(Effect.map(attempt))),
+      type Attempt = Deferred.Deferred<Duration.Input | null>;
+      type StreamUpdate =
+        | {
+            readonly kind: "item";
+            readonly attempt: Attempt;
+            readonly item: OrchestrationV2ThreadStreamItem;
+          }
+        | { readonly kind: "eof"; readonly attempt: Attempt }
+        | { readonly kind: "unreachable"; readonly error: E };
+
+      const attempt = (): Stream.Stream<StreamUpdate, E, R> =>
+        Stream.unwrap(
+          Effect.gen(function* () {
+            const resync = yield* Deferred.make<Duration.Input | null>();
+            activeAttempt = resync;
+            const held = view.thread.projection === null ? previous : view;
+            // A failed delta always needs a fresh snapshot.
+            let cached = deltaResyncs === 0 ? (held?.snapshot ?? null) : null;
+            const options = {
+              acceptTextDeltas: deltaResyncs < MAX_TEXT_DELTA_RESYNCS,
+              ifSnapshotMatches: cached?.snapshotHash ?? null,
+            };
+            return source.items(options).pipe(
+              Stream.interruptWhen(Deferred.await(resync)),
+              Stream.map((item): StreamUpdate => {
+                // Only the first item can confirm the cache. Use the normal snapshot reducer
+                // so the view restores older rows, message records and the paging cursor.
+                const next = item.kind === "synchronized" && cached ? cached : item;
+                cached = null;
+                return { kind: "item", attempt: resync, item: next };
+              }),
+              Stream.concat(Stream.succeed<StreamUpdate>({ kind: "eof", attempt: resync })),
+              Stream.catch((error) =>
+                isLinkedThreadUnreachable(error)
+                  ? Stream.succeed<StreamUpdate>({ kind: "unreachable", error }).pipe(
+                      Stream.ensuring(Deferred.succeed(resync, LINKED_THREAD_RETRY_MS)),
+                    )
+                  : Stream.fail(error),
+              ),
+              Stream.concat(
+                Stream.unwrap(
+                  Deferred.await(resync).pipe(
+                    Effect.flatMap((delay) =>
+                      delay === null
+                        ? Effect.succeed(Stream.empty)
+                        : (delay === 0 ? Effect.void : Effect.sleep(delay)).pipe(
+                            Effect.as(attempt()),
+                          ),
+                    ),
                   ),
-                )
-              : Stream.fail(error),
-          ),
+                ),
+              ),
+            );
+          }),
         );
 
       const earlier = Stream.fromQueue(requests).pipe(
@@ -467,7 +477,29 @@ export const followLinkedThread = <E, R, E2, R2>(source: {
       // Reduce snapshots, live items and history results in publication order.
       return Stream.merge(attempt(), earlier, { haltStrategy: "left" }).pipe(
         Stream.filterMap((update) => {
-          if (update.kind === "item") return Result.succeed(onItem(update.item));
+          if (update.kind === "eof") {
+            Deferred.doneUnsafe(update.attempt, Exit.succeed(null));
+            return Result.failVoid;
+          }
+          if (update.kind === "item") {
+            if (update.attempt !== activeAttempt) return Result.failVoid;
+            const next = onItem(update.item);
+            if (next !== null) return Result.succeed(next);
+            deltaResyncs += 1;
+            activeAttempt = null;
+            Deferred.doneUnsafe(
+              update.attempt,
+              Exit.succeed(
+                deltaResyncs > MAX_TEXT_DELTA_RESYNCS
+                  ? subscriptionRetryDelay(
+                      THREAD_SUBSCRIPTION_RETRY_DELAY,
+                      deltaResyncs - MAX_TEXT_DELTA_RESYNCS - 1,
+                    )
+                  : 0,
+              ),
+            );
+            return Result.failVoid;
+          }
           if (update.kind === "unreachable") return Result.succeed(show({ error: update.error }));
           const { window, cursor } = update.request;
           if (snapshotWindow !== window || view.thread.historyCursor !== cursor) {

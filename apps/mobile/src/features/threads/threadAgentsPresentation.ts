@@ -1,12 +1,8 @@
 import {
   formatSubagentDisplayTitle,
-  isSubagentResultNotDelivered,
-  isSubagentStopPending,
   resolveSubagentMetadata,
   subagentCardDetail,
   subagentCardPreview,
-  subagentResultNotDeliveredLabel,
-  subagentStopPendingLabel,
 } from "@t3tools/client-runtime/state/subagent-display";
 import {
   isActiveSubagentStatus,
@@ -14,47 +10,18 @@ import {
   type RuntimeSubagent,
   type SubagentWorkflowGroup,
 } from "@t3tools/client-runtime/state/subagentRuntime";
-import { remoteChildPendingRequests } from "@t3tools/client-runtime/state/threads";
-import {
-  subagentThreadTarget,
-  type SubagentThreadTarget,
-} from "@t3tools/client-runtime/state/thread-subagents";
 import { REASONING_EFFORT_OPTION_IDS } from "@t3tools/client-runtime/state/thread-execution";
-import type {
-  EnvironmentId,
-  OrchestrationV2RemoteTaskChild,
-  OrchestrationV2Subagent,
-  ServerProvider,
-  ThreadId,
+import {
+  orchestrationV2SubagentDisplayStatus,
+  type OrchestrationV2Subagent,
+  type ServerProvider,
 } from "@t3tools/contracts";
 import { resolveSelectableModel } from "@t3tools/shared/model";
-import { msg } from "gt-react-native";
+import { mSource, msg } from "gt-react-native";
 
-import { m, type MessageResolver } from "../../i18n/messages";
+import type { MessageResolver } from "../../i18n/messages";
 
 export type SubagentRowTone = "working" | "completed" | "failed" | "stopped";
-
-/**
- * Where a notification row's agent opens, resolved exactly like an agents-list row:
- * directly in its own environment when this app is connected there, otherwise read
- * through the parent environment that links to it. Null when the notice names no child.
- */
-export function resolveNotificationOpenTarget(input: {
-  readonly childThreadId: ThreadId | null;
-  readonly remoteChild: OrchestrationV2RemoteTaskChild | undefined;
-  readonly parentEnvironmentId: EnvironmentId;
-  readonly ownConnection: (
-    environmentId: EnvironmentId,
-  ) => { readonly connected: boolean } | undefined;
-  readonly isLinked: (environmentId: EnvironmentId) => boolean;
-}): SubagentThreadTarget | null {
-  return subagentThreadTarget(
-    { childThreadId: input.childThreadId, remoteChild: input.remoteChild },
-    input.parentEnvironmentId,
-    input.ownConnection,
-    input.isLinked,
-  );
-}
 
 export interface SubagentRowPresentation {
   readonly title: string;
@@ -111,46 +78,24 @@ function rowStatusLabel(
 export function resolveSubagentRowPresentation(
   subagent: Pick<
     OrchestrationV2Subagent,
-    "title" | "prompt" | "status" | "progress" | "result" | "childThreadId" | "remoteChild"
+    | "title"
+    | "prompt"
+    | "status"
+    | "parked"
+    | "progress"
+    | "result"
+    | "childThreadId"
+    | "remoteChild"
   >,
   canOpenRemote = false,
-  resolve: MessageResolver = m,
+  resolve: MessageResolver = mSource,
 ): SubagentRowPresentation {
   const live = isActiveSubagentStatus(subagent.status);
-  // A linked child seen only through the parent carries its wait on the task itself;
-  // opening the row still goes through the child's own (possibly read-only) view.
-  const pending =
-    live && subagent.childThreadId === null
-      ? remoteChildPendingRequests(subagent.remoteChild)
-      : null;
-  const stopPending = isSubagentStopPending(subagent.remoteChild, subagent.status);
-  const resultNotDelivered = isSubagentResultNotDelivered(subagent.remoteChild, subagent.status);
-  // A question and an approval can overlap; neither masks the other. A question the
-  // run works past (blocking: false) is only a note, not a blocked child.
-  const needsApproval = pending?.approval === true;
-  const needsBlockingInput = pending?.blockingUserInput === true;
-  const needsAsyncInput = pending?.userInput === true && !needsBlockingInput;
-  const attentionLabel = needsApproval
-    ? needsBlockingInput
-      ? `${resolve(msg`Needs approval`)} · ${resolve(msg`Needs input`)}`
-      : resolve(msg`Needs approval`)
-    : needsBlockingInput
-      ? resolve(msg`Needs input`)
-      : null;
-  const preview = subagentCardPreview(subagent);
   return {
     title: rowTitle(subagent, resolve),
-    detail: needsAsyncInput
-      ? preview
-        ? `${preview} · ${resolve(msg`Needs input`)}`
-        : resolve(msg`Needs input`)
-      : preview,
-    statusLabel: stopPending
-      ? subagentStopPendingLabel(resolve)
-      : resultNotDelivered
-        ? subagentResultNotDeliveredLabel(subagent.status, resolve)
-        : (attentionLabel ?? rowStatusLabel(subagent.status, resolve)),
-    tone: stopPending ? "working" : rowTone(subagent.status),
+    detail: subagentCardPreview(subagent),
+    statusLabel: rowStatusLabel(orchestrationV2SubagentDisplayStatus(subagent), resolve),
+    tone: rowTone(subagent.status),
     live,
     canOpenThread:
       subagent.childThreadId !== null || (subagent.remoteChild !== undefined && canOpenRemote),
@@ -179,7 +124,7 @@ function railTone(members: ReadonlyArray<RuntimeSubagent>): WorkflowRailTone {
 
 export function workflowRail(
   group: SubagentWorkflowGroup,
-  resolve: MessageResolver = m,
+  resolve: MessageResolver = mSource,
 ): ReadonlyArray<WorkflowRailItem> {
   const items = group.phases.map((phase) => ({
     key: String(phase.index),
@@ -228,7 +173,7 @@ function capitalize(value: string): string {
 export function workflowMemberMetadata(
   member: Pick<RuntimeSubagent, "model" | "effort" | "speed">,
   provider: Pick<ServerProvider, "driver" | "models"> | undefined,
-  resolve: MessageResolver = m,
+  resolve: MessageResolver = mSource,
 ) {
   const model = member.model?.trim()
     ? resolveSubagentMetadata({ model: member.model, provider }, resolve).modelLabel

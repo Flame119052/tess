@@ -1,8 +1,8 @@
+import { graphemePrefix } from "@t3tools/shared/graphemes";
 import type {
   OrchestrationV2ConversationMessage,
   OrchestrationV2Notification,
   OrchestrationV2NotificationSource,
-  OrchestrationV2RemoteTaskChild,
   OrchestrationV2Subagent,
   OrchestrationV2TurnItem,
   ThreadId,
@@ -13,11 +13,7 @@ type NotificationOutcome = OrchestrationV2Notification["outcome"];
 export type BackgroundWork = {
   readonly label?: string | undefined;
 } & (
-  | {
-      readonly kind: "subagent";
-      readonly childThreadId?: ThreadId | undefined;
-      readonly remoteChild?: OrchestrationV2RemoteTaskChild | undefined;
-    }
+  | { readonly kind: "subagent"; readonly childThreadId?: ThreadId | undefined }
   | { readonly kind: "command"; readonly exitCode?: number | undefined }
   | { readonly kind: "monitor" }
   | { readonly kind: "background_task" }
@@ -31,13 +27,7 @@ export function reportLabel(label: string | undefined): string | undefined {
   const firstLine = label?.trim().split("\n")[0]?.trim();
   if (firstLine === undefined || firstLine.length === 0) return undefined;
   if (firstLine.length <= LABEL_MAX_LENGTH) return firstLine;
-  let end = LABEL_MAX_LENGTH - 1;
-  const previous = firstLine.charCodeAt(end - 1);
-  const next = firstLine.charCodeAt(end);
-  if (previous >= 0xd800 && previous <= 0xdbff && next >= 0xdc00 && next <= 0xdfff) {
-    end -= 1;
-  }
-  return `${firstLine.slice(0, end)}…`;
+  return `${graphemePrefix(firstLine, LABEL_MAX_LENGTH - 1)}…`;
 }
 
 const KIND_NOUN: Record<BackgroundWork["kind"], readonly [string, string]> = {
@@ -145,13 +135,8 @@ function reportsSource(
   if (rest.some((report) => report.kind !== first.kind)) return { kind: "background_task" };
   switch (first.kind) {
     case "subagent":
-      return rest.length === 0 &&
-        (first.childThreadId !== undefined || first.remoteChild !== undefined)
-        ? {
-            kind: "subagent",
-            ...(first.childThreadId === undefined ? {} : { childThreadId: first.childThreadId }),
-            ...(first.remoteChild === undefined ? {} : { remoteChild: first.remoteChild }),
-          }
+      return rest.length === 0 && first.childThreadId !== undefined
+        ? { kind: "subagent", childThreadId: first.childThreadId }
         : { kind: "subagent" };
     case "command":
     case "monitor":
@@ -197,7 +182,6 @@ function delegatedTaskReport(
     label: task?.title?.trim() || task?.prompt,
     outcome,
     ...(task?.childThreadId == null ? {} : { childThreadId: task.childThreadId }),
-    ...(task?.remoteChild === undefined ? {} : { remoteChild: task.remoteChild }),
   };
 }
 
@@ -222,21 +206,34 @@ function delegatedCompletionNotification(
         kind: "delegated_task",
         taskIds,
         ...(only.childThreadId === undefined ? {} : { childThreadId: only.childThreadId }),
-        ...(only.remoteChild === undefined ? {} : { remoteChild: only.remoteChild }),
       },
       outcome,
       summary: `Delegated task${label === undefined ? "" : ` "${label}"`} ${verb}`,
     };
   }
-  const labels = reports.flatMap((report) => reportLabel(report.label) ?? []);
-  const count =
-    delegatedByRun > taskIds.length
-      ? `${taskIds.length} of ${delegatedByRun}`
-      : `${taskIds.length}`;
+  const groups = OUTCOME_GROUPS.flatMap((group) => {
+    const members = reports.filter(
+      (report) => (report.outcome === "unknown" ? "completed" : report.outcome) === group,
+    );
+    const labels = members.flatMap((report) => reportLabel(report.label) ?? []);
+    return members.length === 0 ? [] : [{ group, count: members.length, labels }];
+  });
+  const partial = delegatedByRun > taskIds.length;
+  const count = partial ? `${taskIds.length} of ${delegatedByRun}` : `${taskIds.length}`;
+  const summary =
+    groups.length > 1
+      ? `${partial ? `${count} delegated tasks: ` : ""}${joinNames(
+          groups.map(({ group, count: n, labels }, index) => {
+            const subject =
+              index === 0 && !partial ? ` delegated ${n === 1 ? "task" : "tasks"}` : "";
+            return `${n}${subject} ${groupVerb(group, n)}${labels.length === 0 ? "" : ` (${labels.join(", ")})`}`;
+          }),
+        )}`
+      : `${count} delegated tasks ${verb}${groups[0]?.labels.length ? `: ${groups[0].labels.join(", ")}` : ""}`;
   return {
     source: { kind: "delegated_task", taskIds },
     outcome,
-    summary: `${count} delegated tasks ${verb}${labels.length === 0 ? "" : `: ${labels.join(", ")}`}`,
+    summary,
   };
 }
 

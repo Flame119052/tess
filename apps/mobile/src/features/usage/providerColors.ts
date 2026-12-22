@@ -10,9 +10,5 @@ export function providerColors(scheme: "light" | "dark"): Record<UsageProviderKi
     antigravity: "#8c7bd1",
     pi: "#4d9f8a",
     muse: "#0866ff",
-    devin: "#12b886",
-    mistral: "#f26a21",
-    minimax: "#d74a67",
-    qoder: scheme === "dark" ? "#6bd9a6" : "#207858",
   };
 }

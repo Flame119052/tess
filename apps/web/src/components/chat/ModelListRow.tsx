@@ -1,9 +1,4 @@
-import { QoderCreditPrice } from "./QoderCreditRate";
-import {
-  type ProviderCreditRate,
-  type ProviderDriverKind,
-  type ProviderInstanceId,
-} from "@t3tools/contracts";
+import { type ProviderDriverKind, type ProviderInstanceId } from "@t3tools/contracts";
 import { T, useGT } from "gt-react";
 import { memo } from "react";
 import { CheckIcon, StarIcon } from "lucide-react";
@@ -34,9 +29,8 @@ export const ModelListRow = memo(function ModelListRow(props: {
   isSelected: boolean;
   /** Marks this instance apart from another of the same provider. */
   showInstanceBadge: boolean;
-  showInstanceName?: boolean;
+  providerBadgeText?: string | undefined;
   showNewBadge?: boolean;
-  creditRate?: ProviderCreditRate | undefined;
   unavailable?: boolean;
   jumpLabel?: string | null;
   disabledReason?: string | null;
@@ -48,10 +42,6 @@ export const ModelListRow = memo(function ModelListRow(props: {
     name: props.name,
     subProvider: props.subProvider,
   };
-  const accessibleProviderName =
-    props.driverKind === "codex" && props.providerDisplayName.includes("@")
-      ? "Codex"
-      : props.providerDisplayName;
 
   const row = (
     <ComboboxItem
@@ -74,10 +64,11 @@ export const ModelListRow = memo(function ModelListRow(props: {
         acpRegistryAgentId={props.acpRegistryAgentId}
         acpRegistryIconUrl={props.acpRegistryIconUrl}
         showBadge={props.showInstanceBadge}
-        className="size-4"
+        badgeText={props.providerBadgeText}
+        className="h-4"
+        size="compact"
         iconClassName="size-4"
         indicatorBackground="var(--popover)"
-        badgeClassName="right-[-0.125rem] bottom-[-0.125rem] h-3 min-w-3 px-0.5 text-5xs"
       />
       <div className="flex min-w-0 flex-1 items-center gap-2 text-left">
         <div
@@ -89,15 +80,9 @@ export const ModelListRow = memo(function ModelListRow(props: {
           }}
         >
           {getDisplayModelName(model)}
-          {!props.showInstanceName ? (
-            <span className="sr-only">, {accessibleProviderName}</span>
-          ) : null}
+          {/* The logo is decorative, so name the provider for screen readers. */}
+          <span className="sr-only">, {props.providerDisplayName}</span>
         </div>
-        {props.showInstanceName ? (
-          <span className="max-w-24 truncate text-xs text-muted-foreground">
-            {props.providerDisplayName}
-          </span>
-        ) : null}
         {props.isSelected ? <CheckIcon className="size-3.5 shrink-0" aria-hidden="true" /> : null}
         {props.subProvider ? (
           <span className="min-w-0 shrink truncate text-xs text-muted-foreground/70">
@@ -120,9 +105,6 @@ export const ModelListRow = memo(function ModelListRow(props: {
       </div>
 
       <div className="flex shrink-0 items-center gap-1.5">
-        {props.driverKind === "qoder" ? (
-          <QoderCreditPrice name={props.name} slug={props.slug} creditRate={props.creditRate} />
-        ) : null}
         <SharedTooltipTrigger
           render={
             <Button

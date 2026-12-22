@@ -21,7 +21,7 @@ import type {
   ThreadId,
 } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
-import { mFallback, msg, type Msg } from "gt-i18n";
+import { mSource, msg, type Msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 
 import { formatSubagentDisplayTitle } from "./subagentDisplay.ts";
@@ -246,11 +246,6 @@ export interface EnvironmentThreadShell {
   readonly limitRecovery?: import("@t3tools/contracts").OrchestrationV2LimitRecovery | null;
   readonly pinnedAt: string | null;
   readonly autoSettleDisabledAt?: string | null;
-  /** Absent when the environment's server predates per-thread resource queue bypass. */
-  readonly bypassResourceQueue?: boolean;
-  readonly resourceBypassReason?: string;
-  /** The thread whose agent launched this one; absent on every other thread. */
-  readonly launchedByThreadId?: ThreadId;
   readonly pinOrderKey: string | null;
   readonly activeOrderKey: string | null;
   readonly activeOrderAt?: string | null;
@@ -316,9 +311,7 @@ export function shellRuntime(thread: OrchestrationV2ThreadShell): ThreadRuntimeS
       thread.activityRunStartedAt === undefined
         ? undefined
         : nullableIso(thread.activityRunStartedAt),
-    // A row and its composer follow what the thread is set to; `providerInstanceId` can be an
-    // older payload's value while `modelSelection` already names the new provider.
-    providerInstanceId: thread.modelSelection.instanceId,
+    providerInstanceId: thread.providerInstanceId,
     providerName: null,
     lastError: thread.lastError ?? null,
     lastErrorClass: thread.lastErrorClass ?? null,
@@ -384,7 +377,7 @@ export function presentThreadShell(
       thread.lineage.relationshipToParent === "subagent"
         ? formatSubagentDisplayTitle(thread.title)
         : thread.title,
-    providerInstanceId: thread.modelSelection.instanceId,
+    providerInstanceId: thread.providerInstanceId,
     modelSelection: thread.modelSelection,
     runtimeMode: thread.runtimeMode,
     interactionMode: thread.interactionMode,
@@ -441,15 +434,6 @@ export function presentThreadShell(
     limitRecovery: thread.limitRecovery ?? null,
     pinnedAt: nullableIso(thread.pinnedAt ?? null),
     autoSettleDisabledAt: nullableIso(thread.autoSettleDisabledAt ?? null),
-    ...(thread.resourceBypassReason === undefined
-      ? {}
-      : { resourceBypassReason: thread.resourceBypassReason }),
-    ...(thread.bypassResourceQueue === undefined
-      ? {}
-      : { bypassResourceQueue: thread.bypassResourceQueue }),
-    ...(thread.launchedByThreadId === undefined
-      ? {}
-      : { launchedByThreadId: thread.launchedByThreadId }),
     pinOrderKey: thread.pinOrderKey ?? null,
     activeOrderKey: thread.activeOrderKey ?? null,
     ...(thread.activeOrderAt === undefined
@@ -519,60 +503,10 @@ export function workingDurationShownMs(elapsedMs: number): number {
   return (seconds < 60 ? seconds : seconds - (seconds % 60)) * 1000;
 }
 
-export function formatWorkingDurationLabel(elapsedMs: number, resolve: M = mFallback): string {
+export function formatWorkingDurationLabel(elapsedMs: number, resolve: M = mSource): string {
   const seconds = Number.isFinite(elapsedMs) ? Math.max(0, Math.floor(elapsedMs / 1000)) : 0;
   if (seconds < 60) return resolve(msg`${{ count: seconds }}s`);
   const minutes = Math.floor(seconds / 60);
   if (minutes < 60) return resolve(msg`${{ count: minutes }}m`);
   return resolve(msg`${{ hours: Math.floor(minutes / 60) }}h ${{ minutes: minutes % 60 }}m`);
-}
-
-type ResourceBypassShell = Pick<
-  EnvironmentThreadShell,
-  | "environmentId"
-  | "id"
-  | "bypassResourceQueue"
-  | "delegatedFrom"
-  | "lineage"
-  | "launchedByThreadId"
->;
-
-// Mirror the server's grant scope. A missing ancestor hides the indicator.
-export function threadBypassesResourceQueue(
-  shells: ReadonlyArray<ResourceBypassShell>,
-  thread: ResourceBypassShell,
-): boolean {
-  const byId = new Map(
-    shells.map((shell) => [`${shell.environmentId}${shell.id}`, shell] as const),
-  );
-  let current: ResourceBypassShell | undefined = thread;
-  for (let depth = 0; depth < 32 && current !== undefined; depth += 1) {
-    if (current.bypassResourceQueue === true) return true;
-    if (current.delegatedFrom != null) return current.delegatedFrom.resourceBypass === true;
-    const parentId =
-      current.lineage?.relationshipToParent === "subagent"
-        ? current.lineage.parentThreadId
-        : (current.launchedByThreadId ?? null);
-    if (parentId === null) return false;
-    current = byId.get(`${current.environmentId}${parentId}`);
-  }
-  return false;
-}
-
-/**
- * Whether this thread's own switch can change: the server refuses child,
- * delegated, workflow-step and server-created threads, so their menus and
- * banners should not offer it.
- */
-export function threadCanSetResourceBypass(
-  thread: Pick<EnvironmentThreadShell, "lineage" | "delegatedFrom" | "workflowRun"> & {
-    readonly source?: Pick<OrchestrationV2ThreadShell, "creationSource">;
-  },
-): boolean {
-  return (
-    thread.lineage?.parentThreadId === null &&
-    thread.delegatedFrom == null &&
-    thread.workflowRun == null &&
-    thread.source?.creationSource !== "server"
-  );
 }

@@ -8,11 +8,12 @@ import * as Option from "effect/Option";
 import * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
+import type * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as ChildProcess from "effect/process/ChildProcess";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
-import { isLocalGitCommand, LOCAL_GIT_ENV } from "@t3tools/shared/localGit";
-import { resolveSpawnCommand } from "@t3tools/shared/shell";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import { resolveSpawnCommand, runsGitWithoutConsole } from "@t3tools/shared/shell";
 import {
   collectUint8StreamText,
   decodeUtf8,
@@ -30,6 +31,8 @@ export interface ProcessRunInput {
   readonly cwd?: string | undefined;
   readonly spawnCwd?: string | undefined;
   readonly timeout?: Duration.Input | undefined;
+  /** Waiting for the preceding poll counts against this call's timeout. */
+  readonly pollSemaphore?: Semaphore.Semaphore | undefined;
   readonly env?: NodeJS.ProcessEnv | undefined;
   readonly stdin?: string | undefined;
   /** Receives every stdout chunk, including bytes beyond the buffered output limit. */
@@ -156,7 +159,7 @@ const DEFAULT_TIMEOUT = "60 seconds";
 // Keep SIGTERM-ignoring helpers from blocking timeouts or graceful shutdown.
 const FORCE_KILL_AFTER = "1 second";
 // SIGTERM grace plus the spawner's one-second wait after SIGKILL, with slack.
-const PROCESS_RELEASE_TIMEOUT = "3 seconds";
+const RELEASE_AFTER_TIMEOUT = "3 seconds";
 const DEFAULT_MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
 
 const collectText = Effect.fnUntraced(function* (input: {
@@ -234,33 +237,6 @@ const collectText = Effect.fnUntraced(function* (input: {
   );
 });
 
-export const withProcessTimeout =
-  (timeout: Duration.Input | null) =>
-  <A, E, R>(
-    effect: Effect.Effect<A, E, R | Scope.Scope>,
-  ): Effect.Effect<Option.Option<A>, E, Exclude<R, Scope.Scope>> => {
-    return Effect.uninterruptibleMask((restore) =>
-      Effect.gen(function* () {
-        const scope = yield* Scope.make();
-        const exit = yield* restore(
-          effect.pipe(
-            Scope.provide(scope),
-            timeout === null ? Effect.asSome : Effect.timeoutOption(timeout),
-          ),
-        ).pipe(Effect.exit);
-        if (Exit.isFailure(exit) || Option.isNone(exit.value)) {
-          // A child in uninterruptible sleep (macOS `U`, Linux `D`) survives SIGKILL and never
-          // reports exit. Allow the spawner to finish signalling the group even if we stop waiting.
-          const release = yield* Scope.close(scope, exit).pipe(Effect.forkDetach);
-          yield* Fiber.await(release).pipe(Effect.timeoutOption(PROCESS_RELEASE_TIMEOUT));
-        } else {
-          yield* Scope.close(scope, exit);
-        }
-        return yield* exit;
-      }),
-    );
-  };
-
 function finalizeRunProcess<R>(
   effect: Effect.Effect<ProcessRunOutput, ProcessRunError, R | Scope.Scope>,
   input: ProcessRunInput,
@@ -268,8 +244,25 @@ function finalizeRunProcess<R>(
   const timeout = Duration.fromInputUnsafe(input.timeout ?? DEFAULT_TIMEOUT);
   const timeoutBehavior = input.timeoutBehavior ?? "error";
 
-  return effect.pipe(
-    withProcessTimeout(timeout),
+  const timed = Effect.uninterruptibleMask((restore) =>
+    Effect.gen(function* () {
+      const scope = yield* Scope.make();
+      const exit = yield* restore(
+        effect.pipe(Scope.provide(scope), Effect.timeoutOption(timeout)),
+      ).pipe(Effect.exit);
+      if (Exit.hasInterrupts(exit) || (Exit.isSuccess(exit) && Option.isNone(exit.value))) {
+        // A child in uninterruptible sleep (macOS `U`, Linux `D`) survives SIGKILL and never
+        // reports exit, so the release's kill may never finish; stop waiting for it.
+        const release = yield* Scope.close(scope, exit).pipe(Effect.forkDetach);
+        yield* Fiber.await(release).pipe(Effect.timeoutOption(RELEASE_AFTER_TIMEOUT));
+      } else {
+        yield* Scope.close(scope, exit);
+      }
+      return yield* exit;
+    }),
+  );
+
+  return timed.pipe(
     Effect.flatMap((result) => {
       if (Option.isSome(result)) {
         return Effect.succeed(result.value);
@@ -306,20 +299,17 @@ const runProcessCore = Effect.fn("processRunner.runProcessCore")(function* (
   input: ProcessRunInput,
 ): Effect.fn.Return<ProcessRunOutput, ProcessRunError, Scope.Scope> {
   yield* Effect.annotateCurrentSpan("process.command", commandName(input.command));
+  // Register first so reverse-order cleanup holds the permit until the child exits,
+  // even if the caller has already timed out and detached cleanup.
+  if (input.pollSemaphore) yield* input.pollSemaphore.takeScoped(1);
   const maxOutputBytes = input.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES;
   const outputMode = input.outputMode ?? "error";
   const truncatedMarker = input.truncatedMarker ?? "";
-  const env =
-    !input.shell &&
-    /^(?:git|git\.exe)$/i.test(commandName(input.command)) &&
-    isLocalGitCommand(input.args)
-      ? { ...input.env, ...LOCAL_GIT_ENV }
-      : input.env;
-  const extendEnv = env !== undefined;
+  const extendEnv = input.env !== undefined;
   const spawnCommand = yield* resolveSpawnCommand(
     input.command,
     input.args,
-    env === undefined ? {} : { env, extendEnv },
+    input.env === undefined ? {} : { env: input.env, extendEnv },
   );
 
   const toSpawnError = (cause: unknown) =>
@@ -334,9 +324,15 @@ const runProcessCore = Effect.fn("processRunner.runProcessCore")(function* (
       cause,
     });
 
+  const hostPlatform = yield* HostProcess.Platform;
   const options = {
     ...((input.spawnCwd ?? input.cwd) ? { cwd: input.spawnCwd ?? input.cwd } : {}),
-    ...(env !== undefined ? { env, extendEnv } : {}),
+    ...(input.env !== undefined
+      ? {
+          env: input.env,
+          extendEnv,
+        }
+      : {}),
     forceKillAfter: FORCE_KILL_AFTER,
   } satisfies ChildProcess.CommandOptions;
   const spawn = spawner
@@ -346,6 +342,10 @@ const runProcessCore = Effect.fn("processRunner.runProcessCore")(function* (
         : ChildProcess.make(spawnCommand.command, spawnCommand.args, {
             ...options,
             shell: spawnCommand.shell,
+            ...(!spawnCommand.shell &&
+            runsGitWithoutConsole(hostPlatform, spawnCommand.command, spawnCommand.args)
+              ? { detached: true, windowsHide: true }
+              : {}),
           }),
     )
     .pipe(
@@ -376,6 +376,16 @@ const runProcessCore = Effect.fn("processRunner.runProcessCore")(function* (
                 stdinBytes: Buffer.byteLength(stdin),
                 cause,
               }),
+          ),
+          // A child that exits before reading all of stdin breaks the pipe. Its exit code and
+          // stderr say why, so the write only fails the run when the child cannot report.
+          Effect.catch((error) =>
+            child.exitCode.pipe(
+              Effect.matchEffect({
+                onFailure: () => Effect.fail(error),
+                onSuccess: () => Effect.void,
+              }),
+            ),
           ),
         );
 

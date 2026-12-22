@@ -1,5 +1,5 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import { m as resolveMessage } from "~/i18n/messages";
+
 import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
 
 import { Radio as RadioPrimitive } from "@base-ui/react/radio";
@@ -61,8 +61,7 @@ import { AcpRegistrySearchStep, useAcpRegistrySearch } from "./AcpRegistrySearch
 import { ProviderWizardAuthenticationStep } from "./ProviderWizardAuthenticationStep";
 import { resolveOfficialAcpRegistryIconUrl } from "./AcpRegistryIcon";
 import { AddManagedCodexAccountDialog } from "./CodexSetupSection";
-import { AddUsageLimitSourceDialog } from "./AddUsageLimitSourceDialog";
-import { MultipleAccountsNote, useHasSignedInAccount } from "./MultipleAccountsNote";
+import { MultipleAccountsNote } from "./MultipleAccountsNote";
 import { ProviderEnvironmentSection } from "./ProviderInstanceCard";
 import { useSecretSources } from "./SecretSourceInput";
 
@@ -151,11 +150,9 @@ interface AddProviderInstanceDialogProps {
   readonly environmentLabel: string;
   readonly onOpenChange: (open: boolean) => void;
   readonly onCreated?: (instanceId: ProviderInstanceId, driver: ProviderDriverKind) => void;
-  readonly opensAccount?: boolean;
-  readonly initialDriver?: ProviderDriverKind;
   /** Opens with "Show more" expanded, so the ACP Registry search is in view. */
   readonly showMoreProviders?: boolean;
-  /** False leaves out the ChatGPT account and CLIProxyAPI hub shortcuts, as the Welcome page does. */
+  /** False leaves out the link to connect a ChatGPT account, as the Welcome page does. */
   readonly offerChatGptAccount?: boolean;
 }
 
@@ -165,8 +162,6 @@ export function AddProviderInstanceDialog({
   environmentLabel,
   onOpenChange,
   onCreated,
-  opensAccount = false,
-  initialDriver,
   showMoreProviders: initialShowMoreProviders = false,
   offerChatGptAccount = true,
 }: AddProviderInstanceDialogProps) {
@@ -179,7 +174,6 @@ export function AddProviderInstanceDialog({
 
   const [wizardStep, setWizardStep] = useState(0);
   const [addingChatGptAccount, setAddingChatGptAccount] = useState(false);
-  const [addingHub, setAddingHub] = useState(false);
   // Drivers the administrator's policy leaves out are not offered at all.
   const managedPolicy = useManagedPolicy(environmentId);
   const featuredDriverOptions = FEATURED_DRIVER_OPTIONS.filter((option) =>
@@ -191,9 +185,6 @@ export function AddProviderInstanceDialog({
   const acpRegistryAllowed = isManagedDriverAllowed(managedPolicy, ACP_REGISTRY_DRIVER_KIND);
   const [driver, setDriver] = useState<ProviderDriverKind>(
     () =>
-      [...featuredDriverOptions, ...moreDriverOptions].find(
-        (option) => option.driverKind === initialDriver,
-      )?.driverKind ??
       (featuredDriverOptions[0] ?? moreDriverOptions[0])?.driverKind ??
       (acpRegistryAllowed ? ACP_REGISTRY_DRIVER_KIND : DEFAULT_DRIVER_KIND),
   );
@@ -205,20 +196,17 @@ export function AddProviderInstanceDialog({
     ReadonlyArray<ProviderInstanceEnvironmentVariable>
   >([]);
   const [isManualAcpConfiguration, setIsManualAcpConfiguration] = useState(false);
-  const [showMoreProviders, setShowMoreProviders] = useState(
-    () =>
-      initialShowMoreProviders || moreDriverOptions.some((option) => option.driverKind === driver),
-  );
+  const [showMoreProviders, setShowMoreProviders] = useState(initialShowMoreProviders);
   const [configByDriver, setConfigByDriver] = useState<Record<string, Record<string, unknown>>>({});
   const [hasAttemptedSubmit, setHasAttemptedSubmit] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [createdInstanceId, setCreatedInstanceId] = useState<ProviderInstanceId | null>(null);
 
-  // Reserve Codex/Claude default ids because they run before configuration. A deleted slot is free,
-  // so adding that provider again restores it under its default id.
-  const removedInstanceIds = new Set<string>(settings.removedProviderInstanceIds ?? []);
+  // Reserve Codex/Claude default ids because they run before configuration; other unconfigured slots are
+  // available.
   const existingIds = new Set([
-    ...["codex", "claudeAgent"].filter((id) => !removedInstanceIds.has(id)),
+    "codex",
+    "claudeAgent",
     ...Object.keys(settings.providerInstances ?? {}),
   ]);
 
@@ -394,10 +382,6 @@ export function AddProviderInstanceDialog({
 
   // A policy that owns this driver's launch settings also rules out ChatGPT's own runtime.
   const driverLocks = managedInstanceLocks(managedPolicy, driver, m);
-  const hasSignedInCodexAccount = useHasSignedInAccount(
-    environmentId,
-    ProviderDriverKind.make("codex"),
-  );
 
   // `signIn` moves on to the new instance's sign-in instead of closing, as Sign in to Codex does.
   const handleSave = async ({ signIn = false } = {}) => {
@@ -416,7 +400,6 @@ export function AddProviderInstanceDialog({
     const nextInstance: ProviderInstanceConfig = {
       driver,
       enabled: true,
-      usageAccess: "allowed",
       ...(label.trim().length > 0 ? { displayName: label.trim() } : {}),
       ...(normalizedAccentColor ? { accentColor: normalizedAccentColor } : {}),
       ...(hasConfig ? { config } : {}),
@@ -437,7 +420,7 @@ export function AddProviderInstanceDialog({
         title: gt`Could not add provider instance`,
         description:
           error instanceof Error
-            ? (thrownErrorMessage(error, resolveMessage) ?? error.message)
+            ? (thrownErrorMessage(error, m) ?? error.message)
             : gt`The settings update failed.`,
       });
       return;
@@ -449,13 +432,11 @@ export function AddProviderInstanceDialog({
       setWizardStep(2);
       return;
     }
-    if (!opensAccount) {
-      toastManager.add({
-        type: "success",
-        title: gt`Provider instance added`,
-        description: nextInstance.displayName ?? driverOption.label,
-      });
-    }
+    toastManager.add({
+      type: "success",
+      title: gt`Provider instance added`,
+      description: gt`${{ provider: driverOption.label }} instance '${{ instanceId }}' was added.`,
+    });
     onOpenChange(false);
   };
   const handleIdentityKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
@@ -465,21 +446,6 @@ export function AddProviderInstanceDialog({
     if (isAcpRegistry) void handleSave();
     else navigateToStep(wizardStep + 1);
   };
-
-  if (addingHub) {
-    return (
-      <AddUsageLimitSourceDialog
-        open
-        kind="cliproxy"
-        environmentId={environmentId}
-        environmentLabel={environmentLabel}
-        sources={settings.usageLimitSources}
-        onOpenChange={(next) => {
-          if (!next) onOpenChange(false);
-        }}
-      />
-    );
-  }
 
   if (addingChatGptAccount) {
     return (
@@ -545,14 +511,9 @@ export function AddProviderInstanceDialog({
                   onValueChange={selectDriver}
                   aria-labelledby="add-instance-driver-label"
                 />
-                <MultipleAccountsNote
-                  environmentId={environmentId}
-                  driver={driver}
-                  onAddHub={offerChatGptAccount ? () => setAddingHub(true) : null}
-                />
+                <MultipleAccountsNote environmentId={environmentId} driver={driver} />
                 {offerChatGptAccount &&
                 driver === "codex" &&
-                !hasSignedInCodexAccount &&
                 !driverLocks?.configKeys.has("setupMode") ? (
                   <Button
                     variant="ghost-muted"
@@ -638,7 +599,9 @@ export function AddProviderInstanceDialog({
                             ) : null}
                           </SettingsGroup>
                           {isAcpRegistry && hasAttemptedSubmit && acpSelectionError ? (
-                            <p className="text-2xs text-destructive">{acpSelectionError}</p>
+                            <p role="alert" className="text-2xs text-destructive">
+                              {acpSelectionError}
+                            </p>
                           ) : null}
                         </div>
                       ) : (
@@ -652,7 +615,9 @@ export function AddProviderInstanceDialog({
                             onLocalConfiguration={handleLocalAcpConfiguration}
                           />
                           {isAcpRegistry && hasAttemptedSubmit && acpSelectionError ? (
-                            <p className="mt-2 text-2xs text-destructive">{acpSelectionError}</p>
+                            <p role="alert" className="mt-2 text-2xs text-destructive">
+                              {acpSelectionError}
+                            </p>
                           ) : null}
                         </>
                       )}
@@ -716,7 +681,6 @@ export function AddProviderInstanceDialog({
                   control={
                     <Input
                       id="add-provider-label"
-                      dir="auto"
                       aria-describedby="add-provider-label-description"
                       size="sm"
                       className="w-full @min-[32rem]/settings-row:w-56"

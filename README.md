@@ -1,44 +1,123 @@
-# Tess
+<p align="center">
+  <a href="https://t3.codes">
+    <img src="./assets/prod/t3-black-web-icon-192x192.png" width="80" height="80" alt="T3 Code logo" />
+  </a>
+</p>
 
-<img src="./docs/assets/tess-logotype.svg" width="144" alt="Tess wordmark" />
+<h1 align="center">T3 Code</h1>
 
-> **Tess is an unofficial fork based on the T3 Code source code. It is not affiliated with, endorsed by, or maintained by T3 Tools, Inc.**
+<p align="center">The open-source control plane for coding agents.</p>
 
-Tess is a voice-first assistant built into a desktop and browser app for coding agents. Ask her out loud to check on your threads, open a page, draw a diagram, or start an agent on the right repo. The coding itself is done by the agents you already use, such as Codex, Claude Code and OpenCode, running on the computer that holds your projects. You sign in with your own provider accounts, and nothing about you is sent to us.
+<p align="center">
+  <a href="https://t3.codes/download"><strong>Download</strong></a> ·
+  <a href="https://apps.apple.com/us/app/t3-code-remote-claude-more/id6787819824">iOS</a> ·
+  <a href="https://play.google.com/store/apps/details?id=com.t3tools.t3code">Android</a> ·
+  <a href="https://app.t3.codes">Web</a> ·
+  <a href="./docs/README.md">Docs</a> ·
+  <a href="https://discord.gg/jn4EGJjrvv">Discord</a>
+</p>
 
-Contributions are voluntary. Tess offers no payment for issues unless a maintainer explicitly announces a reward. References to another project’s rewards apply only to that project.
+<p align="center">
+  <a href="https://t3.codes">
+    <img src="./.github/readme/hero.webp" width="100%" alt="T3 Code on desktop with a finished Claude thread, next to the phone app asking to approve a command from Codex" />
+  </a>
+</p>
 
-## What Tess adds
+T3 Code runs the coding agents on your machine and gives them one fast interface. Start a thread at your desk, then approve the next step from your phone.
 
-- **An assistant with her own agent loop.** Tess runs on the server, keeps a traced record of every turn, and uses tools: list and read threads, start and steer coding agents, browse in her own Chromium, and draw live Excalidraw diagrams while you talk.
-- **Computer use, safely.** She can work in the background in an isolated macOS Space without touching your cursor, or take over the screen when you ask. Sensitive actions can require an on-device face check.
-- **Local voice.** Speech-to-text runs on your machine. A full voice engine with echo-cancelled capture, speaker identity and Kokoro speech is being moved into the app. See the [roadmap](./ROADMAP.md).
-- **Light by design.** The goal is the whole assistant, voice included, in under 1 GB of RAM.
+It works with Claude Code, Codex, OpenCode, Grok Build, Antigravity, Kiro, Pi, Muse Code, fx, and any [ACP](./docs/user/providers-acp.md) agent. If an agent is set up on your computer, T3 Code can control it.
 
-## What Tess changes from T3 Code
+## What you get
 
-- Tess removes upstream usage telemetry, analytics, and crash reporting. Your coding provider still receives the prompts you send it. Custom diagnostics export is available if you configure a receiver. [Data and privacy](./docs/fork/data-and-privacy.md)
-- Tess does not use T3 Connect. Pair directly with your host over a LAN or Tailscale, or connect from the desktop app over SSH. [Remote access](./docs/user/remote-access.md)
-- Nightly builds and the update feed come from this repository. [Updating Tess](./docs/user/updating.md)
-- Set up voice input in **Settings → Voice**. Tess supports local transcription and optional transcription services. Dictation goes into the draft for you to review. [Voice input](./docs/user/voice-input.md)
+- **Your subscriptions.** T3 Code does not resell tokens. It drives the agents you are already signed in to.
+- **Every agent in one place.** Change models in the middle of a thread. Let Claude hand a task to Codex.
+- **Desktop, web, and phone.** One server, and every client shows the same threads. There are apps for iOS and Android.
+- **Remote ready.** Run agents on any machine. Connect over your local network, Tailscale, or [T3 Connect](./docs/user/remote-access.md).
+- **Git built in.** Each thread can work in its own worktree. Review the diff, then commit, push, and open a pull request with one button.
+- **Fast.** Performance is a feature here. We measure it, and we treat a dropped frame as a bug.
+- **Open.** Source code is MIT licensed. If you don't like something, fork it under your own branding (see [Trademarks and forks](#trademarks-and-forks)).
 
-## Install and run
+## Install
 
-Open the [Tess releases](https://github.com/Flame119052/tess/releases) and expand **Assets** on a Nightly release.
+### Desktop app
 
-- On an Apple Silicon Mac, open the arm64 `.dmg`, drag Tess to **Applications**, and launch it.
-- On Linux x86-64, download the `.AppImage`, mark it executable in your file manager, and open it. For a server without a desktop, install the CLI from the release archive. [Command-line setup](./docs/user/install.md#command-line)
+[Download T3 Code](https://t3.codes/download) for macOS, Windows, or Linux. You can also use a package manager:
 
-Open **Settings → Providers** to set up an agent on the host. Then open a project and start a thread. [Provider setup](./docs/user/install.md#providers)
+| Platform       | Command                                                              |
+| -------------- | -------------------------------------------------------------------- |
+| macOS          | `brew install --cask t3-code`                                        |
+| Windows        | `winget install T3Tools.T3Code` or `scoop install extras/t3code`     |
+| Arch Linux     | `yay -S t3code-bin`                                                  |
+| Nix            | `nix profile add github:NixOS/nixpkgs/nixos-unstable#t3code`         |
+| Debian, Ubuntu | `.deb` from [Releases](https://github.com/pingdotgg/t3code/releases) |
 
-Browse the [Tess docs](./docs/README.md) for setup and everyday use. Report bugs in the [Tess issue tracker](https://github.com/Flame119052/tess/issues). For vulnerabilities, see the [security policy](./SECURITY.md).
+If you haven't added the Extras bucket, run `scoop bucket add extras` before installing with Scoop.
 
-## Roadmap and contributing
+### Command line
 
-The [roadmap](./ROADMAP.md) shows what's being built now, next, and what's shipped but still waiting on proof. Contributions are welcome: start with [CONTRIBUTING.md](./CONTRIBUTING.md) and the [`good first issue`](https://github.com/Flame119052/tess/labels/good%20first%20issue) label.
+This installs the `t3` command. Run `t3` to start the server and open the web app.
 
-## Credits
+```bash
+curl -fsSL https://t3.codes/install.sh | sh
+```
 
-Built on T3 Code by T3 Tools (Theo, Julius and contributors). [Upstream source](https://github.com/pingdotgg/t3code)
+On Windows, in PowerShell:
 
-Tess is distributed under the [MIT License](./LICENSE). Upstream trademarks and branding are covered by the [T3 Tools trademark policy](./TRADEMARK.md).
+```powershell
+irm https://t3.codes/install.ps1 | iex
+```
+
+To try it once without an install, run `npx t3@latest`.
+
+### Phone
+
+Get the app from the [App Store](https://apps.apple.com/us/app/t3-code-remote-claude-more/id6787819824) or [Google Play](https://play.google.com/store/apps/details?id=com.t3tools.t3code). Then follow [remote access](./docs/user/remote-access.md) to connect it to your computer.
+
+### Sign in to an agent
+
+T3 Code needs one agent that is installed and signed in. For example, install [Claude Code](https://claude.com/product/claude-code) and run `claude auth login`, or install [Codex CLI](https://developers.openai.com/codex/cli) and run `codex login`.
+
+[Provider setup](./docs/user/install.md#providers) has the steps for each agent. [Install T3 Code](./docs/user/install.md) covers nightly builds, AppImage, WSL, and NixOS.
+
+## "Wait, what are you selling me?"
+
+Nothing. We built T3 Code because we wanted the best possible development experience with agents. We were inspired by existing solutions like the Codex desktop app, Conductor, Claude Desktop and Cursor Glass, but none met our bar.
+
+We wanted something performant, remote-ready, and truly open. If we ever go the wrong direction, we want you to have everything you need to fork the source code and build the tool that you want, under your own name and branding.
+
+## Documentation
+
+- [Install and first run](./docs/user/install.md)
+- [Remote access from a phone or another machine](./docs/user/remote-access.md)
+- [Permission modes](./docs/user/permission-modes.md)
+- [Source control](./docs/user/source-control.md)
+- [Connect outside agents over MCP](./docs/user/outside-agents.md)
+- [FAQ](./docs/user/faq.md)
+
+[All docs](./docs/README.md) has the full list.
+
+## Contributing
+
+We have limited review capacity. Small, focused fixes are the most likely to be merged. Features need an approved discussion first.
+
+- Read [CONTRIBUTING.md](./CONTRIBUTING.md) before you report a bug or open a pull request.
+- Put feature requests in [Ideas](https://github.com/pingdotgg/t3code/discussions/categories/ideas).
+- Build from source with the [development runbook](./docs/operations/00_development.md#first-checkout). The [architecture overview](./docs/internals/01_architecture.md) explains how it works.
+- Get help in [Discord](https://discord.gg/jn4EGJjrvv).
+
+## License
+
+The source code in this repository is licensed under the [MIT License](./LICENSE).
+
+## Trademarks and forks
+
+The MIT license applies **only to the source code**. It does not grant any rights to T3 Tools, Inc.'s trademarks, branding, or trade dress, including the **T3 Code** name, wordmark, logos, and application icons.
+
+If you fork, redistribute, or build on T3 Code's source code:
+
+- **Use your own branding.** Replace the T3 Code name, wordmark, logos, and application icons in any public fork, redistributed build, website, package, or app store listing.
+- **Be explicitly clear that your project is unofficial.** Do not use the T3 Code name, wordmark, logo, or branding in your own projects without making it unmistakably clear that your project is unofficial and not affiliated with or endorsed by T3 Tools, Inc.
+
+Using our name, wordmark, logo, or branding in a way that suggests official status or affiliation is trademark infringement and unlawful. **Any project indicating or implying that it is an official version of T3 Code when it is not will be pursued to the full extent of the law.**
+
+See [TRADEMARK.md](./TRADEMARK.md) for the full trademark and branding policy.

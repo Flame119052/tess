@@ -1,4 +1,4 @@
-import type { NavigationState, PartialState } from "@react-navigation/native";
+import type { NavigationAction, NavigationState, PartialState } from "@react-navigation/native";
 
 import {
   dispatchRootStackReset,
@@ -10,12 +10,12 @@ import {
 type RootParams = ReactNavigation.RootParamList;
 
 /** Settings routes that open as modals over whatever is on screen, not as Settings pages. */
-const SETTINGS_MODAL_ROUTES = new Set(["SettingsAuth", "SettingsWaitlist"]);
+const SETTINGS_MODAL_ROUTES = new Set(["SettingsLegal", "SettingsAuth", "SettingsWaitlist"]);
 
 /** Root routes that make up the Settings tab: its list and the pages it opens. */
 export type SettingsRouteName = Exclude<
   Extract<keyof RootParams, `Settings${string}`>,
-  "SettingsAuth" | "SettingsWaitlist"
+  "SettingsLegal" | "SettingsAuth" | "SettingsWaitlist"
 >;
 
 /** A page in the Settings tab's detail column. */
@@ -116,6 +116,20 @@ export function openSettings<Name extends SettingsPageName>(
   ...[params]: SettingsPageArgs<Name>
 ) {
   resetRootStack(navigation, (state) => settingsNavigationState(state, page, params));
+}
+
+/**
+ * Opens a Settings page on top of the current one. `navigate` over the union of every page is
+ * past TypeScript's 25-member overload limit, so the name is checked here, one page at a time.
+ * The action is written out, as `CommonActions.navigate` builds it: importing that would pull
+ * react-native into this module's unit tests.
+ */
+export function pushSettingsPage<Name extends SettingsPageName>(
+  navigation: { readonly dispatch: (action: NavigationAction) => void },
+  page: Name,
+  ...[params]: SettingsPageArgs<Name>
+) {
+  navigation.dispatch({ type: "NAVIGATE", payload: { name: page, params } });
 }
 
 /**

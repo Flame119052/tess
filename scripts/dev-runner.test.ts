@@ -1,7 +1,4 @@
 // oxlint-disable effecttsgo/node-builtin-import -- builds real worktree layouts on disk.
-import * as FileSystem from "effect/FileSystem";
-import * as Logger from "effect/Logger";
-import * as ByteSize from "effect/ByteSize";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
@@ -95,6 +92,31 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
         }),
     );
 
+    it.effect("turns product analytics off unless the developer opts in", () =>
+      Effect.gen(function* () {
+        const input = {
+          mode: "dev",
+          serverOffset: 0,
+          webOffset: 0,
+          t3Home: undefined,
+          browser: undefined,
+          autoBootstrapProjectFromCwd: undefined,
+          logWebSocketEvents: undefined,
+          host: undefined,
+          port: undefined,
+          devUrl: undefined,
+        } as const;
+        const byDefault = yield* createDevRunnerEnv({ ...input, baseEnv: {} });
+        const optedIn = yield* createDevRunnerEnv({
+          ...input,
+          baseEnv: { T3CODE_TELEMETRY_ENABLED: "true" },
+        });
+
+        assert.equal(byDefault.T3CODE_TELEMETRY_ENABLED, "false");
+        assert.equal(optedIn.T3CODE_TELEMETRY_ENABLED, "true");
+      }),
+    );
+
     it.effect.each(["dev"] as const)("leaves the client backend URLs unset in %s mode", (mode) =>
       Effect.gen(function* () {
         const env = yield* createDevRunnerEnv({
@@ -155,7 +177,7 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
         const offsets = yield* resolveModePortOffsets({
           mode: "dev",
           startOffset: 0,
-          hasExplicitServerPort: false,
+          explicitServerPort: undefined,
           hasExplicitDevUrl: false,
           checkPortAvailability: (port) => Effect.succeed(!taken.has(port)),
         });
@@ -166,123 +188,6 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
   });
 
   describe("runDevRunnerWithInput", () => {
-    it.effect("preserves process spawn context and the exact platform cause", () => {
-      const cause = PlatformError.systemError({
-        _tag: "NotFound",
-        module: "ChildProcess",
-        method: "spawn",
-        description: "vp was not found",
-      });
-      const spawnerLayer = Layer.succeed(
-        ChildProcessSpawner.ChildProcessSpawner,
-        ChildProcessSpawner.make(() => Effect.fail(cause)),
-      );
-
-      return Effect.gen(function* () {
-        const error = yield* runDevRunnerWithInput(devServerInput).pipe(
-          Effect.provide(Layer.mergeAll(emptyConfigLayer, netServiceLayer, spawnerLayer)),
-          Effect.provideService(HostProcess.Platform, "linux"),
-          Effect.flip,
-        );
-
-        if (error._tag !== "DevRunnerProcessError") {
-          assert.fail(`Unexpected error: ${error._tag}`);
-        }
-        assert.equal(error.operation, "spawn");
-        assert.equal(error.mode, "dev:server");
-        assert.equal(error.executable, "vp");
-        assert.equal(error.argumentCount, 5);
-        assert.equal(error.shell, false);
-        assert.equal(error.cause, cause);
-        assert.ok(!error.message.includes(cause.message));
-        assert.notProperty(error, "args");
-        assert.notInclude(error.message, "secret-token-value");
-      });
-    });
-
-    it.effect.each([
-      { built: "release", cargoFails: false, expectBuild: false },
-      { built: "debug", cargoFails: false, expectBuild: false },
-      { built: undefined, cargoFails: false, expectBuild: true },
-      { built: undefined, cargoFails: true, expectBuild: true },
-    ] as const)(
-      "builds the resource monitor only when it is missing: built=$built cargoFails=$cargoFails",
-      ({ built, cargoFails, expectBuild }) =>
-        Effect.gen(function* () {
-          const fs = yield* FileSystem.FileSystem;
-          const spawned: Array<{ readonly command: string; readonly args: ReadonlyArray<string> }> =
-            [];
-          const warnings: Array<string> = [];
-          const spawnerLayer = Layer.succeed(
-            ChildProcessSpawner.ChildProcessSpawner,
-            ChildProcessSpawner.make((command) => {
-              const spawn = command as unknown as {
-                readonly command: string;
-                readonly args: ReadonlyArray<string>;
-              };
-              spawned.push({ command: spawn.command, args: spawn.args });
-              return spawn.command === "cargo" && cargoFails
-                ? Effect.succeed(mockProcess(101))
-                : Effect.succeed(mockProcess(0));
-            }),
-          );
-
-          yield* runDevRunnerWithInput(devServerInput).pipe(
-            Effect.provide([
-              emptyConfigLayer,
-              netServiceLayer,
-              spawnerLayer,
-              Logger.layer([
-                Logger.make((options) => {
-                  if (options.logLevel === "Warn") warnings.push(String(options.message));
-                }),
-              ]),
-            ]),
-            Effect.provideService(FileSystem.FileSystem, {
-              ...fs,
-              exists: (file) =>
-                NodePath.basename(file) === "t3-resource-monitor"
-                  ? Effect.succeed(
-                      built !== undefined && NodePath.basename(NodePath.dirname(file)) === built,
-                    )
-                  : fs.exists(file),
-            }),
-            Effect.provideService(HostProcess.Platform, "linux"),
-          );
-
-          const cargo = spawned.filter((spawn) => spawn.command === "cargo");
-          assert.lengthOf(cargo, expectBuild ? 1 : 0);
-          if (expectBuild) {
-            assert.includeMembers([...cargo[0]!.args], ["build", "--locked", "--release"]);
-            assert.isTrue(cargo[0]!.args.at(-1)!.endsWith("Cargo.toml"));
-          }
-          assert.lengthOf(warnings, cargoFails ? 1 : 0);
-          if (cargoFails) assert.include(warnings[0]!, "vp run build:resource-monitor");
-          // A failed build never blocks dev.
-          assert.equal(spawned.at(-1)?.command, "vp");
-        }),
-    );
-
-    it.effect("ignores an ambient T3CODE_HOME when no home is resolved", () =>
-      Effect.gen(function* () {
-        const env = yield* createDevRunnerEnv({
-          mode: "dev",
-          baseEnv: { T3CODE_HOME: "/home/user/.tess" },
-          serverOffset: 0,
-          webOffset: 0,
-          t3Home: undefined,
-          browser: undefined,
-          autoBootstrapProjectFromCwd: undefined,
-          logWebSocketEvents: undefined,
-          host: undefined,
-          port: undefined,
-          devUrl: undefined,
-        });
-
-        assert.equal(env.T3CODE_HOME, undefined);
-      }),
-    );
-
     it.effect("expands a home-relative T3 home the way the server does", () =>
       Effect.gen(function* () {
         const path = yield* Path.Path;
@@ -312,7 +217,7 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
         assert.equal(yield* homeFor("relative/t3-dev"), path.resolve("relative/t3-dev"));
         assert.equal(yield* homeFor("/tmp/t3-dev"), path.resolve("/tmp/t3-dev"));
         // An explicit ~/.t3 would put state in the live userdata; leaving it implicit selects ~/.t3/dev.
-        assert.equal(yield* homeFor("~/.tess"), undefined);
+        assert.equal(yield* homeFor("~/.t3"), undefined);
         assert.equal(yield* homeFor("/home/dev/.t3/"), undefined);
       }),
     );
@@ -459,32 +364,6 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
           return captured?.T3CODE_HOME;
         });
 
-      it.effect("prefers an explicit --home-dir over the worktree default", () =>
-        Effect.gen(function* () {
-          const path = yield* Path.Path;
-          const root = yield* makeWorktree;
-          const home = yield* spawnedHome({
-            t3Home: "/tmp/explicit-home",
-            cwd: root,
-            ambientHome: "/home/user/.tess",
-          });
-          assert.equal(home, path.resolve("/tmp/explicit-home"));
-        }).pipe(Effect.scoped),
-      );
-
-      it.effect("treats a blank --home-dir as unset rather than as a selection", () =>
-        Effect.gen(function* () {
-          const path = yield* Path.Path;
-          const root = yield* makeWorktree;
-          const home = yield* spawnedHome({
-            t3Home: "   ",
-            cwd: root,
-            ambientHome: "/home/user/.tess",
-          });
-          assert.equal(home, path.join(path.resolve(root), ".tess"));
-        }).pipe(Effect.scoped),
-      );
-
       it.effect("prefers the worktree .t3 over an ambient T3CODE_HOME", () =>
         Effect.gen(function* () {
           const path = yield* Path.Path;
@@ -492,9 +371,9 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
           const home = yield* spawnedHome({
             t3Home: undefined,
             cwd: root,
-            ambientHome: "/home/user/.tess",
+            ambientHome: path.join(root, "ambient-home"),
           });
-          assert.equal(home, path.join(path.resolve(root), ".tess"));
+          assert.equal(home, path.join(path.resolve(root), ".t3"));
         }).pipe(Effect.scoped),
       );
 
@@ -503,8 +382,8 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
           const path = yield* Path.Path;
           const root = yield* makeWorktree;
           const home = path.join(root, "home");
-          NodeFS.mkdirSync(path.join(home, ".tess", "userdata"), { recursive: true });
-          NodeFS.writeFileSync(path.join(home, ".tess", "userdata", "statev2.sqlite"), "");
+          NodeFS.mkdirSync(path.join(home, ".t3", "userdata"), { recursive: true });
+          NodeFS.writeFileSync(path.join(home, ".t3", "userdata", "statev2.sqlite"), "");
 
           const spawnedArgs = (seed: boolean | undefined) =>
             Effect.gen(function* () {
@@ -534,105 +413,16 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
 
           assert.deepStrictEqual(yield* spawnedArgs(false), []);
           const [seedArgs] = yield* spawnedArgs(undefined);
-          assert.includeMembers([...(seedArgs ?? [])], ["--base-dir", path.join(root, ".tess")]);
+          assert.includeMembers([...(seedArgs ?? [])], ["--base-dir", path.join(root, ".t3")]);
 
           // Either database means the worktree already has data.
           for (const name of ["state.sqlite", "statev2.sqlite"]) {
-            const file = path.join(root, ".tess", "userdata", name);
+            const file = path.join(root, ".t3", "userdata", name);
             NodeFS.mkdirSync(path.dirname(file), { recursive: true });
             NodeFS.writeFileSync(file, "");
             assert.deepStrictEqual(yield* spawnedArgs(undefined), []);
             NodeFS.rmSync(file);
           }
-        }).pipe(Effect.scoped),
-      );
-
-      it.effect.each([
-        { sourceBytes: 500 * 1024 * 1024 - 1, shouldSeed: true },
-        { sourceBytes: 500 * 1024 * 1024, shouldSeed: true },
-        { sourceBytes: 500 * 1024 * 1024 + 1, shouldSeed: false },
-      ])(
-        "checks source size before seeding an empty worktree: $sourceBytes bytes",
-        ({ sourceBytes, shouldSeed }) =>
-          Effect.gen(function* () {
-            const fs = yield* FileSystem.FileSystem;
-            const path = yield* Path.Path;
-            const root = yield* makeWorktree;
-            const home = path.join(root, "home");
-            const source = path.join(home, ".t3", "userdata", "statev2.sqlite");
-            NodeFS.mkdirSync(path.dirname(source), { recursive: true });
-            NodeFS.writeFileSync(source, "");
-            const spawned: Array<ReadonlyArray<string>> = [];
-            const warnings: Array<string> = [];
-            const spawnerLayer = Layer.succeed(
-              ChildProcessSpawner.ChildProcessSpawner,
-              ChildProcessSpawner.make((command) => {
-                spawned.push((command as unknown as { readonly args: ReadonlyArray<string> }).args);
-                return Effect.succeed(mockProcess(0));
-              }),
-            );
-
-            yield* runDevRunnerWithInput({ ...devServerInput, t3Home: undefined }).pipe(
-              Effect.provide([
-                emptyConfigLayer,
-                netServiceLayer,
-                spawnerLayer,
-                Logger.layer([
-                  Logger.make((options) => {
-                    if (options.logLevel === "Warn") warnings.push(String(options.message));
-                  }),
-                ]),
-              ]),
-              Effect.provideService(FileSystem.FileSystem, {
-                ...fs,
-                stat: (file) =>
-                  fs
-                    .stat(file)
-                    .pipe(
-                      Effect.map((info) =>
-                        file === source ? { ...info, size: ByteSize.bytes(sourceBytes) } : info,
-                      ),
-                    ),
-              }),
-              Effect.provideService(HostProcess.Platform, "linux"),
-              Effect.provideService(HostProcess.WorkingDirectory, root),
-              Effect.provideService(HostProcess.HomeDirectory, home),
-              Effect.provideService(HostProcess.Environment, {}),
-            );
-
-            assert.equal(
-              spawned.some((args) => args.some((arg) => arg.endsWith("migrate-dev-db.ts"))),
-              shouldSeed,
-            );
-            assert.deepStrictEqual(spawned.at(-1), [
-              "run",
-              "--filter=t3",
-              "dev",
-              ...devServerInput.runArgs,
-            ]);
-            if (shouldSeed) {
-              assert.deepStrictEqual(warnings, []);
-            } else {
-              assert.lengthOf(warnings, 1);
-              assert.include(warnings[0]!, source);
-              assert.include(warnings[0]!, "skipping automatic database seeding");
-              assert.include(warnings[0]!, "vp run migrate-dev-db");
-            }
-          }).pipe(Effect.scoped),
-      );
-
-      it.effect("falls back to an ambient T3CODE_HOME outside a worktree", () =>
-        Effect.gen(function* () {
-          const path = yield* Path.Path;
-          const fs = yield* FileSystem.FileSystem;
-          const root = yield* fs.makeTempDirectoryScoped();
-          const ambientHome = path.join(root, "ambient-home");
-          const home = yield* spawnedHome({
-            t3Home: undefined,
-            cwd: root,
-            ambientHome,
-          });
-          assert.equal(home, ambientHome);
         }).pipe(Effect.scoped),
       );
     });

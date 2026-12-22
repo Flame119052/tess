@@ -1,9 +1,10 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
-import type { ManagedPolicyDocument } from "@t3tools/contracts";
-import { CLI_RELEASE_BASE_URL_ENV, CLI_RELEASE_REPOSITORY } from "@t3tools/shared/cliRelease";
+import {
+  DESKTOP_UPDATE_IN_PROGRESS_MARKER_FILE,
+  type ManagedPolicyDocument,
+} from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import * as ConfigProvider from "effect/ConfigProvider";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -22,7 +23,6 @@ import * as DesktopAppUpdate from "../desktopUpdate/DesktopAppUpdate.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as ServiceLauncherClient from "./serviceLauncherClient.ts";
-import { BOOT_SERVICE_PLIST_FILE } from "./bootService.ts";
 import { SERVICE_LAUNCHER_PROTOCOL } from "./serviceProtocol.ts";
 import * as ServerSelfUpdate from "./selfUpdate.ts";
 
@@ -38,10 +38,6 @@ interface HarnessOptions {
   readonly requestUpdate?: ServiceLauncherClient.ServiceLauncherClient["Service"]["requestUpdate"];
   readonly desktopAppUpdate?: DesktopAppUpdate.DesktopAppUpdate["Service"];
   readonly policy?: ManagedPolicyDocument;
-  readonly env?: Readonly<Record<string, string>>;
-  /** The machine's own environment, when the update reads it. */
-  readonly hostEnvironment?: Readonly<Record<string, string>>;
-  readonly updaterExitCode?: number;
 }
 
 const archiveBytes = new TextEncoder().encode("not really a tarball");
@@ -74,7 +70,6 @@ const makeHarness = Effect.fn("test.make_self_update_harness")(function* (
   const order: string[] = [];
   const urls: string[] = [];
   const preflightProtocols: Array<string | undefined> = [];
-  const updaterCalls: string[][] = [];
   const runner = ProcessRunner.ProcessRunner.of({
     run: (input) =>
       Effect.gen(function* () {
@@ -95,38 +90,9 @@ const makeHarness = Effect.fn("test.make_self_update_harness")(function* (
           order.push("extract");
           const stagingDir = input.args[input.args.indexOf("-C") + 1];
           if (stagingDir === undefined) return yield* Effect.die("missing tar target");
-          yield* fs
-            .writeFileString(path.join(stagingDir, "t3"), "#!/bin/sh\n", { mode: 0o755 })
-            .pipe(Effect.orDie);
+          yield* fs.writeFileString(path.join(stagingDir, "t3"), "#!/bin/sh\n").pipe(Effect.orDie);
           return {
             stdout: "",
-            stderr: "",
-            code: ChildProcessSpawner.ExitCode(0),
-            timedOut: false,
-            stdoutTruncated: false,
-            stderrTruncated: false,
-            stdoutInvalidUtf8: false,
-            stderrInvalidUtf8: false,
-          };
-        }
-        if (input.command === "t3-machine-update") {
-          order.push("updater");
-          updaterCalls.push([...input.args]);
-          return {
-            stdout: "",
-            stderr: "",
-            code: ChildProcessSpawner.ExitCode(options.updaterExitCode ?? 0),
-            timedOut: false,
-            stdoutTruncated: false,
-            stderrTruncated: false,
-            stdoutInvalidUtf8: false,
-            stderrInvalidUtf8: false,
-          };
-        }
-        if (input.args[0] === "--version") {
-          order.push("version");
-          return {
-            stdout: "1.1.0\n",
             stderr: "",
             code: ChildProcessSpawner.ExitCode(0),
             timedOut: false,
@@ -203,156 +169,55 @@ const makeHarness = Effect.fn("test.make_self_update_harness")(function* (
     ),
     Effect.provideService(HostProcess.Platform, "linux"),
     Effect.provideService(HostProcess.Architecture, "x64"),
-    // The machine's own environment, so a test can name its PATH and HOME.
-    Effect.provideService(HostProcess.Environment, {
-      ...process.env,
-      ...options.hostEnvironment,
-    }),
     Effect.provide(
-      Layer.mergeAll(
+      Layer.merge(
         ServerConfig.layer({ ...config, mode: options.mode ?? "web" }),
         ManagedPolicy.layerTest(options.policy),
-        ConfigProvider.layer(ConfigProvider.fromEnv({ env: options.env ?? {} })),
       ),
     ),
   );
-  return { selfUpdate, order, urls, baseDir, preflightProtocols, updaterCalls };
+  return { selfUpdate, order, urls, baseDir, preflightProtocols };
 });
 
 it.layer(NodeServices.layer)("server self update", (it) => {
-  it.effect.each([
-    { asset: "checksums", status: 504 },
-    { asset: "archive", status: 503 },
-    { asset: "checksums", status: 403 },
-  ])("reports an HTTP $status downloading $asset and allows retry", ({ asset, status }) =>
-    Effect.gen(function* () {
-      let failDownload = true;
-      const downloadFailed = yield* Deferred.make<void>();
-      const { selfUpdate, order, baseDir } = yield* makeHarness({
-        httpClient: releaseHttpClient([], []).pipe(
-          HttpClient.transform((response, request) => {
-            if (!failDownload || request.url.endsWith("/SHA256SUMS") !== (asset === "checksums"))
-              return response;
-            Deferred.doneUnsafe(downloadFailed, Effect.void);
-            return Effect.succeed(
-              HttpClientResponse.fromWeb(
-                HttpClientRequest.get("https://user:password@cdn.example/private?token=secret"),
-                new Response("private response body", { status }),
-              ),
-            );
-          }),
-        ),
-      });
-      const failing = yield* selfUpdate
-        .update({ targetVersion: "1.1.0" })
-        .pipe(Effect.flip, Effect.forkScoped);
-      yield* Deferred.await(downloadFailed);
-      // A 5xx is retried after 2, 4, then 8 seconds before the update gives up.
-      yield* TestClock.adjust("14 seconds");
-      const error = yield* Fiber.join(failing);
-      expect(error.reason).toBe(
-        `Could not prepare tess@1.1.0 while downloading the t3 release ${asset} (HTTP ${status} from cdn.example).`,
-      );
-      expect(order).toEqual([]);
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      expect(yield* fs.readDirectory(path.join(baseDir, "runtime", "versions"))).toEqual([]);
-      failDownload = false;
-      expect((yield* selfUpdate.update({ targetVersion: "1.1.0" })).updateId).toBe("launcher-id");
-      expect(order).toEqual(["extract", "preflight", "accept"]);
-    }),
-  );
-
-  it.effect.each([
-    { label: "without a release base URL", env: undefined },
-    {
-      label: "with the default fork release base URL",
-      env: {
-        [CLI_RELEASE_BASE_URL_ENV]: `https://github.com/${CLI_RELEASE_REPOSITORY}/releases/download`,
-      },
-    },
-  ])(
-    "falls back to the newest published release on CLI_RELEASE_REPOSITORY when requested version is 404 ($label)",
-    ({ env }) =>
+  it.effect.each([{ asset: "checksums", status: 504 }])(
+    "reports an HTTP $status downloading $asset and allows retry",
+    ({ asset, status }) =>
       Effect.gen(function* () {
-        const requestedTarget = "1.1.2";
-        const publishedFallback = "1.1.0";
-        const urls: string[] = [];
-        const order: string[] = [];
-        const { selfUpdate } = yield* makeHarness({
-          ...(env === undefined ? {} : { env }),
-          httpClient: HttpClient.make((request) =>
-            Effect.gen(function* () {
-              urls.push(request.url);
-              if (request.url.includes(`/v${requestedTarget}/`)) {
-                return HttpClientResponse.fromWeb(
-                  request,
-                  new Response("Not Found", { status: 404 }),
-                );
-              }
-              if (
-                request.url.startsWith(
-                  `https://api.github.com/repos/${CLI_RELEASE_REPOSITORY}/releases`,
-                )
-              ) {
-                return HttpClientResponse.fromWeb(
-                  request,
-                  Response.json([{ tag_name: "v1.1.3" }, { tag_name: `v${publishedFallback}` }]),
-                );
-              }
-              if (request.url.endsWith("/SHA256SUMS")) {
-                const digest = yield* Effect.promise(() =>
-                  crypto.subtle.digest("SHA-256", archiveBytes),
-                );
-                const hex = Array.from(new Uint8Array(digest), (byte) =>
-                  byte.toString(16).padStart(2, "0"),
-                ).join("");
-                return HttpClientResponse.fromWeb(
-                  request,
-                  new Response(`${hex}  t3-${publishedFallback}-linux-x64.tar.gz\n`),
-                );
-              }
-              order.push("download");
-              return HttpClientResponse.fromWeb(request, new Response(archiveBytes));
+        let failDownload = true;
+        const downloadFailed = yield* Deferred.make<void>();
+        const { selfUpdate, order, baseDir } = yield* makeHarness({
+          httpClient: releaseHttpClient([], []).pipe(
+            HttpClient.transform((response, request) => {
+              if (!failDownload || request.url.endsWith("/SHA256SUMS") !== (asset === "checksums"))
+                return response;
+              Deferred.doneUnsafe(downloadFailed, Effect.void);
+              return Effect.succeed(
+                HttpClientResponse.fromWeb(
+                  HttpClientRequest.get("https://user:password@cdn.example/private?token=secret"),
+                  new Response("private response body", { status }),
+                ),
+              );
             }),
           ),
         });
-
-        const result = yield* selfUpdate.update({ targetVersion: requestedTarget });
-        expect(result).toEqual({
-          targetVersion: publishedFallback,
-          method: "boot-service",
-          updateId: "launcher-id",
-        });
-        expect(urls.some((url) => url.includes(`/repos/${CLI_RELEASE_REPOSITORY}/releases`))).toBe(
-          true,
-        );
-        expect(order).toEqual(["download"]);
-      }),
-  );
-
-  it.effect(
-    "reports a clear message when an unpublished release has no published fallback on the repository",
-    () =>
-      Effect.gen(function* () {
-        const { selfUpdate } = yield* makeHarness({
-          httpClient: HttpClient.make((request) => {
-            if (
-              request.url.startsWith(
-                `https://api.github.com/repos/${CLI_RELEASE_REPOSITORY}/releases`,
-              )
-            ) {
-              return Effect.succeed(HttpClientResponse.fromWeb(request, Response.json([])));
-            }
-            return Effect.succeed(
-              HttpClientResponse.fromWeb(request, new Response("Not Found", { status: 404 })),
-            );
-          }),
-        });
-        const error = yield* selfUpdate.update({ targetVersion: "9.9.9" }).pipe(Effect.flip);
+        const failing = yield* selfUpdate
+          .update({ targetVersion: "1.1.0" })
+          .pipe(Effect.flip, Effect.forkScoped);
+        yield* Deferred.await(downloadFailed);
+        // A 5xx is retried after 2, 4, then 8 seconds before the update gives up.
+        yield* TestClock.adjust("14 seconds");
+        const error = yield* Fiber.join(failing);
         expect(error.reason).toBe(
-          `No stable release is published on ${CLI_RELEASE_REPOSITORY} yet (requested tess@9.9.9).`,
+          `Could not prepare t3@1.1.0 while downloading the t3 release ${asset} (HTTP ${status} from cdn.example).`,
         );
+        expect(order).toEqual([]);
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        expect(yield* fs.readDirectory(path.join(baseDir, "runtime", "versions"))).toEqual([]);
+        failDownload = false;
+        expect((yield* selfUpdate.update({ targetVersion: "1.1.0" })).updateId).toBe("launcher-id");
+        expect(order).toEqual(["extract", "preflight", "accept"]);
       }),
   );
 
@@ -376,21 +241,6 @@ it.layer(NodeServices.layer)("server self update", (it) => {
     }),
   );
 
-  // regression: #5181 make remote updates rollback-safe
-  it.effect("rejects invalid versions and desktop-managed servers before staging", () =>
-    Effect.gen(function* () {
-      const web = yield* makeHarness();
-      expect(
-        (yield* web.selfUpdate.update({ targetVersion: "latest" }).pipe(Effect.flip)).reason,
-      ).toBe("'latest' is not an exact Tess version.");
-      const desktop = yield* makeHarness({ mode: "desktop" });
-      expect(
-        (yield* desktop.selfUpdate.update({ targetVersion: "1.1.0" }).pipe(Effect.flip)).reason,
-      ).toContain("desktop app");
-      expect([...web.order, ...desktop.order]).toEqual([]);
-    }),
-  );
-
   it.effect("refuses every update when the managed policy turns updates off", () =>
     Effect.gen(function* () {
       const policy: ManagedPolicyDocument = {
@@ -411,8 +261,10 @@ it.layer(NodeServices.layer)("server self update", (it) => {
       for (const harness of [service, desktop]) {
         expect(
           (yield* harness.selfUpdate.update({ targetVersion: "1.1.0" }).pipe(Effect.flip)).reason,
-        ).toBe("Example Corp manages Tess updates.");
+        ).toBe("Example Corp manages T3 Code updates.");
       }
+      yield* TestClock.adjust("1 hour");
+      expect([...service.urls, ...desktop.urls]).toEqual([]);
       expect([...service.order, ...desktop.order]).toEqual([]);
     }),
   );
@@ -435,11 +287,11 @@ it.layer(NodeServices.layer)("server self update", (it) => {
       expect(
         (yield* selfUpdate.update({ targetVersion: "1.2.0-nightly.20261028.1" }).pipe(Effect.flip))
           .reason,
-      ).toBe("Example Corp manages Tess updates. Only stable releases can be installed.");
+      ).toBe("Example Corp manages T3 Code updates. Only stable releases can be installed.");
       expect(order).toEqual([]);
       // The mirror lists only 1.1.0's archive.
       expect((yield* selfUpdate.update({ targetVersion: "1.2.0" }).pipe(Effect.flip)).reason).toBe(
-        "Example Corp's update mirror has no tess@1.2.0 for this machine.",
+        "Example Corp's update mirror has no t3@1.2.0 for this machine.",
       );
       expect((yield* selfUpdate.update({ targetVersion: "1.1.0" })).updateId).toBe("launcher-id");
       // The release comes from the policy's mirror, not GitHub.
@@ -456,11 +308,13 @@ it.layer(NodeServices.layer)("server self update", (it) => {
         mode: "desktop",
         desktopAppUpdate: {
           available: true,
-          run: (reportProgress) =>
-            reportProgress("downloading").pipe(
+          run: (reportProgress, target) => {
+            expect(target).toEqual({ targetVersion: "1.1.0" });
+            return reportProgress("downloading").pipe(
               Effect.andThen(reportProgress("installing")),
               Effect.as({ targetVersion: "1.2.0", method: "desktop-app" as const }),
-            ),
+            );
+          },
           commit: () => Effect.never,
         },
       });
@@ -493,91 +347,6 @@ it.layer(NodeServices.layer)("server self update", (it) => {
     }),
   );
 
-  it.effect("names the update path a machine has", () =>
-    Effect.sync(() => {
-      const capability = ServerSelfUpdate.resolveServerSelfUpdateCapability;
-      expect(capability({ desktopManaged: false, launcherManaged: false })).toBeNull();
-      // A blank setting is not an updater; the machine still has to be told how to update.
-      expect(
-        capability({ desktopManaged: false, launcherManaged: false, selfUpdateCommand: "  " }),
-      ).toBeNull();
-      expect(
-        capability({ desktopManaged: false, launcherManaged: false, selfUpdateCommand: "refresh" }),
-      ).toBe("respawn");
-      // A launcher outranks a configured updater; an explicit machine updater outranks the
-      // desktop's generic ownership when the machine has a desktop-app updater of its own.
-      expect(
-        capability({ desktopManaged: false, launcherManaged: true, selfUpdateCommand: "refresh" }),
-      ).toBe("boot-service");
-      expect(
-        capability({ desktopManaged: true, launcherManaged: false, selfUpdateCommand: "refresh" }),
-      ).toBe("respawn");
-      expect(capability({ desktopManaged: true, launcherManaged: false })).toBe("desktop-managed");
-    }),
-  );
-
-  it.effect("installs the release and hands it to the machine's own updater", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const { selfUpdate, order, baseDir, updaterCalls } = yield* makeHarness({
-        managed: false,
-        env: { [ServerSelfUpdate.SELF_UPDATE_COMMAND_ENV]: "t3-machine-update --restart" },
-        // Nothing on this machine's PATH is a `t3` launcher to repoint.
-        hostEnvironment: { PATH: "", HOME: "/nonexistent-home" },
-      });
-
-      expect(yield* selfUpdate.update({ targetVersion: "1.1.0" })).toEqual({
-        targetVersion: "1.1.0",
-        method: "respawn",
-      });
-      // The staged runtime answers for its own version before the updater is asked to restart.
-      expect(order).toEqual(["download", "extract", "version", "updater"]);
-      expect(updaterCalls).toEqual([["--restart", "1.1.0"]]);
-      expect(
-        yield* fs.exists(path.join(baseDir, "runtime", "versions", "1.1.0", ".install-complete")),
-      ).toBe(true);
-    }),
-  );
-
-  it.effect("reads TESS_ updater and release variables before the legacy names", () =>
-    Effect.gen(function* () {
-      const { selfUpdate, urls, updaterCalls } = yield* makeHarness({
-        managed: false,
-        env: {
-          TESS_SELF_UPDATE_COMMAND: "t3-machine-update --new",
-          T3CODE_SELF_UPDATE_COMMAND: "t3-machine-update --old",
-          TESS_RELEASE_BASE_URL: "https://mirror.example.com/tess",
-          T3CODE_RELEASE_BASE_URL: "https://legacy.example.com/t3code",
-        },
-        hostEnvironment: { PATH: "", HOME: "/nonexistent-home" },
-      });
-
-      expect(yield* selfUpdate.update({ targetVersion: "1.1.0" })).toEqual({
-        targetVersion: "1.1.0",
-        method: "respawn",
-      });
-      expect(updaterCalls).toEqual([["--new", "1.1.0"]]);
-      expect(urls.length).toBeGreaterThan(0);
-      expect(urls.every((url) => url.startsWith("https://mirror.example.com/tess/"))).toBe(true);
-    }),
-  );
-
-  it.effect("refuses a respawn update when the machine's updater fails", () =>
-    Effect.gen(function* () {
-      const { selfUpdate } = yield* makeHarness({
-        managed: false,
-        env: { [ServerSelfUpdate.SELF_UPDATE_COMMAND_ENV]: "t3-machine-update" },
-        hostEnvironment: { PATH: "", HOME: "/nonexistent-home" },
-        updaterExitCode: 3,
-      });
-
-      expect((yield* selfUpdate.update({ targetVersion: "1.1.0" }).pipe(Effect.flip)).reason).toBe(
-        "t3-machine-update exited with code 3.",
-      );
-    }),
-  );
-
   it.effect("stages the runtime without asking the launcher to restart", () =>
     Effect.gen(function* () {
       const { selfUpdate, order } = yield* makeHarness();
@@ -591,25 +360,79 @@ it.layer(NodeServices.layer)("server self update", (it) => {
     }),
   );
 
+  it.effect(
+    "an update during a background mirror download shares the archive and restarts once",
+    () =>
+      Effect.gen(function* () {
+        const downloading = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        const transfers: string[] = [];
+        const { selfUpdate, order } = yield* makeHarness({
+          policy: {
+            schemaVersion: 1,
+            organization: "Example Corp",
+            limits: { updates: { mode: "auto", feedUrl: "https://updates.example.com/" } },
+          },
+          httpClient: releaseHttpClient(
+            transfers,
+            [],
+            Deferred.succeed(downloading, undefined).pipe(Effect.andThen(Deferred.await(release))),
+          ).pipe(
+            HttpClient.transform((response, request) =>
+              request.url.startsWith("https://updates.example.com/latest")
+                ? Effect.succeed(
+                    HttpClientResponse.fromWeb(request, new Response("version: 1.1.0")),
+                  )
+                : response,
+            ),
+          ),
+        });
+        yield* TestClock.adjust("1 minute");
+        yield* Deferred.await(downloading);
+        expect(order).toEqual([]);
+        const install = yield* Effect.forkChild(selfUpdate.update({ targetVersion: "1.1.0" }), {
+          startImmediately: true,
+        });
+        yield* Deferred.succeed(release, undefined);
+        expect((yield* Fiber.join(install)).updateId).toBe("launcher-id");
+        expect(transfers).toEqual(["download"]);
+        expect(order).toEqual(["extract", "preflight", "preflight", "accept"]);
+      }),
+  );
+
   it.effect("keeps preparing after the progress stream closes", () =>
     Effect.gen(function* () {
       const releaseDownload = yield* Deferred.make<void>();
       const sawDownloading = yield* Deferred.make<void>();
       const accepted = yield* Deferred.make<void>();
+      const markerPublished = yield* Deferred.make<void>();
+      const fs = yield* FileSystem.FileSystem;
       const { selfUpdate, order } = yield* makeHarness({
         beforeDownload: Deferred.await(releaseDownload),
-      });
+        requestUpdate: () =>
+          Effect.sync(() => {
+            order.push("accept");
+          }).pipe(Effect.andThen(Deferred.succeed(accepted, undefined)), Effect.as("launcher-id")),
+      }).pipe(
+        // The detached update writes this marker after the handoff; cleanup must not race it.
+        Effect.provideService(FileSystem.FileSystem, {
+          ...fs,
+          rename: (from, to) =>
+            fs
+              .rename(from, to)
+              .pipe(
+                Effect.tap(() =>
+                  to.endsWith(DESKTOP_UPDATE_IN_PROGRESS_MARKER_FILE)
+                    ? Deferred.succeed(markerPublished, undefined)
+                    : Effect.void,
+                ),
+              ),
+        }),
+      );
 
-      const consumed = yield* ServerSelfUpdate.updateProgressStream(
-        {
-          ...selfUpdate,
-          update: (input, onProgress) =>
-            selfUpdate.update(input, onProgress, () =>
-              Deferred.succeed(accepted, undefined).pipe(Effect.asVoid),
-            ),
-        },
-        { targetVersion: "1.1.0" },
-      ).pipe(
+      const consumed = yield* ServerSelfUpdate.updateProgressStream(selfUpdate, {
+        targetVersion: "1.1.0",
+      }).pipe(
         Stream.tap((event) =>
           event.type === "progress" && event.stage === "downloading"
             ? Deferred.succeed(sawDownloading, undefined)
@@ -631,6 +454,7 @@ it.layer(NodeServices.layer)("server self update", (it) => {
       expect((yield* selfUpdate.update({ targetVersion: "1.1.0" }).pipe(Effect.flip)).reason).toBe(
         "A server update is already in progress.",
       );
+      yield* Deferred.await(markerPublished);
     }),
   );
 });
@@ -665,7 +489,11 @@ it.layer(NodeServices.layer)("pruning runtimes on start", (it) => {
     const baseDir = input.symlinkedHome ? path.join(tempDir, "linked-home") : realHome;
     const versionsDir = path.join(baseDir, "runtime", "versions");
     yield* TestClock.setTime(24 * 60 * 60 * 1000);
-    for (const version of [staleVersion, packageJson.version]) {
+    for (const version of [
+      staleVersion,
+      packageJson.version,
+      ...(input.managed ? ["1.0.0", "1.1.0"] : []),
+    ]) {
       const directory = path.join(realHome, "runtime", "versions", version);
       yield* fs.makeDirectory(directory, { recursive: true });
       yield* fs.writeFileString(path.join(directory, "t3"), "");
@@ -684,7 +512,7 @@ it.layer(NodeServices.layer)("pruning runtimes on start", (it) => {
       if (input.servicePlistThroughLink) yield* fs.symlink(realHome, programHome);
       const program = path.join(programHome, "runtime", "versions", input.servicePlistStarts, "t3");
       yield* fs.writeFileString(
-        path.join(agentsDir, BOOT_SERVICE_PLIST_FILE),
+        path.join(agentsDir, "com.t3tools.t3code.service.plist"),
         `<plist><dict>\n<key>ProgramArguments</key>\n<array>\n<string>${program}</string>\n<string>__service-launcher</string>\n</array>\n</dict></plist>\n`,
       );
     }
@@ -693,7 +521,7 @@ it.layer(NodeServices.layer)("pruning runtimes on start", (it) => {
       input.executable === "own runtime"
         ? yield* fs.realPath(path.join(versionsDir, packageJson.version, "t3"))
         : "/usr/local/bin/node";
-    const removed = yield* ServerSelfUpdate.pruneRuntimesOnStart({
+    const removed = yield* ServerSelfUpdate.pruneRuntimes({
       baseDir,
       managed: input.managed ?? false,
     }).pipe(
@@ -717,8 +545,8 @@ it.layer(NodeServices.layer)("pruning runtimes on start", (it) => {
 
   it.effect("prunes for a boot-service server wherever it runs from", () =>
     Effect.gen(function* () {
-      const { removed } = yield* pruneOnStart({ executable: "elsewhere", managed: true });
-      expect(removed).toEqual([staleVersion]);
+      const { remaining } = yield* pruneOnStart({ executable: "elsewhere", managed: true });
+      expect(remaining).toEqual([packageJson.version, "1.1.0"].toSorted());
     }),
   );
 

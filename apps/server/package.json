@@ -1,15 +1,14 @@
 {
   "name": "t3",
-  "version": "0.1.16",
-  "private": true,
+  "version": "0.1.17",
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/Flame119052/tess",
+    "url": "https://github.com/pingdotgg/t3code",
     "directory": "apps/server"
   },
   "bin": {
-    "tess": "./dist/bin.mjs"
+    "t3": "./dist/bin.mjs"
   },
   "files": [
     "dist"
@@ -32,13 +31,11 @@
     "record:kiro-replay": "node scripts/record-kiro-acp-replay-fixture.ts",
     "record:muse-replay": "node scripts/record-muse-msp-replay-fixture.ts",
     "generate": "graphqlgen",
-    "generate:expo-schema": "node scripts/fetch-expo-schema.ts",
-    "tess:smoke:claude": "node scripts/tess-claude-smoke.ts"
+    "generate:expo-schema": "node scripts/fetch-expo-schema.ts"
   },
   "dependencies": {
-    "@anthropic-ai/claude-agent-sdk": "^0.3.321",
+    "@anthropic-ai/claude-agent-sdk": "0.3.326",
     "@breezystack/lamejs": "1.2.7",
-    "@crowecawcaw/xa11y": "0.15.4",
     "@cursor/sdk": "1.5.5",
     "@effect/platform-node": "catalog:",
     "@effect/platform-node-shared": "catalog:",
@@ -50,14 +47,11 @@
     "@t3tools/provider-acp-registry": "workspace:*",
     "@t3tools/provider-core": "workspace:*",
     "@t3tools/provider-cursor": "workspace:*",
-    "@t3tools/provider-devin": "workspace:*",
     "@t3tools/provider-fx": "workspace:*",
     "@t3tools/provider-kiro": "workspace:*",
-    "@t3tools/provider-mistral": "workspace:*",
     "@t3tools/provider-muse": "workspace:*",
     "@t3tools/provider-opencode": "workspace:*",
     "@t3tools/provider-pi": "workspace:*",
-    "@t3tools/provider-qoder": "workspace:*",
     "@t3tools/source-control-azure-devops": "workspace:*",
     "@t3tools/source-control-bitbucket": "workspace:*",
     "@t3tools/source-control-core": "workspace:*",
@@ -68,7 +62,6 @@
     "@t3tools/source-control-github": "workspace:*",
     "@t3tools/source-control-gitlab": "workspace:*",
     "@t3tools/source-control-tanstack-source": "workspace:*",
-    "@t3tools/tess-kernel": "workspace:*",
     "character-entities": "2.0.2",
     "character-entities-legacy": "3.0.0",
     "diff": "8.0.3",
@@ -79,7 +72,6 @@
     "koffi": "3.3.6",
     "node-pty": "^1.2.0-beta.15",
     "onnxruntime-node": "1.31.1",
-    "phonemizer": "1.2.1",
     "playwright-core": "1.64.1",
     "proper-lockfile": "4.1.2",
     "saxes": "6.0.0",
@@ -87,6 +79,7 @@
     "speech-rule-engine": "4.1.5",
     "stream-chain": "^4.2.5",
     "stream-json": "3.7.0",
+    "tar": "7.5.22",
     "tldts": "catalog:",
     "transcribe-cpp": "0.6.0",
     "undici": "catalog:",
@@ -97,7 +90,7 @@
   "devDependencies": {
     "@effect/graphql-generator": "catalog:",
     "@effect/vitest": "catalog:",
-    "@handy-computer/models": "0.2.3",
+    "@handy-computer/models": "0.5.0",
     "@opencode-ai/sdk": "^1.3.15",
     "@t3tools/audio-cpp": "workspace:*",
     "@t3tools/contracts": "workspace:*",

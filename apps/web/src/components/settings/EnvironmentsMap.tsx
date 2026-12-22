@@ -12,8 +12,9 @@ import {
   linkableMachines,
   offersLinkedEnvironments,
 } from "@t3tools/client-runtime/link-request";
+import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import type { PeerLinkHealth } from "@t3tools/client-runtime/state/peerLinks";
-import { AuthAccessWriteScope, type EnvironmentId, type PeerLinkSummary } from "@t3tools/contracts";
+import { AuthAccessWriteScope, type EnvironmentId } from "@t3tools/contracts";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
 import { useGT, useMessages, plural, part, n } from "gt-react";
@@ -22,6 +23,7 @@ import {
   ArrowUpDownIcon,
   CheckIcon,
   CircleHelpIcon,
+  CloudIcon,
   GlobeIcon,
   MaximizeIcon,
   MinusIcon,
@@ -46,19 +48,26 @@ import {
   useState,
 } from "react";
 
+import { hasCloudPublicConfig } from "~/cloud/publicConfig";
 import { isElectron } from "~/env";
 import { useLiveRefresh } from "~/hooks/useLiveRefresh";
 import { useNowMinute } from "~/hooks/useNowMinute";
 import { useStableCallback } from "~/hooks/useStableCallback";
 import { observeResize } from "~/lib/observeResize";
 import { cn } from "~/lib/utils";
-import { clientHostEnvironmentId } from "~/state/clientHostEnvironment";
-import { type EnvironmentPresentation, useEnvironments } from "~/state/environments";
+import { textDirection } from "~/textDirection";
+import {
+  type EnvironmentPresentation,
+  useEnvironments,
+  useRelayEnvironmentDiscovery,
+  useRetainedRelayEnvironments,
+} from "~/state/environments";
 import { environmentIdsKey } from "~/state/environmentAtomList";
 import { peerLinkEnvironment, peerLinkListsAtom, usePeerLinkHosts } from "~/state/peerLinks";
 import { formatEnvironmentQueryError } from "~/state/query";
-import { hostEnvironmentIdAtom } from "~/state/primaryEnvironment";
+import { relayEnvironmentDiscovery } from "~/state/relay";
 import { preparedConnectionsAtom, useEnvironmentsWithScope } from "~/state/session";
+import { useAtomCommand } from "~/state/use-atom-command";
 import { accessConfig } from "../auth/ConnectAgentSurface";
 import { connectionPhaseDotClassName } from "../ConnectionStatusDot";
 import { EnvironmentMachineIcon } from "../EnvironmentMachineIcon";
@@ -83,7 +92,6 @@ import {
   fleetSearch,
   fleetLayoutWidth,
   fleetShapeKey,
-  fleetMapProjection,
   fleetStackPartial,
   fleetStacks,
   fleetTwoWayLinks,
@@ -100,6 +108,7 @@ import {
   type FleetLinkAction,
   type FleetLinkEdge,
   type FleetLinkOffer,
+  type FleetNode,
   type FleetRect,
   type FleetRouteEdge,
   type FleetRouteState,
@@ -113,7 +122,7 @@ import {
   worseLinkHealth,
   zoomFleetView,
   nextFleetNode,
-} from "./environmentsMap.logic";
+} from "@t3tools/client-runtime/environments-map";
 import {
   AccessMeter,
   accessLevel,
@@ -128,13 +137,14 @@ import { LinkSeveralEnvironmentsDialog } from "./LinkSeveralEnvironments";
 import { savedBackendStatus } from "./SavedEnvironmentRows";
 import { SettingsSearchTarget } from "./settingsLayout";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+import { isPressMove } from "~/lib/pressPointer";
 
 type GT = ReturnType<typeof useGT>;
 type Messages = ReturnType<typeof useMessages>;
 
 /** One ordinal scale for access, read only to full access: a link's line gets heavier and darker. */
-export const ACCESS_STROKE_WIDTHS = [1, 1.15, 1.3, 1.5, 1.75];
-const ACCESS_STROKE_OPACITIES = [0.4, 0.48, 0.56, 0.64, 0.72];
+const ACCESS_STROKE_WIDTHS = [1.25, 1.75, 2.25, 2.75, 3.5];
+const ACCESS_STROKE_OPACITIES = [0.4, 0.5, 0.62, 0.76, 0.9];
 /** Short maps get a short canvas; a tall one grows to this, then the fit shrinks it or it pans. */
 const CANVAS_HEIGHT = { min: 180, max: 840 };
 const ARROW_ROVE: Record<string, FleetDirection> = {
@@ -153,10 +163,9 @@ const APPEAR =
   "transition-opacity duration-200 ease-out starting:opacity-0 motion-reduce:transition-none";
 
 /** Dashes repeat a link's health without colour, one pattern per kind of trouble. */
-export function healthDash(health: PeerLinkHealth): string | undefined {
+function healthDash(health: PeerLinkHealth): string | undefined {
   if (health.kind === "expired") return "1 5";
   if (health.kind === "failing") return "8 3 1 3";
-  if (health.kind === "slow") return "2 3";
   return health.kind === "unreachable" ? "5 4" : undefined;
 }
 
@@ -168,7 +177,6 @@ const byTrouble = (left: FleetLinkEdge, right: FleetLinkEdge) =>
 function healthBorder(health: PeerLinkHealth): string {
   if (health.kind === "expired") return "border-dotted border-destructive/70";
   if (health.kind === "failing") return "border-destructive/70";
-  if (health.kind === "slow") return "border-warning/70";
   if (health.kind === "unreachable") return "border-dashed border-foreground/35";
   return health.expiresInDays === null ? "border-border" : "border-warning/70";
 }
@@ -193,12 +201,15 @@ const ROUTE_STYLES: Record<
     dash: "4 4",
     pill: "border-dashed border-destructive/60 text-destructive",
   },
+  offered: { wire: "text-muted-foreground/50", width: 1, dash: "1 4", pill: "border-dotted" },
 };
 
-export function routeKindLabel(kind: ConnectionRouteKind, gt: GT): string {
+function routeKindLabel(kind: ConnectionRouteKind, gt: GT): string {
   switch (kind) {
+    case "relay":
+      return "T3 Connect";
     case "loopback":
-      return gt`Local`;
+      return gt`This device`;
     case "lan":
       return "LAN";
     case "tailnet":
@@ -226,15 +237,41 @@ function routeStateLabel(state: FleetRouteState, gt: GT): string {
       return gt`Not in use`;
     case "refused":
       return gt`Sign-in refused`;
+    case "offered":
+      return gt`Not added`;
   }
 }
 
-/** The fleet as this app knows it: saved environments, their routes and the links they list. */
-export function useFleetGraph() {
+/** Asks T3 Connect for the account's machines once, as the list's own rows do on mount. */
+function useConnectMachines() {
+  const gt = useGT();
+  const m = useMessages();
+  const discovery = useRelayEnvironmentDiscovery();
+  const refresh = useAtomCommand(relayEnvironmentDiscovery.refresh, { reportFailure: false });
+  const discoverIfUnasked = useEffectEvent(() => {
+    if (hasCloudPublicConfig() && !discovery.listed && !discovery.refreshing) void refresh();
+  });
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- one T3 Connect listing when the map mounts, the request the list makes on mount
+  useEffect(() => {
+    discoverIfUnasked();
+  }, []);
+  const machines = useRetainedRelayEnvironments();
+  // A failed listing is not an account with no machines: say so, with a way to ask again.
+  const message = discovery.refreshing
+    ? null
+    : discovery.offline && !discovery.listed
+      ? gt`You appear to be offline.`
+      : thrownErrorMessage(Option.getOrNull(discovery.error), m);
+  return {
+    machines,
+    problem: message === null ? null : { message, retry: () => void refresh() },
+  };
+}
+
+function useFleetGraph() {
   const gt = useGT();
   const m = useMessages();
   const { environments } = useEnvironments();
-  const hostEnvironmentId = useAtomValue(hostEnvironmentIdAtom);
   const hosts = usePeerLinkHosts();
   const nowMinute = useNowMinute();
   const hostsKey = environmentIdsKey(hosts.map((host) => host.environmentId));
@@ -258,10 +295,12 @@ export function useFleetGraph() {
     ),
   );
   const writable = useEnvironmentsWithScope(environments, AuthAccessWriteScope);
+  const { machines: connect, problem: connectProblem } = useConnectMachines();
   const machines = linkableMachines({
     environments,
     threadEnvironmentId: null,
     links: [],
+    connect,
   });
   const machineById = new Map(machines.map((machine) => [machine.environmentId, machine]));
   const listByHost = new Map(hosts.map((host, index) => [host.environmentId, lists[index]]));
@@ -299,14 +338,20 @@ export function useFleetGraph() {
               : { state: "loading" },
     };
   });
-  const clientHostId = clientHostEnvironmentId(environments, hostEnvironmentId, isElectron);
   const graph = buildFleetGraph({
     clientLabel: isElectron ? gt`This device` : gt`This browser`,
-    clientHostEnvironmentId: clientHostId,
     environments: inputs,
+    connectMachines: machines
+      .filter((machine) => machine.connectOnly)
+      .map((machine) => ({
+        environmentId: machine.environmentId,
+        label: machine.label,
+        machine: machine.machine,
+        availability: connect.get(machine.environmentId)?.availability ?? "checking",
+      })),
     now: DateTime.makeUnsafe(nowMinute),
   });
-  return { graph, environments };
+  return { graph, environments, connectProblem };
 }
 
 /**
@@ -328,31 +373,10 @@ function useFleetLayout(
   return next;
 }
 
-/** What the link dialog opens with for an offer from the map, or for no machine named. */
-export function linkDialogPrefill(
-  offer: Extract<FleetLinkOffer, { kind: "link" }> | null,
-): LinkEnvironmentPrefill {
-  return offer === null
-    ? { choice: null }
-    : offer.target.kind === "machine"
-      ? { choice: offer.target.environmentId }
-      : {
-          choice: ANOTHER_ADDRESS,
-          address: offer.target.addresses[0] ?? "",
-          ...(offer.target.addresses.length > 1
-            ? { alternateAddresses: offer.target.addresses.slice(1) }
-            : {}),
-          ...(offer.target.saved ? { saved: true } : {}),
-          ...(offer.target.expected ? { expected: offer.target.expected } : {}),
-          ...(offer.target.through ? { through: offer.target.through } : {}),
-        };
-}
-
 interface LinkRequest {
   readonly serial: number;
   readonly environmentId: EnvironmentId;
   readonly prefill: LinkEnvironmentPrefill;
-  readonly reconnect?: PeerLinkSummary;
   readonly open: boolean;
 }
 
@@ -373,24 +397,15 @@ type CodeOnlyDrop = Extract<FleetLinkAction, { kind: "code-only" }>;
  * Selecting a machine shows the controls the list has for it.
  */
 export function EnvironmentsMap(
-  props: Pick<FleetDetailsProps, "renderSavedEnvironment" | "onAddEnvironment"> & {
-    readonly footerId?: string | undefined;
-    /**
-     * Set once home machines are chosen: only these environments are offered as the source of
-     * a link, so a worker is never asked to link back. Unset keeps every environment's offer.
-     */
-    readonly linkSources?: ReadonlySet<EnvironmentId> | null | undefined;
-  },
+  props: Pick<
+    FleetDetailsProps,
+    "renderSavedEnvironment" | "renderConnectMachine" | "onAddEnvironment"
+  > & { readonly footerId?: string },
 ) {
-  const { linkSources, ...detailsProps } = props;
-  const { graph, environments } = useFleetGraph();
-  const mayLinkFrom = (nodeId: string) => {
-    if (linkSources == null) return true;
-    const node = graph.nodes.find((entry) => entry.id === nodeId);
-    return node?.kind === "environment" && linkSources.has(node.environmentId);
-  };
+  const { graph, environments, connectProblem } = useFleetGraph();
   const [expanded, setExpanded] = useState(NO_STACKS);
   const stacks = fleetStacks(graph, expanded);
+  const key = fleetShapeKey(graph, stacks);
   const [picked, setPicked] = useState<FleetFocus | null>(null);
   // Machines ticked for a batch link: apart from `picked`, which is what the details show.
   const [ticked, setTicked] = useState(NO_SELECTION);
@@ -443,19 +458,30 @@ export function EnvironmentsMap(
       serial: (current?.serial ?? 0) + 1,
       environmentId,
       open: true,
-      prefill: linkDialogPrefill(offer),
-      ...(offer?.reconnect ? { reconnect: offer.reconnect } : {}),
+      prefill:
+        offer === null
+          ? { choice: null }
+          : offer.target.kind === "machine"
+            ? { choice: offer.target.environmentId }
+            : {
+                choice: ANOTHER_ADDRESS,
+                address: offer.target.addresses[0] ?? "",
+                ...(offer.target.addresses.length > 1
+                  ? { alternateAddresses: offer.target.addresses.slice(1) }
+                  : {}),
+                ...(offer.target.saved ? { saved: true } : {}),
+                ...(offer.target.expected ? { expected: offer.target.expected } : {}),
+                ...(offer.target.through ? { through: offer.target.through } : {}),
+              },
     }));
   };
   /** One link from `sourceId` to `targetId`, whatever is selected. */
   const requestOneLink = (sourceId: string, targetId: string) => {
-    if (!mayLinkFrom(sourceId)) return;
     const offer = fleetLinkOffer(graph, sourceId, targetId);
     if (offer.kind === "link") openLinkDialog(offer.sourceEnvironmentId, offer);
   };
   // One way in for every gesture: the handle, a drop, the details and the toolbar.
   const requestLink = (sourceId: string, targetId: string | null) => {
-    if (!mayLinkFrom(sourceId)) return;
     const action = fleetLinkAction(graph, stacks, selected, sourceId, targetId);
     if (action === null) return;
     if (action.kind === "code-only") {
@@ -478,7 +504,6 @@ export function EnvironmentsMap(
   const requestBatch = (sourceId: string) => {
     const source = graph.nodes.find((node) => node.id === sourceId);
     if (source?.kind !== "environment" || source.linking !== "ready") return;
-    if (!mayLinkFrom(sourceId)) return;
     const action = fleetLinkAction(graph, stacks, selected, sourceId, null);
     setDropped(null);
     setBatchRequest((current) => ({
@@ -498,6 +523,7 @@ export function EnvironmentsMap(
       <FleetCanvas
         graph={graph}
         stacks={stacks}
+        shapeKey={key}
         environments={environments}
         selection={selection}
         selected={selected}
@@ -514,15 +540,14 @@ export function EnvironmentsMap(
           setPicked({ kind: "stack", id: stackId });
           setFound(memberId);
         }}
-        linkSources={linkSources ?? null}
       />
       <SettingsSearchTarget id={props.footerId}>
         <FleetDetails
-          {...detailsProps}
-          mayLinkFrom={linkSources == null ? undefined : mayLinkFrom}
+          {...props}
           graph={graph}
           stacks={stacks}
           environments={environments}
+          connectProblem={connectProblem}
           selection={selection}
           found={found}
           onSelect={select}
@@ -537,7 +562,6 @@ export function EnvironmentsMap(
           environmentId={linkRequest.environmentId}
           open={linkRequest.open}
           prefill={linkRequest.prefill}
-          {...(linkRequest.reconnect ? { reconnect: linkRequest.reconnect } : {})}
           onOpenChange={(open) =>
             setLinkRequest((current) => (current === null ? null : { ...current, open }))
           }
@@ -571,11 +595,11 @@ interface FleetSceneProps {
   readonly onTick: (ids: ReadonlyArray<string>, mode: "toggle" | "add") => void;
   readonly onLink: (sourceId: string, targetId: string | null) => void;
   readonly onToggleStack: (stackId: string) => void;
-  /** The environments offered as a link's source; null offers every one that can link. */
-  readonly linkSources?: ReadonlySet<EnvironmentId> | null;
 }
 
 interface FleetCanvasProps extends Omit<FleetSceneProps, "layout"> {
+  /** The graph's shape. The canvas lays it out at its own width. */
+  readonly shapeKey: string;
   readonly onClearTicked: () => void;
   readonly onLinkSeveral: (sourceId: string) => void;
   readonly dropped: CodeOnlyDrop | null;
@@ -585,7 +609,8 @@ interface FleetCanvasProps extends Omit<FleetSceneProps, "layout"> {
   readonly onFind: (stackId: string, memberId: string) => void;
 }
 
-export function FleetCanvas({
+function FleetCanvas({
+  shapeKey: graphKey,
   onClearTicked,
   onLinkSeveral,
   dropped,
@@ -598,9 +623,7 @@ export function FleetCanvas({
   const { graph, stacks, selection, selected, onSelect, onTick } = scene;
   const [canvas, setCanvas] = useState<HTMLDivElement | null>(null);
   const [width, setWidth] = useState<number | null>(null);
-  const drawing = fleetMapProjection(graph, selection);
-  const graphKey = fleetShapeKey(drawing, stacks);
-  const { key: layoutKey, layout } = useFleetLayout(drawing, stacks, graphKey, width);
+  const { key: layoutKey, layout } = useFleetLayout(graph, stacks, graphKey, width);
   const [query, setQuery] = useState("");
   // A held view lasts while the map keeps its shape, whatever the width; otherwise it fits itself.
   const [manual, setManual] = useState<FleetHeldView | null>(null);
@@ -611,6 +634,7 @@ export function FleetCanvas({
   const [box, setBox] = useState<FleetRect | null>(null);
   const drag = useRef<{
     readonly pointerId: number;
+    readonly pointerType: string;
     readonly key: string;
     readonly mode: "pan" | "box";
     readonly x: number;
@@ -779,6 +803,7 @@ export function FleetCanvas({
     const bounds = event.currentTarget.getBoundingClientRect();
     drag.current = {
       pointerId: event.pointerId,
+      pointerType: event.pointerType,
       key: layoutKey,
       mode: event.shiftKey ? "box" : "pan",
       x: event.clientX,
@@ -798,7 +823,7 @@ export function FleetCanvas({
   });
   const onPointerMove = (event: PointerEvent<HTMLDivElement>) => {
     const current = drag.current;
-    if (current === null || current.pointerId !== event.pointerId) return;
+    if (current === null || !isPressMove(current, event)) return;
     // The map was laid out again mid-drag, so the origin belongs to a view that is gone.
     if (current.key !== layoutKey) {
       drag.current = null;
@@ -856,10 +881,7 @@ export function FleetCanvas({
   };
 
   const sources = graph.nodes.filter(
-    (node): node is FleetEnvironmentNode =>
-      node.kind === "environment" &&
-      node.linking === "ready" &&
-      (scene.linkSources == null || scene.linkSources.has(node.environmentId)),
+    (node): node is FleetEnvironmentNode => node.kind === "environment" && node.linking === "ready",
   );
   // The environment in the details is the one the user means; a lone one needs no asking.
   const source =
@@ -1051,10 +1073,7 @@ export function FleetCanvas({
       </div>
       {/* Below the canvas, not over it: nothing on the map can end up under the controls. */}
       <div className="flex items-center justify-between gap-3 bg-background/50 px-3 py-1">
-        <FleetLegend
-          twoWay={fleetTwoWayLinks(drawing).size > 0}
-          refused={drawing.edges.some((edge) => isRouteEdge(edge) && edge.state === "refused")}
-        />
+        <FleetLegend twoWay={fleetTwoWayLinks(graph).size > 0} />
         <div className="flex shrink-0 items-center gap-1 rounded-lg border border-border/60 bg-popover/90 p-0.5 shadow-xs/5">
           <Button
             size="icon-xs"
@@ -1088,7 +1107,7 @@ export function FleetCanvas({
 }
 
 /** How the two families of line are read: routes by state, links by weight. */
-function FleetLegend({ twoWay, refused }: { readonly twoWay: boolean; readonly refused: boolean }) {
+function FleetLegend({ twoWay }: { readonly twoWay: boolean }) {
   const gt = useGT();
   const sample = (state: FleetRouteState) => (
     <svg aria-hidden viewBox="0 0 18 4" className={cn("h-1 w-4.5", ROUTE_STYLES[state].wire)}>
@@ -1103,7 +1122,7 @@ function FleetLegend({ twoWay, refused }: { readonly twoWay: boolean; readonly r
   return (
     <ul
       aria-label={gt`How to read the lines`}
-      className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-2xs whitespace-nowrap text-muted-foreground"
+      className="flex min-w-0 items-center gap-x-3 overflow-clip text-2xs whitespace-nowrap text-muted-foreground"
     >
       <li className="flex items-center gap-1.5">
         {sample("in-use")}
@@ -1115,14 +1134,8 @@ function FleetLegend({ twoWay, refused }: { readonly twoWay: boolean; readonly r
       </li>
       <li className="flex items-center gap-1.5">
         {sample("down")}
-        {routeStateLabel("down", gt)}
+        {gt`Offline`}
       </li>
-      {refused ? (
-        <li className="flex items-center gap-1.5 text-destructive">
-          {sample("refused")}
-          {routeStateLabel("refused", gt)}
-        </li>
-      ) : null}
       <li className="flex items-center gap-1.5">
         <svg aria-hidden viewBox="0 0 22 6" className="h-1.5 w-5.5 text-foreground/70">
           <path d="M0 3L22 0.5V5.5Z" fill="currentColor" />
@@ -1183,22 +1196,38 @@ function environmentStatusText(
   if (node.phase !== "connected") return connectionStateText(node, environment, refused, gt);
   switch (node.outgoing) {
     case "loading":
-      return gt`Loading links`;
+      return gt`Loading links…`;
     case "error":
-      return gt`Links failed`;
+      return gt`Links could not be loaded`;
     case "off":
-      return gt`Links off`;
+      return gt`Linked environments is off`;
     case "unknown":
-      return gt`Links hidden`;
+      return gt`Links not readable from here`;
     case "loaded":
       return gt`${plural(
         { count: linkCount },
         {
-          "=0": "No links",
-          one: part`${n} link`,
-          other: part`${n} links`,
+          "=0": "No links out",
+          one: part`${n} link out`,
+          other: part`${n} links out`,
         },
       )}`;
+  }
+}
+
+function connectAvailabilityText(
+  availability: Extract<FleetNode, { kind: "connect" }>["availability"],
+  gt: GT,
+): string {
+  switch (availability) {
+    case "online":
+      return gt`Relay online`;
+    case "offline":
+      return gt`Relay offline`;
+    case "checking":
+      return gt`Checking relay status…`;
+    case "error":
+      return gt`Relay status unavailable`;
   }
 }
 
@@ -1261,7 +1290,7 @@ function CodeOnlyNotice({
         <MenuPopup align="end">
           {machines.map((machine) => (
             <MenuItem key={machine.id} onClick={() => onLinkOne(dropped.sourceId, machine.id)}>
-              {machine.label}
+              <span dir={textDirection(machine.label)}>{machine.label}</span>
             </MenuItem>
           ))}
         </MenuPopup>
@@ -1296,7 +1325,6 @@ function actionText(action: FleetLinkAction | null, target: string, gt: GT): str
   }
   const { offer } = action;
   if (offer === null) return gt`Cannot link to this`;
-  if (offer.reconnect) return gt`Reconnect to ${{ target }}`;
   if (offer.path === "code-less") {
     return offer.renews ? gt`Renew link to ${{ target }}` : gt`Link to ${{ target }}`;
   }
@@ -1318,6 +1346,8 @@ function foldGroupLabel(group: FleetFoldGroup, gt: GT): string {
       return gt({
         context: "environments running a version this app cannot talk to",
       })`Need an update`;
+    case "not-added":
+      return gt`Not added`;
   }
 }
 
@@ -1347,7 +1377,6 @@ const FleetScene = memo(function FleetScene({
   onLink,
   onToggleStack,
   onReveal,
-  linkSources,
 }: FleetSceneProps & {
   /** Machines a search names; the rest step back. Null when nothing is searched for. */
   readonly matches: ReadonlySet<string> | null;
@@ -1360,6 +1389,7 @@ const FleetScene = memo(function FleetScene({
   const [linkDrag, setLinkDrag] = useState<LinkDrag | null>(null);
   const handleDrag = useRef<{
     readonly pointerId: number;
+    readonly pointerType: string;
     readonly x: number;
     readonly y: number;
     moved: boolean;
@@ -1521,6 +1551,7 @@ const FleetScene = memo(function FleetScene({
       swallowClick.current = false;
       handleDrag.current = {
         pointerId: event.pointerId,
+        pointerType: event.pointerType,
         x: event.clientX,
         y: event.clientY,
         moved: false,
@@ -1529,7 +1560,7 @@ const FleetScene = memo(function FleetScene({
     },
     onPointerMove: (event: PointerEvent<HTMLButtonElement>) => {
       const current = handleDrag.current;
-      if (current === null || current.pointerId !== event.pointerId) return;
+      if (current === null || !isPressMove(current, event)) return;
       if (!current.moved && Math.hypot(event.clientX - current.x, event.clientY - current.y) < 4) {
         return;
       }
@@ -1739,10 +1770,9 @@ const FleetScene = memo(function FleetScene({
               fadeName(!routeLit(edge)),
             )}
           >
-            <SharedTooltipTrigger
-              render={<span className="truncate">{routeKindLabel(edge.routeKind, gt)}</span>}
-              label={`${edge.routeLabel ?? routeKindLabel(edge.routeKind, gt)} · ${routeStateLabel(edge.state, gt)}`}
-            />
+            <span className="truncate">
+              {edge.routeLabel ?? routeKindLabel(edge.routeKind, gt)}
+            </span>
           </span>
         );
       })}
@@ -1752,8 +1782,12 @@ const FleetScene = memo(function FleetScene({
         const target = { kind: "edge", id: edge.id } as const;
         const back = backOf(edge);
         const health = back === undefined ? edge.health : worseLinkHealth(edge.health, back.health);
-        // Access details belong to the focused link, never across neighboring routes.
-        if (!isSelected("edge", edge.id) && !(focus?.kind === "edge" && focus.id === edge.id)) {
+        // With no clear place of its own, the name shows only while its link is the one in focus.
+        if (
+          badge.onDemand &&
+          !isSelected("edge", edge.id) &&
+          !(focus?.kind === "edge" && focus.id === edge.id)
+        ) {
           return null;
         }
         return (
@@ -1804,6 +1838,15 @@ const FleetScene = memo(function FleetScene({
           stack.firstLabel === stack.lastLabel
             ? stack.firstLabel
             : `${stack.firstLabel} … ${stack.lastLabel}`;
+        const rangeLabel =
+          stack.firstLabel === stack.lastLabel ? (
+            <span dir={textDirection(stack.firstLabel)}>{stack.firstLabel}</span>
+          ) : (
+            <>
+              <span dir={textDirection(stack.firstLabel)}>{stack.firstLabel}</span> …{" "}
+              <span dir={textDirection(stack.lastLabel)}>{stack.lastLabel}</span>
+            </>
+          );
         const group = stack.group === null ? null : foldGroupLabel(stack.group, gt);
         const [only] = stack.sources;
         const summary =
@@ -1867,8 +1910,11 @@ const FleetScene = memo(function FleetScene({
             >
               <span className="flex min-h-0 min-w-0 flex-1 flex-col justify-center px-2.5 pr-8">
                 <span className="flex items-center gap-1.5">
-                  <span className="truncate text-xs leading-4 font-semibold text-foreground">
-                    {group ?? range}
+                  <span
+                    dir="auto"
+                    className="truncate text-xs leading-4 font-semibold text-foreground"
+                  >
+                    {group ?? rangeLabel}
                   </span>
                   {group === null ? null : (
                     <span className="shrink-0 rounded-full bg-muted px-1.5 text-2xs leading-4 text-muted-foreground tabular-nums forced-colors:border">
@@ -1878,7 +1924,7 @@ const FleetScene = memo(function FleetScene({
                 </span>
                 {group !== null ? (
                   <span className="block truncate text-2xs leading-4 text-muted-foreground">
-                    {range}
+                    {rangeLabel}
                   </span>
                 ) : (
                   <span className="flex items-center gap-1.5 text-2xs leading-4 text-muted-foreground">
@@ -1983,11 +2029,13 @@ const FleetScene = memo(function FleetScene({
               {...focusProps(target, rect, node.label)}
               className={cn(
                 nodeClass(node.id),
-                "gap-1.5 rounded-full border border-foreground/25 bg-card px-2 text-foreground hover:border-foreground/50",
+                "gap-2 rounded-full border border-foreground/25 bg-card px-3.5 text-foreground hover:border-foreground/50",
               )}
             >
               <ClientIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
-              <span className="truncate text-xs font-semibold">{node.label}</span>
+              <span className="truncate text-xs font-semibold" dir={textDirection(node.label)}>
+                {node.label}
+              </span>
             </button>
           );
         }
@@ -2000,8 +2048,6 @@ const FleetScene = memo(function FleetScene({
             incoming.length === 1 ? incoming[0] : focused.length === 1 ? focused[0] : undefined;
           const first = shown ?? incoming.toSorted(byTrouble)[0];
           const compact = rect.height < 32;
-          const expiresInDays =
-            first?.health.kind === "reachable" ? first.health.expiresInDays : undefined;
           return (
             <button
               key={node.id}
@@ -2033,6 +2079,7 @@ const FleetScene = memo(function FleetScene({
                     "block truncate",
                     compact ? "text-2xs leading-none" : "text-xs leading-4 font-medium",
                   )}
+                  dir={textDirection(node.label)}
                 >
                   {node.label}
                 </span>
@@ -2040,7 +2087,9 @@ const FleetScene = memo(function FleetScene({
                   <span
                     className={cn(
                       "block truncate text-2xs leading-4",
-                      expiresInDays === null ? "text-muted-foreground" : healthTone(first.health),
+                      first.health.kind === "reachable" && first.health.expiresInDays === null
+                        ? "text-muted-foreground"
+                        : healthTone(first.health),
                     )}
                   >
                     {shown === undefined
@@ -2054,17 +2103,9 @@ const FleetScene = memo(function FleetScene({
                             other: part`${n} links in`,
                           },
                         )}`
-                      : expiresInDays === undefined
-                        ? healthLabel(first.health, gt)
-                        : expiresInDays === null
-                          ? m(accessConfig[first.link.access].label)
-                          : gt`${plural(
-                              { days: expiresInDays },
-                              {
-                                one: part`${n} day left`,
-                                other: part`${n} days left`,
-                              },
-                            )}`}
+                      : first.health.kind === "reachable" && first.health.expiresInDays === null
+                        ? m(accessConfig[first.link.access].label)
+                        : `${m(accessConfig[first.link.access].label)} · ${healthLabel(first.health, gt)}`}
                   </span>
                 )}
               </span>
@@ -2076,7 +2117,10 @@ const FleetScene = memo(function FleetScene({
         }
         if (rect.height < 32) {
           // Inside an open group of environments: its name and state; the details have the rest.
-          const state = connectionStateText(node, environmentById.get(node.id), false, gt);
+          const state =
+            node.kind === "connect"
+              ? connectAvailabilityText(node.availability, gt)
+              : connectionStateText(node, environmentById.get(node.id), false, gt);
           return (
             <button
               key={node.id}
@@ -2096,7 +2140,39 @@ const FleetScene = memo(function FleetScene({
                     : "bg-muted-foreground/40",
                 )}
               />
-              <span className="truncate text-2xs leading-none">{node.label}</span>
+              <span className="truncate text-2xs leading-none" dir={textDirection(node.label)}>
+                {node.label}
+              </span>
+            </button>
+          );
+        }
+        if (node.kind === "connect") {
+          const status = `${gt`Not added`} · ${connectAvailabilityText(node.availability, gt)}`;
+          return (
+            <button
+              key={node.id}
+              {...focusProps(
+                target,
+                rect,
+                gt`${{ label: node.label }}, on your T3 Connect account, not added to this app. ${{ status: connectAvailabilityText(node.availability, gt) }}`,
+              )}
+              className={cn(
+                nodeClass(node.id),
+                "gap-2 rounded-lg border border-dashed border-foreground/30 bg-card/60 px-2.5 hover:border-foreground/55",
+              )}
+            >
+              <CloudIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+              <span className="min-w-0 flex-1">
+                <span
+                  className="block truncate text-xs leading-4 font-semibold text-foreground"
+                  dir={textDirection(node.label)}
+                >
+                  {node.label}
+                </span>
+                <span className="block truncate text-2xs leading-4 text-muted-foreground">
+                  {status}
+                </span>
+              </span>
             </button>
           );
         }
@@ -2157,7 +2233,10 @@ const FleetScene = memo(function FleetScene({
                 />
               </span>
               <span className={cn("min-w-0 flex-1 pr-1.5", dimmed && "opacity-70")}>
-                <span className="line-clamp-2 text-xs leading-4 font-semibold [overflow-wrap:anywhere]">
+                <span
+                  className="line-clamp-2 text-xs leading-4 font-semibold [overflow-wrap:anywhere]"
+                  dir={textDirection(node.label)}
+                >
                   {node.label}
                 </span>
                 <span
@@ -2172,9 +2251,7 @@ const FleetScene = memo(function FleetScene({
                 </span>
               </span>
             </button>
-            {handle !== undefined &&
-            node.linking === "ready" &&
-            (linkSources == null || linkSources.has(node.environmentId)) ? (
+            {handle !== undefined && node.linking === "ready" ? (
               <button
                 type="button"
                 data-fleet-item=""

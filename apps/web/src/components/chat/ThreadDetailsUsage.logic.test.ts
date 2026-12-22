@@ -1,5 +1,4 @@
 import {
-  EnvironmentId,
   ProviderDriverKind,
   ProviderInstanceId,
   type ServerProvider,
@@ -17,9 +16,9 @@ const claude = ProviderDriverKind.make("claudeAgent");
 const codex = ProviderDriverKind.make("codex");
 const instanceId = ProviderInstanceId.make("claudeAgent");
 
-function limitsAt(usedPercent: number, at = checkedAt): ServerProviderUsageLimits {
+function limitsAt(usedPercent: number): ServerProviderUsageLimits {
   return {
-    checkedAt: at,
+    checkedAt,
     windows: [
       {
         id: "five_hour",
@@ -39,7 +38,7 @@ const unsupported: ServerProviderUsageLimits = {
   unavailable: { reason: "unsupported" },
 };
 
-function claudeInstance(usageLimits?: ServerProviderUsageLimits): ServerProvider {
+function claudeInstance(usageLimits: ServerProviderUsageLimits): ServerProvider {
   return {
     instanceId,
     driver: claude,
@@ -57,7 +56,7 @@ function claudeInstance(usageLimits?: ServerProviderUsageLimits): ServerProvider
     models: [],
     slashCommands: [],
     skills: [],
-    ...(usageLimits === undefined ? {} : { usageLimits }),
+    usageLimits,
   };
 }
 
@@ -88,12 +87,18 @@ function hub(
   };
 }
 
-function shownProvider(
-  provider: ServerProvider,
+function shown(
+  own: ServerProviderUsageLimits,
   sources: readonly UsageLimitSourceSnapshot[],
   model: string | null,
 ) {
-  const resolved = resolveThreadDetailsLimits(instanceId, model, [provider], sources, now);
+  const resolved = resolveThreadDetailsLimits(
+    instanceId,
+    model,
+    [claudeInstance(own)],
+    sources,
+    now,
+  );
   if (resolved?.kind !== "pool") return resolved;
   return {
     kind: resolved.kind,
@@ -104,14 +109,6 @@ function shownProvider(
       from: poolSources(window),
     })),
   };
-}
-
-function shown(
-  own: ServerProviderUsageLimits,
-  sources: readonly UsageLimitSourceSnapshot[],
-  model: string | null,
-) {
-  return shownProvider(claudeInstance(own), sources, model);
 }
 
 describe("resolveThreadDetailsLimits", () => {
@@ -126,75 +123,5 @@ describe("resolveThreadDetailsLimits", () => {
       kind: "pool",
       rows: [{ label: "Session", left: 70, accounts: 1, from: { hubs: ["Hub"], signedIn: false } }],
     });
-  });
-
-  it("pools the hub when the native provider has no usage limits snapshot", () => {
-    const sources = [hub("Hub", [{ id: "a.json", limits: limitsAt(25) }])];
-    expect(shownProvider(claudeInstance(), sources, null)).toEqual({
-      kind: "pool",
-      rows: [{ label: "Session", left: 75, accounts: 1, from: { hubs: ["Hub"], signedIn: false } }],
-    });
-  });
-
-  it("uses the newest reading of the thread provider's account across environments", () => {
-    const macId = EnvironmentId.make("mac");
-    const vpsId = EnvironmentId.make("vps");
-    const withEmail = (usageLimits: ServerProviderUsageLimits): ServerProvider => ({
-      ...claudeInstance(usageLimits),
-      auth: { status: "authenticated", email: "same@example.com" },
-    });
-    const local = withEmail(limitsAt(80, "2026-10-30T10:00:00.000Z"));
-    const remote = withEmail(limitsAt(20, "2026-10-30T11:59:00.000Z"));
-    const presentations = new Map([
-      [
-        macId,
-        {
-          entry: { target: { label: "Mac" } },
-          serverConfig: { providers: [local], usageLimitSources: [] },
-        },
-      ],
-      [
-        vpsId,
-        {
-          entry: { target: { label: "VPS" } },
-          serverConfig: { providers: [remote], usageLimitSources: [] },
-        },
-      ],
-    ]);
-    const resolved = resolveThreadDetailsLimits(
-      instanceId,
-      null,
-      [local],
-      [],
-      now,
-      presentations,
-      macId,
-    );
-    expect(resolved?.kind).toBe("instance");
-    if (resolved?.kind !== "instance") return;
-    expect(resolved.limits.checkedAt).toBe("2026-10-30T11:59:00.000Z");
-    expect(resolved.limits.windows[0]?.usedPercent).toBe(20);
-
-    const direct = { ...local, driver: codex, instanceId: ProviderInstanceId.make("codex") };
-    const sibling = { ...remote, driver: codex, instanceId: ProviderInstanceId.make("work") };
-    const accounts = new Map([
-      [
-        macId,
-        {
-          entry: { target: { label: "Mac" } },
-          serverConfig: { providers: [direct, sibling] },
-        },
-      ],
-    ]);
-    const own = resolveThreadDetailsLimits(
-      direct.instanceId,
-      null,
-      [direct, sibling],
-      [],
-      now,
-      accounts,
-      macId,
-    );
-    expect(own).toMatchObject({ kind: "instance", limits: { windows: [{ usedPercent: 80 }] } });
   });
 });

@@ -1,4 +1,4 @@
-import { mFallback, msg } from "gt-i18n";
+import { mSource, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 
 import {
@@ -16,7 +16,7 @@ export interface PromptLinkFormatOptions {
   readonly locale?: string | undefined;
 }
 
-function promptLinkErrorMessage(
+export function promptLinkErrorMessage(
   error: PromptLinkError,
   resolve: M,
   options?: PromptLinkFormatOptions,
@@ -27,21 +27,21 @@ function promptLinkErrorMessage(
         ? PROMPT_LINK_MAX_PROMPT_LENGTH.toLocaleString(options.locale)
         : PROMPT_LINK_MAX_PROMPT_LENGTH.toLocaleString("en-US");
       return resolve(
-        msg`This prompt is longer than ${{ maxLength }} characters, so Tess did not open it.`,
+        msg`This prompt is longer than ${{ maxLength }} characters, so T3 Code did not open it.`,
       );
     }
     case "prompt-only-hidden":
       return resolve(
         msg(
-          "This prompt had only hidden characters, so it may be malicious. Tess did not open it.",
+          "This prompt had only hidden characters, so it may be malicious. T3 Code did not open it.",
         ),
       );
     case "unreadable-pull-request":
-      return resolve(msg("This link names a pull request Tess cannot read."));
+      return resolve(msg("This link names a pull request T3 Code cannot read."));
     case "missing-prompt":
       return resolve(msg("This link has no prompt."));
     case "unreadable-repository":
-      return resolve(msg("This link names a repository Tess cannot read."));
+      return resolve(msg("This link names a repository T3 Code cannot read."));
   }
 }
 
@@ -49,7 +49,7 @@ function promptLinkErrorMessage(
 export function parseNewThreadLink(
   search: string,
   sourceControl: PromptLinkSourceControl,
-  resolve: M = mFallback,
+  resolve: M = mSource,
   options?: PromptLinkFormatOptions,
 ): PromptLinkResult<NewThreadLink> {
   return parseNewThreadLinkWith(search, sourceControl, (error) =>
@@ -60,7 +60,7 @@ export function parseNewThreadLink(
 /** @public */
 export function parseThreadLinkPrompt(
   search: string,
-  resolve: M = mFallback,
+  resolve: M = mSource,
   options?: PromptLinkFormatOptions,
 ): PromptLinkResult<LinkedPrompt | null> {
   return parseThreadLinkPromptWith(search, (error) =>

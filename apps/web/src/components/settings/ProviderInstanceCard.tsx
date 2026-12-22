@@ -1,3 +1,4 @@
+import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 import { Spinner } from "~/components/ui/spinner";
 
 import {
@@ -8,8 +9,8 @@ import {
   DownloadIcon,
   ExternalLinkIcon,
   LayersIcon,
-  MoreVerticalIcon,
   PlusIcon,
+  Trash2Icon,
   XIcon,
   LockIcon,
   LockOpenIcon,
@@ -21,7 +22,6 @@ import { T, useGT, useMessages, Var } from "gt-react";
 import {
   isProviderDriverKind,
   resolveProviderInstanceEnabled,
-  type ProviderCredentialSyncStatusItem,
   type ProviderInstanceConfig,
   type ProviderInstanceEnvironmentVariable,
   type ProviderInstanceId,
@@ -29,7 +29,6 @@ import {
   type EnvironmentId,
   type ProjectId,
   type ProviderDriverKind,
-  type ProviderSignInSource,
   type SecretReference,
   type ServerProvider,
   type ServerProviderModel,
@@ -47,7 +46,6 @@ import { normalizeProviderAccentColor } from "../../providerInstances";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { DraftInput } from "../ui/draft-input";
-import { Menu, MenuItem, MenuPopup, MenuTrigger } from "../ui/menu";
 import { SecretSourceInput, type SecretSource } from "./SecretSourceInput";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/popover";
 import { Switch } from "../ui/switch";
@@ -61,7 +59,6 @@ import type {
 } from "@t3tools/provider-core/client";
 import {
   deriveProviderSettingsFields,
-  providerInlineControlRowClassName,
   ProviderSettingsForm,
   reconcileRowsDraft,
   seedRowsDraft,
@@ -76,9 +73,6 @@ import { SettingResetButton, SettingsRow, SettingsSection } from "./settingsLayo
 import { AcpSessionManagementSection } from "./AcpSessionManagementSection";
 import { FoldedSettingsSection } from "./FoldedSettingsSection";
 import { readCodexSetupMode } from "./CodexSetupSection.logic";
-import { providerOverviewLabel } from "./providerOverview.logic";
-import { ProviderReceivingRow } from "./ProviderReceivingRow";
-import { resolveProviderSyncCopy } from "./providerSharing";
 import {
   type CustomModelSave,
   customModelsKey,
@@ -392,6 +386,7 @@ function ProviderEnvironmentFieldRow(props: {
         <div className="flex w-full min-w-0 items-center gap-2 @min-[32rem]/settings-row:w-56">
           {props.field.sensitive === false ? (
             <DraftInput
+              dir="ltr"
               id={inputId}
               size="sm"
               className="min-w-0 flex-1"
@@ -783,8 +778,6 @@ interface ProviderInstanceCardProps {
   readonly onDelete?: (() => void) | undefined;
   readonly headerAction?: ReactNode | undefined;
   readonly setup?: ReactNode;
-  /** The setup section already names the signed-in account, so the status row leaves it out. */
-  readonly setupShowsAccount?: boolean | undefined;
   readonly runtime?: ReactNode;
   readonly hiddenModels: ReadonlyArray<string>;
   readonly favoriteModels: ReadonlyArray<string>;
@@ -798,15 +791,9 @@ interface ProviderInstanceCardProps {
   readonly onModelOrderChange: (next: ReadonlyArray<string>) => void;
   readonly onRunUpdate?: (() => void) | undefined;
   readonly onInstallRecommended?: (() => void) | undefined;
-  readonly receivingSource?: ProviderSignInSource | undefined;
-  readonly credentialSyncStatus?: ProviderCredentialSyncStatusItem | undefined;
-  readonly onRemoveFromLinkedMachines?: (() => void) | undefined;
-  readonly onSyncToLinkedMachinesEnabled?: (() => void) | undefined;
   readonly isUpdating?: boolean | undefined;
   readonly onAcceptUrlAuth?: ((action: AcpRegistryUrlAuthAction) => void) | undefined;
   readonly environmentId?: EnvironmentId | undefined;
-  /** Names the machine in remove copy, so no one mistakes it for every machine. */
-  readonly environmentLabel?: string | undefined;
   readonly secretSources?: ReadonlyArray<SecretSource>;
   readonly projectOverride?: ProjectOverrideControl | undefined;
   readonly acpProjects?:
@@ -865,7 +852,6 @@ export function ProviderInstanceCard({
   onDelete,
   headerAction,
   setup,
-  setupShowsAccount,
   runtime,
   hiddenModels,
   favoriteModels,
@@ -876,14 +862,9 @@ export function ProviderInstanceCard({
   onModelOrderChange,
   onRunUpdate,
   onInstallRecommended,
-  credentialSyncStatus,
-  receivingSource,
-  onRemoveFromLinkedMachines,
-  onSyncToLinkedMachinesEnabled,
   isUpdating = false,
   onAcceptUrlAuth,
   environmentId,
-  environmentLabel,
   acpProjects = EMPTY_ACP_PROJECTS,
   secretSources = NO_SECRET_SOURCES,
   projectOverride,
@@ -894,15 +875,12 @@ export function ProviderInstanceCard({
   const effectiveProvider = liveProvider && { ...liveProvider, enabled };
   const compatibility = enabled ? liveProvider?.compatibilityAdvisory : undefined;
   const statusKey = enabled ? getProviderStatusKey(effectiveProvider) : "disabled";
-  // Decided once per open card, so a provider turning ready mid-edit does not fold the fields away.
-  const [foldRuntime] = useState(() => statusKey === "ready" && driverOption !== undefined);
   const statusStyle = PROVIDER_STATUS_STYLES[statusKey];
   const summary = enabled
     ? getProviderSummary(effectiveProvider, m)
     : { headline: gt({ context: "provider status" })`Disabled`, detail: null };
   const authEmail = liveProvider?.auth.email?.trim();
   const isAuthenticated = enabled && liveProvider?.auth.status === "authenticated";
-  const [initiallySignedIn] = useState(() => statusKey === "ready" && isAuthenticated);
   const authLabel =
     enabled && liveProvider?.auth.status === "authenticated"
       ? (providerAuthLabel(liveProvider.auth, m) ?? null)
@@ -945,19 +923,16 @@ export function ProviderInstanceCard({
     compatibility !== undefined &&
     compatibility.status !== "supported" &&
     compatibility.status !== "unknown";
-  const alertAdvisory =
-    hasCompatibilityWarning || isReinstall || versionAdvisory?.emphasis === "strong";
-  const VersionAdvisoryIcon = alertAdvisory ? AlertTriangleIcon : ArrowUpCircleIcon;
+  const VersionAdvisoryIcon =
+    hasCompatibilityWarning || isReinstall ? AlertTriangleIcon : ArrowUpCircleIcon;
   const onRunVersionAction = readOnly
     ? undefined
     : versionAdvisory?.targetVersion
       ? onInstallRecommended
       : onRunUpdate;
   const urlAuthAction = liveProvider?.auth.action;
-  // Display only: the rename field below still edits the stored name.
-  const displayName = providerOverviewLabel(
-    instance.displayName?.trim() || driverOption?.label || String(instance.driver),
-  );
+  const displayName =
+    instance.displayName?.trim() || driverOption?.label || String(instance.driver);
   const accentColor = normalizeProviderAccentColor(instance.accentColor);
   const managedPolicy = useManagedPolicy(environmentId);
   const instanceLocks = managedInstanceLocks(managedPolicy, instance.driver, m);
@@ -980,7 +955,7 @@ export function ProviderInstanceCard({
         stackedThreadToast({
           type: "error",
           title: gt`Could not copy ${{ provider: providerName }} update command`,
-          description: error.message,
+          description: thrownErrorMessage(error, m) ?? error.message,
         }),
       );
     },
@@ -1026,65 +1001,14 @@ export function ProviderInstanceCard({
       projectOverride.onChange(value);
       return;
     }
-    onUpdate({
-      ...instance,
-      enabled: value,
-      ...(value && instance.usageAccess === undefined ? { usageAccess: "allowed" } : {}),
-    });
+    onUpdate({ ...instance, enabled: value });
   };
 
-  const readsUsage =
-    instance.driver === "nexus" ||
-    Object.values(PROVIDER_PRESENTATION).some(
-      (presentation) => presentation.driverKind === instance.driver,
-    );
+  const readsUsage = Object.values(PROVIDER_PRESENTATION).some(
+    (presentation) => presentation.driverKind === instance.driver,
+  );
   const updateUsageAccess = (allowed: boolean) =>
     onUpdate({ ...instance, usageAccess: allowed ? "allowed" : "denied" });
-  const needsQoderToken =
-    instance.driver === "qoder" &&
-    !instance.environment?.some((variable) => variable.name === "QODER_PERSONAL_ACCESS_TOKEN");
-  const qoderSharingNote = gt`Only a Qoder personal access token can be shared. A CLI sign-in stays on this machine.`;
-  const updateSyncToLinkedMachines = async (share: boolean) => {
-    const saved = await onUpdate({ ...instance, syncToLinkedMachines: share });
-    if (!saved || !share) return saved;
-    if (needsQoderToken && enabled) {
-      toastManager.add({
-        type: "info",
-        title: gt`Account sharing saved`,
-        description: qoderSharingNote,
-      });
-    } else if (!isAuthenticated) {
-      toastManager.add({
-        type: "info",
-        title: gt`Account sharing saved`,
-        description: !enabled
-          ? gt`Turn on ${{ provider: displayName }} to start sharing its sign-in.`
-          : liveProvider?.installed === false
-            ? gt`Install ${{ provider: displayName }} on this machine, then sign in.`
-            : liveProvider?.auth.status === "unauthenticated"
-              ? gt`Sign in to ${{ provider: displayName }} on this machine to start sharing.`
-              : gt`Check your ${{ provider: displayName }} sign-in on this machine, then try again.`,
-      });
-    } else {
-      onSyncToLinkedMachinesEnabled?.();
-    }
-    return saved;
-  };
-  const syncCopy = resolveProviderSyncCopy({
-    driver: instance.driver,
-    syncToLinkedMachines: instance.syncToLinkedMachines,
-    syncStatus: credentialSyncStatus,
-  });
-  const syncDescription =
-    syncCopy.kind === "signInHere"
-      ? (syncCopy.reason ?? gt`Needs local sign-in on this machine.`)
-      : syncCopy.kind === "localOnly"
-        ? gt`This sign-in stays on this machine. Turn on sharing to send it to approved machines.`
-        : syncCopy.kind === "noFullAccess"
-          ? gt`No linked machine has full access. This sign-in stays here.`
-          : syncCopy.kind === "syncedFrom"
-            ? gt`Synced from ${{ machine: syncCopy.sourceLabel }}. Only machines approved in Provider sign-ins can receive changes.`
-            : gt`Only machines you approve in Provider sign-ins can receive this account.`;
 
   const updateAccentColor = (value: string) => {
     const normalized = normalizeProviderAccentColor(value);
@@ -1115,10 +1039,6 @@ export function ProviderInstanceCard({
     );
   };
   const environmentFields = driverOption?.environmentFields ?? [];
-  const foldSignIn =
-    initiallySignedIn &&
-    isAuthenticated &&
-    environmentFields.every((field) => field.sensitive !== false);
   const environmentFieldNames = new Set(environmentFields.map((field) => field.name));
   const genericEnvironment = providerEnvironmentWithoutNames(
     instance.environment,
@@ -1161,9 +1081,9 @@ export function ProviderInstanceCard({
           : (readConfigString(instance.config, "registryIconUrl") ?? undefined)
       }
       showBadge={Boolean(accentColor)}
-      className="size-5"
+      className="h-5 min-w-5"
+      size="compact"
       iconClassName="size-4 text-foreground/80"
-      badgeClassName="right-[-0.125rem] bottom-[-0.125rem] h-3 min-w-3 px-0.5 text-5xs"
     />
   );
 
@@ -1188,44 +1108,31 @@ export function ProviderInstanceCard({
         ? gt`Unsupported`
         : gt`Limited support`
     : summary.detail;
-  const hasSignInAction =
-    enabled &&
-    !readOnly &&
-    liveProvider?.installed &&
-    liveProvider.auth.status === "unauthenticated" &&
-    (liveProvider.setup?.canAuthenticate ||
-      (setup && !instance.environment?.some((entry) => environmentFieldNames.has(entry.name)))) &&
-    !hasCompatibilityWarning;
-  const editorStatusTitle = (
-    <span className="flex min-w-0 items-center gap-2">
-      <span className={cn("size-2 shrink-0 rounded-full", statusStyle.dot)} aria-hidden />
-      <span className="min-w-0 [overflow-wrap:anywhere]">
-        {!enabled
-          ? gt`Turned off`
-          : hasSignInAction
-            ? gt`Not signed in`
-            : statusKey === "ready" && isAuthenticated && authEmail
-              ? gt`Ready`
-              : summary.headline}
-      </span>
-    </span>
-  );
-  const editorStatusDetailNode =
-    isAuthenticated && authEmail && setupShowsAccount ? (
-      [authLabel, inlineStatusDetail].filter(Boolean).join(" · ")
-    ) : isAuthenticated && authEmail ? (
+  const editorStatusNode =
+    isAuthenticated && authEmail ? (
       <>
-        <T>
-          Authenticated as{" "}
-          <Var>
-            <ProviderAuthEmail email={authEmail} />
-          </Var>
-        </T>
-        {authLabel ? ` · ${authLabel}` : null}
-        {inlineStatusDetail ? ` · ${inlineStatusDetail}` : null}
+        {needsAttention ? statusDotNode : null}
+        <span className="min-w-0 max-w-full">
+          <T>
+            Authenticated as{" "}
+            <Var>
+              <ProviderAuthEmail email={authEmail} />
+            </Var>
+          </T>
+        </span>
+        {authLabel ? <span>· {authLabel}</span> : null}
+        {inlineStatusDetail ? (
+          <span className="min-w-0 [overflow-wrap:anywhere]">· {inlineStatusDetail}</span>
+        ) : null}
       </>
     ) : (
-      inlineStatusDetail
+      <>
+        {statusDotNode}
+        <span>{summary.headline}</span>
+        {inlineStatusDetail ? (
+          <span className="min-w-0 [overflow-wrap:anywhere]">· {inlineStatusDetail}</span>
+        ) : null}
+      </>
     );
   const versionAdvisoryNode = versionAdvisory ? (
     <Popover>
@@ -1244,7 +1151,10 @@ export function ProviderInstanceCard({
                   <Spinner tone="muted" {...(mode === "list" ? { size: "sm" as const } : {})} />
                 ) : (
                   <VersionAdvisoryIcon
-                    className={cn(mode === "list" && "size-3.5", alertAdvisory && "text-warning")}
+                    className={cn(
+                      mode === "list" && "size-3.5",
+                      (hasCompatibilityWarning || isReinstall) && "text-warning",
+                    )}
                   />
                 )}
               </Button>
@@ -1269,34 +1179,15 @@ export function ProviderInstanceCard({
             </p>
           </div>
           {onRunVersionAction ? (
-            <Button
-              type="button"
-              size="xs"
-              variant="outline"
-              className="w-full"
-              disabled={isUpdating}
-              onClick={onRunVersionAction}
-            >
-              {isUpdating ? <Spinner /> : <DownloadIcon />}
-              {isUpdating
-                ? gt`Updating`
-                : versionAdvisory.targetVersion
-                  ? gt`Install ${{ version: getProviderVersionLabel(versionAdvisory.targetVersion) }}`
-                  : isReinstall
-                    ? gt`Reinstall`
-                    : gt`Update now`}
-            </Button>
-          ) : null}
-          {updateProgress || updateProblem ? (
-            <p
-              aria-live="polite"
-              className={cn(
-                "text-xs leading-snug [overflow-wrap:anywhere]",
-                updateProblem ? "text-warning" : "text-muted-foreground",
-              )}
-            >
-              {updateProgress ?? updateProblem}
-            </p>
+            <ProviderVersionUpdateAction
+              advisory={versionAdvisory}
+              isReinstall={isReinstall}
+              isUpdating={isUpdating}
+              progress={updateProgress}
+              problem={updateProblem}
+              stretch
+              onRun={onRunVersionAction}
+            />
           ) : null}
           {onRunVersionAction && updateCommand ? (
             <div className="flex items-center gap-2 text-3xs font-medium uppercase tracking-wider text-muted-foreground">
@@ -1335,38 +1226,6 @@ export function ProviderInstanceCard({
       </PopoverPopup>
     </Popover>
   ) : null;
-
-  const enabledControl = (
-    <>
-      {projectOverride?.value !== undefined ? (
-        <span className="flex items-center">
-          <ProjectOverrideInheritance
-            projectEnabled={projectOverride.value}
-            deviceEnabled={resolveProviderInstanceEnabled(instance)}
-          />
-          <SettingResetButton
-            ariaLabel={gt`Reset ${{ provider: displayName }} enablement to default`}
-            tooltip={gt`Reset to the device setting`}
-            disabled={readOnly || !canWriteSettings}
-            onClick={projectOverride.onReset}
-          />
-        </span>
-      ) : null}
-      {/* The policy refuses switching it on; switching it off stays the user's call. */}
-      <ManagedControl reason={enabled ? undefined : managedDriverReason}>
-        <Switch
-          checked={enabled}
-          disabled={
-            instance.driver === "grok" ||
-            readOnly ||
-            (projectOverride !== undefined && !canWriteSettings)
-          }
-          onCheckedChange={(checked) => updateEnabled(Boolean(checked))}
-          aria-label={gt`Enable ${{ provider: displayName }}`}
-        />
-      </ManagedControl>
-    </>
-  );
 
   if (mode === "list") {
     return (
@@ -1429,18 +1288,38 @@ export function ProviderInstanceCard({
           </span>
         </div>
         <span className="pointer-events-none relative flex h-5 shrink-0 items-center gap-1 *:pointer-events-auto">
-          {enabledControl}
+          {projectOverride?.value !== undefined ? (
+            <span className="flex items-center">
+              <ProjectOverrideInheritance
+                projectEnabled={projectOverride.value}
+                deviceEnabled={resolveProviderInstanceEnabled(instance)}
+              />
+              <SettingResetButton
+                ariaLabel={gt`Reset ${{ provider: displayName }} enablement to default`}
+                tooltip={gt`Reset to the device setting`}
+                disabled={readOnly || !canWriteSettings}
+                onClick={projectOverride.onReset}
+              />
+            </span>
+          ) : null}
+          {/* The policy refuses switching it on; switching it off stays the user's call. */}
+          <ManagedControl reason={enabled ? undefined : managedDriverReason}>
+            <Switch
+              checked={enabled}
+              disabled={
+                instance.driver === "grok" ||
+                readOnly ||
+                (projectOverride !== undefined && !canWriteSettings)
+              }
+              onCheckedChange={(checked) => updateEnabled(Boolean(checked))}
+              aria-label={gt`Enable ${{ provider: displayName }}`}
+            />
+          </ManagedControl>
         </span>
       </div>
     );
   }
 
-  const removeCopiesAvailable =
-    projectOverride === undefined &&
-    !receivingSource &&
-    syncCopy.kind !== "signInHere" &&
-    onRemoveFromLinkedMachines !== undefined &&
-    (credentialSyncStatus?.fullAccessMachines ?? 0) > 0;
   const editorHeaderAction = (
     <div className="flex shrink-0 items-center gap-1.5">
       {driverOption?.badgeLabel ? (
@@ -1457,136 +1336,76 @@ export function ProviderInstanceCard({
         className={cn("inline-flex items-center gap-1 empty:hidden", readOnly && "opacity-50")}
       >
         {titleTailNode}
-        {onDelete || removeCopiesAvailable ? (
-          <Menu>
-            <MenuTrigger
-              render={
-                <Button
-                  type="button"
-                  size="icon-xs"
-                  variant="ghost-muted"
-                  disabled={readOnly}
-                  aria-label={gt`More actions for ${{ provider: displayName }}`}
-                />
-              }
-            >
-              <MoreVerticalIcon />
-            </MenuTrigger>
-            <MenuPopup align="end">
-              {removeCopiesAvailable ? (
-                <MenuItem onClick={onRemoveFromLinkedMachines}>
-                  {gt`Remove copies from linked machines…`}
-                </MenuItem>
-              ) : null}
-              {onDelete ? (
-                <MenuItem variant="destructive" onClick={onDelete}>
-                  {environmentLabel
-                    ? gt`Remove from ${{ machine: environmentLabel }}…`
-                    : gt`Remove this account…`}
-                </MenuItem>
-              ) : null}
-            </MenuPopup>
-          </Menu>
+        {onDelete ? (
+          <Button
+            type="button"
+            size="icon-xs"
+            variant="ghost-destructive"
+            disabled={readOnly}
+            onClick={onDelete}
+            aria-label={gt`Delete instance ${{ instanceId }}`}
+          >
+            <Trash2Icon />
+          </Button>
         ) : null}
       </span>
     </div>
   );
 
-  const canReceive =
-    projectOverride === undefined &&
-    receivingSource !== undefined &&
-    receivingSource.mode !== "off" &&
-    credentialSyncStatus?.support === "synced" &&
-    credentialSyncStatus.syncEnabled &&
-    instance.syncToLinkedMachines !== false &&
-    enabled &&
-    !readOnly &&
-    environmentId &&
-    driverKind;
-  const installFromHome = Boolean(canReceive && liveProvider?.installed === false);
-  const offerHomeFirst =
-    !setupShowsAccount &&
-    (installFromHome || (canReceive && liveProvider?.auth.status === "unauthenticated"));
-  const receivingRow =
-    projectOverride === undefined &&
-    receivingSource &&
-    environmentId &&
-    driverKind &&
-    syncCopy.kind !== "signInHere" ? (
-      <ProviderReceivingRow
-        environmentId={environmentId}
-        instanceId={instanceId}
-        driver={driverKind}
-        provider={displayName}
-        source={receivingSource}
-        allowed={instance.syncToLinkedMachines ?? true}
-        enabled={enabled}
-        install={installFromHome}
-        readOnly={readOnly}
-        save={(checked) => onUpdate({ ...instance, syncToLinkedMachines: checked })}
-      />
-    ) : null;
-  const statusDescription =
-    (hasSignInAction || offerHomeFirst) && summary.detail ? (
-      <details className="text-xs">
-        <summary className="cursor-pointer hover:text-foreground">{gt`Details`}</summary>
-        <div className="mt-1 [overflow-wrap:anywhere]">{summary.detail}</div>
-      </details>
-    ) : editorStatusDetailNode ? (
+  // Provider status gets its own row instead of hanging under the name field.
+  const statusContent = (
+    <>
       <ProviderStatusDiagnostic detail={statusDiagnostic}>
-        <span tabIndex={statusDiagnostic ? 0 : undefined} className="[overflow-wrap:anywhere]">
-          {editorStatusDetailNode}
-        </span>
+        <div
+          tabIndex={statusDiagnostic ? 0 : undefined}
+          className="flex min-w-0 flex-wrap items-baseline gap-x-1.5"
+        >
+          {editorStatusNode}
+        </div>
       </ProviderStatusDiagnostic>
-    ) : undefined;
-  const statusActions =
-    restartNotice ||
-    (versionAdvisory && onRunVersionAction) ||
-    (urlAuthAction && onAcceptUrlAuth) ? (
-      <>
-        {restartNotice ? (
-          <p aria-live="polite" className="text-xs leading-snug [overflow-wrap:anywhere]">
-            {restartNotice}
-          </p>
-        ) : null}
-        {versionAdvisory && onRunVersionAction ? (
-          <div className="flex flex-wrap items-center gap-2 pt-1">
-            <ProviderVersionUpdateAction
-              advisory={versionAdvisory}
-              isReinstall={isReinstall}
-              isUpdating={isUpdating}
-              progress={updateProgress}
-              problem={updateProblem}
-              stretch={false}
-              onRun={onRunVersionAction}
-            />
-          </div>
-        ) : null}
-        {urlAuthAction && onAcceptUrlAuth ? (
-          <div className="grid max-w-xl gap-1.5 pt-1 text-xs">
-            <p>{urlAuthAction.message}</p>
-            <code className="break-all text-2xs">{urlAuthAction.url}</code>
-            <Button
-              render={
-                <a
-                  href={urlAuthAction.url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  onClick={() => onAcceptUrlAuth(urlAuthAction)}
-                />
-              }
-              size="xs"
-              variant="outline"
-              className="w-fit"
-              disabled={readOnly}
-            >
-              <ExternalLinkIcon />
-              <T>Continue authentication</T>
-            </Button>
-          </div>
-        ) : null}
-      </>
-    ) : undefined;
+      {restartNotice ? (
+        <p aria-live="polite" className="text-xs leading-snug [overflow-wrap:anywhere]">
+          {restartNotice}
+        </p>
+      ) : null}
+      {versionAdvisory && onRunVersionAction ? (
+        <div className="flex flex-wrap items-center gap-2 pt-1">
+          <ProviderVersionUpdateAction
+            advisory={versionAdvisory}
+            isReinstall={isReinstall}
+            isUpdating={isUpdating}
+            progress={updateProgress}
+            problem={updateProblem}
+            stretch={false}
+            onRun={onRunVersionAction}
+          />
+        </div>
+      ) : null}
+      {urlAuthAction && onAcceptUrlAuth ? (
+        <div className="grid max-w-xl gap-1.5 pt-1 text-xs">
+          <p>{urlAuthAction.message}</p>
+          <code className="break-all text-2xs">{urlAuthAction.url}</code>
+          <Button
+            render={
+              <a
+                href={urlAuthAction.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={() => onAcceptUrlAuth(urlAuthAction)}
+              />
+            }
+            size="xs"
+            variant="outline"
+            className="w-fit"
+            disabled={readOnly}
+          >
+            <ExternalLinkIcon />
+            <T>Continue authentication</T>
+          </Button>
+        </div>
+      ) : null}
+    </>
+  );
 
   const runtimeFields = driverOption ? (
     <ProviderSettingsForm
@@ -1617,60 +1436,10 @@ export function ProviderInstanceCard({
     />
   );
 
-  const hasRuntimeFields =
-    !driverOption || deriveProviderSettingsFields(driverOption, undefined, m).length > 0;
-  const signInFields =
-    environmentFields.length > 0 ? (
-      <div
-        inert={readOnly}
-        aria-disabled={readOnly || undefined}
-        className={readOnly ? "opacity-50 select-none" : undefined}
-      >
-        {environmentFields.map((field) => (
-          <ProviderEnvironmentFieldRow
-            key={field.name}
-            field={field}
-            variable={readProviderEnvironmentVariable(instance.environment, field.name)}
-            idPrefix={`provider-instance-${instanceId}`}
-            onCommit={updateEnvironmentField}
-            onSecretChange={updateEnvironmentFieldSecret}
-            onRemove={removeEnvironmentField}
-            managedReason={
-              instanceLocks?.wholeEnvironment || instanceLocks?.environmentNames.has(field.name)
-                ? instanceLocks.reason
-                : undefined
-            }
-            secretSources={secretSources}
-            environmentId={environmentId}
-          />
-        ))}
-      </div>
-    ) : null;
   return (
     <>
       <SettingsSection title={displayName} icon={titleIconNode} headerAction={editorHeaderAction}>
-        <SettingsRow
-          className={providerInlineControlRowClassName}
-          title={editorStatusTitle}
-          description={statusDescription}
-          status={statusActions}
-          control={<span className="flex shrink-0 items-center gap-1">{enabledControl}</span>}
-        />
-        {receivingRow}
-        {offerHomeFirst && (setup || signInFields) ? (
-          <details>
-            <summary className="cursor-pointer py-3 text-sm text-muted-foreground hover:text-foreground">
-              {gt`Set up manually`}
-            </summary>
-            {setup}
-            {!foldSignIn ? signInFields : null}
-          </details>
-        ) : (
-          <>
-            {setup}
-            {!foldSignIn ? signInFields : null}
-          </>
-        )}
+        <SettingsRow title={gt`Status`} status={statusContent} />
         <SettingsRow
           title={gt`Display name`}
           control={
@@ -1691,7 +1460,6 @@ export function ProviderInstanceCard({
               <DraftInput
                 id={`provider-instance-${instanceId}-display-name`}
                 aria-label={gt`Display name`}
-                dir="auto"
                 size="sm"
                 className="min-w-0 flex-1 @min-[32rem]/settings-row:w-56"
                 value={instance.displayName ?? ""}
@@ -1704,7 +1472,6 @@ export function ProviderInstanceCard({
         />
         {readsUsage ? (
           <SettingsRow
-            className={providerInlineControlRowClassName}
             title={gt`Usage access`}
             description={<UsageAccessReads driver={instance.driver} />}
             control={
@@ -1717,47 +1484,42 @@ export function ProviderInstanceCard({
             }
           />
         ) : null}
-        {projectOverride !== undefined || receivingRow ? null : (
-          <SettingsRow
-            className={providerInlineControlRowClassName}
-            title={
-              syncCopy.kind === "signInHere"
-                ? gt`Local sign-in`
-                : instance.driver === "qoder"
-                  ? gt`Share access token`
-                  : gt`Share this account`
-            }
-            description={
-              isAuthenticated && syncCopy.kind === "signInHere"
-                ? gt`This provider keeps each machine signed in separately.`
-                : needsQoderToken && syncCopy.kind !== "signInHere" && syncCopy.kind !== "localOnly"
-                  ? qoderSharingNote
-                  : syncDescription
-            }
-            control={
-              syncCopy.kind === "signInHere" ? null : (
-                <Switch
-                  checked={instance.syncToLinkedMachines ?? true}
-                  disabled={readOnly}
-                  onCheckedChange={(checked) => updateSyncToLinkedMachines(Boolean(checked))}
-                  aria-label={gt`Sync ${{ provider: displayName }} sign-in to linked machines`}
-                />
-              )
-            }
-          />
-        )}
       </SettingsSection>
-      {foldSignIn && signInFields ? (
-        <FoldedSettingsSection
-          id={`provider-instance-${instanceId}-signin`}
-          title={gt`Change sign-in`}
-        >
-          {signInFields}
-        </FoldedSettingsSection>
+
+      {setup || environmentFields.length > 0 ? (
+        <SettingsSection title={gt`Setup`}>
+          {setup}
+          {environmentFields.length > 0 ? (
+            <div
+              inert={readOnly}
+              aria-disabled={readOnly || undefined}
+              className={readOnly ? "opacity-50 select-none" : undefined}
+            >
+              {environmentFields.map((field) => (
+                <ProviderEnvironmentFieldRow
+                  key={field.name}
+                  field={field}
+                  variable={readProviderEnvironmentVariable(instance.environment, field.name)}
+                  idPrefix={`provider-instance-${instanceId}`}
+                  onCommit={updateEnvironmentField}
+                  onSecretChange={updateEnvironmentFieldSecret}
+                  onRemove={removeEnvironmentField}
+                  managedReason={
+                    instanceLocks?.wholeEnvironment ||
+                    instanceLocks?.environmentNames.has(field.name)
+                      ? instanceLocks.reason
+                      : undefined
+                  }
+                  secretSources={secretSources}
+                  environmentId={environmentId}
+                />
+              ))}
+            </div>
+          ) : null}
+        </SettingsSection>
       ) : null}
 
-      {(instance.driver === "codex" && readCodexSetupMode(instance.config) === "managed") ||
-      (foldRuntime && hasRuntimeFields) ? (
+      {instance.driver === "codex" && readCodexSetupMode(instance.config) === "managed" ? (
         <div
           inert={readOnly}
           aria-disabled={readOnly || undefined}
@@ -1772,7 +1534,7 @@ export function ProviderInstanceCard({
             {runtime ?? runtimeFields}
           </FoldedSettingsSection>
         </div>
-      ) : hasRuntimeFields ? (
+      ) : !driverOption || deriveProviderSettingsFields(driverOption, undefined, m).length > 0 ? (
         <SettingsSection
           title={gt`Runtime`}
           inert={readOnly}
@@ -1783,43 +1545,30 @@ export function ProviderInstanceCard({
         </SettingsSection>
       ) : null}
 
-      <FoldedSettingsSection
-        key={`${instanceId}:environment`}
-        id={`provider-instance-${instanceId}-environment`}
-        title={gt`Environment variables`}
-        control={
-          genericEnvironment.length > 0 ? (
-            <span className="min-w-0 truncate font-mono text-xs leading-7 text-muted-foreground">
-              {genericEnvironment.map((variable) => variable.name).join(", ")}
-            </span>
-          ) : undefined
-        }
-        headerPlacement="outside"
+      <SettingsSection
+        title={gt`Environment`}
+        inert={readOnly || instanceLocks?.wholeEnvironment}
+        aria-disabled={readOnly || instanceLocks?.wholeEnvironment || undefined}
+        className={readOnly ? "opacity-50 select-none" : undefined}
       >
-        <div
-          inert={readOnly || instanceLocks?.wholeEnvironment}
-          aria-disabled={readOnly || instanceLocks?.wholeEnvironment || undefined}
-          className={readOnly ? "opacity-50 select-none" : undefined}
-        >
-          {instanceLocks?.wholeEnvironment ? (
-            <ManagedNotice>{instanceLocks.reason}</ManagedNotice>
-          ) : null}
-          <div className={instanceLocks?.wholeEnvironment ? "opacity-50" : undefined}>
-            <ProviderEnvironmentSection
-              environment={genericEnvironment}
-              onChange={updateGenericEnvironment}
-              secretSources={secretSources}
-              environmentId={environmentId}
-              managed={
-                instanceLocks && {
-                  names: instanceLocks.environmentNames,
-                  reason: instanceLocks.reason,
-                }
+        {instanceLocks?.wholeEnvironment ? (
+          <ManagedNotice>{instanceLocks.reason}</ManagedNotice>
+        ) : null}
+        <div className={instanceLocks?.wholeEnvironment ? "opacity-50" : undefined}>
+          <ProviderEnvironmentSection
+            environment={genericEnvironment}
+            onChange={updateGenericEnvironment}
+            secretSources={secretSources}
+            environmentId={environmentId}
+            managed={
+              instanceLocks && {
+                names: instanceLocks.environmentNames,
+                reason: instanceLocks.reason,
               }
-            />
-          </div>
+            }
+          />
         </div>
-      </FoldedSettingsSection>
+      </SettingsSection>
       {environmentId !== undefined && liveProvider?.driver === "acpRegistry" ? (
         <AcpSessionManagementSection
           environmentId={environmentId}
@@ -1833,6 +1582,12 @@ export function ProviderInstanceCard({
       {driverOption !== undefined ? (
         <SettingsSection title={gt`Models`}>
           <div className="px-3 py-3 sm:px-4">
+            <p className="mb-3 text-xs text-muted-foreground">
+              <T>
+                Model preferences and custom models are saved on the selected environment and shared
+                across connected devices.
+              </T>
+            </p>
             <ProviderModelsSection
               canManageCustomModels={!readOnly}
               canWritePreferences={canWriteSettings}

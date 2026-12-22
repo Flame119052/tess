@@ -1,10 +1,6 @@
+import type { ModelPreferences } from "@t3tools/contracts/settings";
 import {
-  DEFAULT_CLIENT_SETTINGS,
-  DEFAULT_SERVER_SETTINGS,
-  type ClientSettings,
-  type ModelPreferences,
-} from "@t3tools/contracts/settings";
-import {
+  codexMcpToolApprovalKey,
   DEFAULT_MODEL_BY_PROVIDER,
   DEFAULT_TEXT_GENERATION_MODEL,
   DEFAULT_TEXT_GENERATION_MODEL_BY_PROVIDER,
@@ -12,6 +8,7 @@ import {
   globalIdleCompaction,
   type IdleCompactionMode,
   isProviderAvailable,
+  isProviderCheckoutInvestigationCapable,
   resolveProjectProviderInstanceEnabled,
   resolveTextGenerationSelectionEnabled,
   textGeneratorForSelection,
@@ -27,9 +24,6 @@ import {
   type ServerProvider,
   ServerSettings,
   type ServerSettingsPatch,
-  TESS_MACHINE_OVERRIDE_RESOLUTION_SERVER_SETTING_KEYS,
-  type TessEnvironmentOverrideMutation,
-  type TessEnvironmentOverrides,
   withIdleCompaction,
 } from "@t3tools/contracts";
 import * as Option from "effect/Option";
@@ -146,17 +140,29 @@ export function resolveSourceControlWriterModelSelection(
     : settings.textGenerationModelSelection;
 }
 
+function isReviewGuideTargetUsable(
+  settings: ServerSettings,
+  providers: ReadonlyArray<ServerProvider> | undefined,
+  instanceId: ProviderInstanceId,
+): boolean {
+  const provider = providers?.find((candidate) => candidate.instanceId === instanceId);
+  return (
+    isTextGenerationTargetUsable(settings, providers, instanceId) &&
+    (provider === undefined || isProviderCheckoutInvestigationCapable(provider))
+  );
+}
+
 export function resolveReviewGuideModelSelection(
   settings: ServerSettings,
   providers: ReadonlyArray<ServerProvider> | undefined,
   projectId: ProjectId | null,
 ): ModelSelection {
   const selection = settings.reviewGuideModelSelection;
-  // Text generators cannot investigate a checkout, so they never write review guides.
+  // Text generators and non-investigating agents cannot investigate a checkout read-only.
   return selection &&
     textGeneratorForSelection(settings, selection.instanceId) === undefined &&
     resolveProjectProviderInstanceEnabled(settings, projectId, selection.instanceId) &&
-    isTextGenerationTargetUsable(settings, providers, selection.instanceId)
+    isReviewGuideTargetUsable(settings, providers, selection.instanceId)
     ? selection
     : resolveSourceControlWriterModelSelection(settings, providers, projectId);
 }
@@ -383,34 +389,6 @@ function patchedIdleCompaction(
   return globalIdleCompaction(current) === "off" ? "off" : "onReturn";
 }
 
-const TESS_MACHINE_OVERRIDE_RESOLUTION_KEYS = new Set<string>(
-  TESS_MACHINE_OVERRIDE_RESOLUTION_SERVER_SETTING_KEYS,
-);
-
-export function resolveTessEnvironmentSettings(settings: ServerSettings): ServerSettings {
-  const resolved = { ...settings };
-  const resolvable = TESS_MACHINE_OVERRIDE_RESOLUTION_KEYS;
-  for (const [key, value] of Object.entries(settings.tessEnvironmentOverrides)) {
-    if (!resolvable.has(key) || value === undefined) continue;
-    Object.assign(resolved, { [key]: value });
-  }
-  return resolved;
-}
-
-function applyTessEnvironmentOverrideMutation(
-  current: TessEnvironmentOverrides,
-  mutation: TessEnvironmentOverrideMutation | undefined,
-): TessEnvironmentOverrides {
-  if (mutation === undefined) return current;
-  const next = { ...current };
-  if (mutation.operation === "reset") {
-    delete next[mutation.key];
-    return next;
-  }
-  Object.assign(next, { [mutation.key]: mutation.value });
-  return next;
-}
-
 /** `settings` with one server in a project's overrides set, or removed with `null`; the rest is kept. */
 export function setProjectMcpServer(
   settings: ServerSettings,
@@ -433,6 +411,11 @@ export function setProjectMcpServer(
   };
 }
 
+function setMembership(names: readonly string[], name: string, include: boolean) {
+  if (names.includes(name) === include) return names;
+  return include ? [...names, name] : names.filter((entry) => entry !== name);
+}
+
 export function applyServerSettingsPatch(
   current: ServerSettings,
   rawPatch: ServerSettingsPatch,
@@ -450,19 +433,19 @@ export function applyServerSettingsPatch(
     backgroundActivityProfile,
     backgroundActivity,
     worktreeCleanup: worktreeCleanupPatch,
-    tessEnvironmentOverrides: tessEnvironmentOverridesPatch,
-    tessEnvironmentOverride: tessEnvironmentOverridePatch,
     // Merged per entry below; its `null` removals must not reach deepMerge.
     usageLimitSources: usageLimitSourcesPatch,
     textGenerators: textGeneratorsPatch,
     secretProviders: secretProvidersPatch,
     sourceControlHosts: sourceControlHostsPatch,
-    usageLimitWindowVisibility,
     usagePriceOverrides: usagePriceOverridesPatch,
     usageModelAliases: usageModelAliasesPatch,
     mcpServers: mcpServersPatch,
     removeProjectMcpServer,
+    rememberCodexMcpToolApproval,
+    revokeCodexMcpToolApprovals,
     setAgentMcpServerOff,
+    setMcpServerEager,
     // Entry replacement: deepMerge would keep keys the client meant to clear.
     projectSettingsOverrides: projectSettingsOverridesPatch,
     projectAgentBrowserAccessOverrides: _legacyBrowserAccess,
@@ -470,6 +453,19 @@ export function applyServerSettingsPatch(
     projectScriptOverrides: _legacyScripts,
     ...patchForMerge
   } = patch;
+  let codexMcpToolApprovals = current.codexMcpToolApprovals;
+  if (rememberCodexMcpToolApproval !== undefined) {
+    const key = codexMcpToolApprovalKey(rememberCodexMcpToolApproval);
+    if (!codexMcpToolApprovals.some((approval) => codexMcpToolApprovalKey(approval) === key)) {
+      codexMcpToolApprovals = [...codexMcpToolApprovals, rememberCodexMcpToolApproval];
+    }
+  }
+  if (revokeCodexMcpToolApprovals !== undefined) {
+    const revoked = new Set(revokeCodexMcpToolApprovals.map(codexMcpToolApprovalKey));
+    codexMcpToolApprovals = codexMcpToolApprovals.filter(
+      (approval) => !revoked.has(codexMcpToolApprovalKey(approval)),
+    );
+  }
   const currentBackgroundActivity = normalizeServerBackgroundActivitySettings(current);
   const backgroundActivityPatch =
     backgroundActivityProfile !== undefined
@@ -558,17 +554,18 @@ export function applyServerSettingsPatch(
     };
   }
   const next = deepMerge(current, patchForMerge);
-  const disabled = next.disabledAgentMcpServers;
   const nextWithReplacementsBase = {
     ...next,
-    usageLimitWindowVisibility: usageLimitWindowVisibility ?? current.usageLimitWindowVisibility,
-    disabledAgentMcpServers:
-      !setAgentMcpServerOff ||
-      disabled.includes(setAgentMcpServerOff.name) === setAgentMcpServerOff.off
-        ? disabled
-        : setAgentMcpServerOff.off
-          ? [...disabled, setAgentMcpServerOff.name]
-          : disabled.filter((name) => name !== setAgentMcpServerOff.name),
+    disabledAgentMcpServers: setAgentMcpServerOff
+      ? setMembership(
+          next.disabledAgentMcpServers,
+          setAgentMcpServerOff.name,
+          setAgentMcpServerOff.off,
+        )
+      : next.disabledAgentMcpServers,
+    eagerMcpServers: setMcpServerEager
+      ? setMembership(next.eagerMcpServers, setMcpServerEager.name, setMcpServerEager.eager)
+      : next.eagerMcpServers,
     favorites,
     providerModelPreferences: nextModelPreferences,
     ...(worktreeCleanupPatch === undefined
@@ -608,6 +605,10 @@ export function applyServerSettingsPatch(
       : {}),
     ...(patch.providerInstances !== undefined
       ? { providerInstances: patch.providerInstances }
+      : {}),
+    // A set layout replaces the old one whole, so `{}` restores the stock layout.
+    ...(patch.defaultSidebarRowLayout !== undefined
+      ? { defaultSidebarRowLayout: patch.defaultSidebarRowLayout }
       : {}),
     ...(patch.worktreesDirectory !== undefined &&
     patch.worktreesDirectory !== current.worktreesDirectory
@@ -662,27 +663,6 @@ export function applyServerSettingsPatch(
                 projectSettingsOverridesPatch,
               ),
             ).filter(([, entry]) => Object.keys(entry).length > 0),
-          ),
-        }
-      : {}),
-    ...(tessEnvironmentOverridesPatch !== undefined ||
-    tessEnvironmentOverridePatch !== undefined ||
-    patch.tessModelPlacement !== undefined
-      ? {
-          tessEnvironmentOverrides: applyTessEnvironmentOverrideMutation(
-            (() => {
-              const overrides = tessEnvironmentOverridesPatch ?? current.tessEnvironmentOverrides;
-              if (
-                patch.tessModelPlacement === undefined ||
-                (tessEnvironmentOverridesPatch !== undefined &&
-                  Object.hasOwn(tessEnvironmentOverridesPatch, "tessModelPlacement"))
-              ) {
-                return overrides;
-              }
-              const { tessModelPlacement: _legacyPlacement, ...withoutLegacyPlacement } = overrides;
-              return withoutLegacyPlacement;
-            })(),
-            tessEnvironmentOverridePatch,
           ),
         }
       : {}),
@@ -764,6 +744,7 @@ export function applyServerSettingsPatch(
   );
   const updated = {
     ...withIdleCompaction(nextWithReplacementsBase, patchedIdleCompaction(current, patch)),
+    codexMcpToolApprovals,
     ...deriveLegacyProjectOverrides(nextWithReplacementsBase),
     backgroundActivity: normalizedBackgroundActivity,
     automaticGitFetchInterval: resolvedBackgroundActivity.automaticGitFetchInterval,
@@ -805,35 +786,6 @@ export function resolveModelPreferences(
     favorites: settings.favorites ?? legacy.favorites ?? [],
     providerModelPreferences:
       settings.providerModelPreferences ?? legacy.providerModelPreferences ?? {},
-  };
-}
-
-const tessOwnerMigrationKeys = [
-  "tessVoiceHudEnabled",
-  "tessWakeWordEnabled",
-  "tessWakeWordSensitivity",
-  "tessAutoSpeakResponses",
-  "tessFastRuntimeEnabled",
-  "tessVoiceProfile",
-  "tessModelSelection",
-  "ttsRate",
-] as const;
-type TessOwnerMigrationKey = (typeof tessOwnerMigrationKeys)[number];
-
-/** Browser storage used to own these Tess preferences. Non-default values move onto a still-default server once; after that, the server value is the only live source. */
-export function tessOwnerSettingsMigrationPatch(
-  settings: Pick<ServerSettings, "tessOwnerSettingsMigrationRevision" | TessOwnerMigrationKey>,
-  legacy: Pick<ClientSettings, TessOwnerMigrationKey>,
-): ServerSettingsPatch | null {
-  if (settings.tessOwnerSettingsMigrationRevision > 0) return null;
-  const copy = (key: TessOwnerMigrationKey) =>
-    !Object.is(legacy[key], DEFAULT_CLIENT_SETTINGS[key]) &&
-    Object.is(settings[key], DEFAULT_SERVER_SETTINGS[key]);
-  return {
-    tessOwnerSettingsMigrationRevision: 1,
-    ...Object.fromEntries(
-      tessOwnerMigrationKeys.flatMap((key) => (copy(key) ? [[key, legacy[key]]] : [])),
-    ),
   };
 }
 

@@ -51,27 +51,6 @@ export const PROVIDER_PRESENTATION = {
     color: "#0866ff",
     driverKind: ProviderDriverKind.make("muse"),
   },
-  devin: {
-    label: "Devin",
-    color: "#12b886",
-    driverKind: ProviderDriverKind.make("devin"),
-  },
-  qoder: {
-    label:
-      PROVIDER_DISPLAY_NAMES[ProviderDriverKind.make("qoder")] ?? ProviderDriverKind.make("qoder"),
-    color: "#149b77",
-    driverKind: ProviderDriverKind.make("qoder"),
-  },
-  minimax: {
-    label: PROVIDER_DISPLAY_NAMES[ProviderDriverKind.make("minimaxCode")] ?? "MiniMax",
-    color: "#d74a67",
-    driverKind: ProviderDriverKind.make("minimaxCode"),
-  },
-  mistral: {
-    label: "Mistral",
-    color: "#f26a21",
-    driverKind: ProviderDriverKind.make("mistral"),
-  },
 } satisfies Record<UsageProviderKind, UsageProviderPresentation>;
 
 export const PROVIDER_ORDER = Object.keys(PROVIDER_PRESENTATION) as UsageProviderKind[];
@@ -81,14 +60,11 @@ export function providersWithUsage(
     readonly provider: UsageProviderKind;
     readonly costUsd: number;
     readonly totalTokens: number;
-    readonly reportedCredits?: number;
   }[],
 ): readonly UsageProviderKind[] {
   const active = new Set(
     totals
-      .filter(
-        (entry) => entry.totalTokens > 0 || entry.costUsd > 0 || (entry.reportedCredits ?? 0) > 0,
-      )
+      .filter((entry) => entry.totalTokens > 0 || entry.costUsd > 0)
       .map((entry) => entry.provider),
   );
   return PROVIDER_ORDER.filter((provider) => active.has(provider));
@@ -100,7 +76,6 @@ export function rankProvidersByMetric(
     readonly provider: UsageProviderKind;
     readonly costUsd: number;
     readonly totalTokens: number;
-    readonly reportedCredits?: number;
   }[],
   metric: UsageMetric,
 ): readonly UsageProviderKind[] {

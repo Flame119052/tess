@@ -4,7 +4,6 @@ import {
   dismissProviderStatusBannerForSession,
   getProviderStatusBannerKey,
   getProviderStatusDismissalKey,
-  getProviderStatusMessage,
   isProviderStatusBannerDismissedForSession,
   shouldShowProviderStatusBanner,
   welcomeSetupFor,
@@ -100,38 +99,5 @@ describe("welcomeSetupFor", () => {
     expect(welcomeSetupFor({ ...provider, ...missing })).toBe(null);
     expect(welcomeSetupFor({ ...provider, ...signedOut })).toBe(null);
     expect(welcomeSetupFor({ ...provider, setup: canSetUp })).toBe(null);
-  });
-});
-
-describe("transient check failures", () => {
-  const { compatibilityAdvisory: _advisory, ...healthy } = provider;
-  const transient: ServerProvider = {
-    ...healthy,
-    status: "warning",
-    auth: { status: "unknown" },
-    checkIssue: "transient",
-    message: "Couldn't check Codex just now. The machine may be busy. Refresh to try again.",
-  };
-
-  it("never offers setup or sign-in for a check that could not run", () => {
-    const canSetUp = { canInstall: true, canAuthenticate: true };
-    expect(welcomeSetupFor({ ...transient, setup: canSetUp })).toBe(null);
-    expect(welcomeSetupFor({ ...transient, installed: false, setup: canSetUp })).toBe(null);
-    expect(
-      welcomeSetupFor({
-        ...transient,
-        auth: { status: "unauthenticated" },
-        setup: canSetUp,
-      }),
-    ).toBe(null);
-  });
-
-  it("shows a refreshable warning with busy-machine copy, not missing or signed-out copy", () => {
-    expect(getProviderStatusBannerKey(transient)).not.toBeNull();
-    const message = getProviderStatusMessage(transient);
-    expect(message).toContain("Couldn't check");
-    expect(message).toContain("Refresh to try again");
-    expect(message).not.toContain("not signed in");
-    expect(message).not.toContain("Open provider setup");
   });
 });

@@ -1,8 +1,8 @@
-import { clientHostEnvironmentId, isClientHostEnvironment } from "./clientHostEnvironment";
+import { isClientHostEnvironment } from "./clientHostEnvironment";
 import {
   PrimaryConnectionTarget,
-  BearerConnectionTarget,
   SshConnectionTarget,
+  RelayConnectionTarget,
 } from "@t3tools/client-runtime/connection";
 import { EnvironmentId } from "@t3tools/contracts";
 import { Atom, AtomRegistry } from "effect/reactivity";
@@ -53,26 +53,8 @@ it("recognizes the desktop host service and direct browser loopback, excluding r
   expect(isClientHostEnvironment(REMOTE, null, null, true)).toBe(false);
   for (const target of [
     new SshConnectionTarget({ environmentId: REMOTE, label: "SSH", connectionId: "ssh-1" }),
-    new BearerConnectionTarget({
-      environmentId: REMOTE,
-      label: "Remote",
-      connectionId: "remote-1",
-    }),
+    new RelayConnectionTarget({ environmentId: REMOTE, label: "Relay" }),
   ]) {
     expect(isClientHostEnvironment(REMOTE, "service", target, true)).toBe(false);
   }
-
-  const environments = (target: PrimaryConnectionTarget) => [
-    { environmentId: PRIMARY, entry: { target } },
-    { environmentId: SERVICE, entry: { target: null } },
-  ];
-  expect(clientHostEnvironmentId(environments(target("http://localhost:3000")), null, false)).toBe(
-    PRIMARY,
-  );
-  expect(
-    clientHostEnvironmentId(environments(target("https://remote.example")), null, false),
-  ).toBeNull();
-  expect(
-    clientHostEnvironmentId([{ environmentId: SERVICE, entry: { target: null } }], "service", true),
-  ).toBe(SERVICE);
 });

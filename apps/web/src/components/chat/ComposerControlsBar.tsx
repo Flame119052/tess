@@ -1,11 +1,10 @@
 import type { ChatComposerProps } from "./ChatComposer";
-import { TraitsPicker, type PromptUltrathink } from "./TraitsPicker";
+import type { PromptUltrathink } from "./TraitsPicker";
 import type { ProviderInstanceEntry } from "../../providerInstances";
 import { type AppModelOption } from "../../modelSelection";
 import { useGT, useMessages } from "gt-react";
 import { CircleAlertIcon } from "lucide-react";
 import { CompactComposerControlsMenu } from "./CompactComposerControlsMenu";
-import { NativeProviderControls } from "./NativeProviderControls";
 import { ComposerControl } from "./ComposerControl";
 import {
   ComposerFooterModeControls,
@@ -38,6 +37,7 @@ import { resolveComposerControlsOwnership } from "./composerControlsOwnership";
  * permissions), mode controls and the overflow menu for blocks that do not fit. Rendered in the
  * expanded footer or the resting controls host.
  */
+// Model and effort share one trigger; it stays filled while its popup is open.
 const MODEL_TRIGGER_STATES = "data-popup-open:bg-accent data-popup-open:text-foreground";
 
 export function ComposerControlsBar(props: {
@@ -67,7 +67,6 @@ export function ComposerControlsBar(props: {
   iconOnlyBlockCount: number;
   showProviderUnavailable: boolean;
   providerSetupInstanceId: ProviderInstanceId | undefined;
-  nativeTerminal?: ChatComposerProps["nativeTerminal"];
   onOpenProviderSetup: ChatComposerProps["onOpenProviderSetup"];
   onAddProvider: (() => void) | undefined;
   providerCatalogPending: boolean;
@@ -193,7 +192,7 @@ export function ComposerControlsBar(props: {
       workspaceCwd={props.workspaceCwd}
       compact={false}
       isComposerOwned
-      // The trigger grows away from this edge when its model label changes.
+      // The trigger grows away from this edge when its model or effort label changes.
       popupAlign={composerControlsCollapsed ? "start" : "end"}
       disabled={providerCatalogPending || isSendBusy}
       multipleModelsEnabled={multipleModelsEnabled}
@@ -222,7 +221,11 @@ export function ComposerControlsBar(props: {
         MODEL_TRIGGER_STATES,
         composerControlsCollapsed ? "min-w-13 shrink text-xs!" : "min-w-13",
       )}
-      {...(pickerOwnsModeShortcut ? { triggerShortcuts: "composer.mode" } : {})}
+      triggerSuffix={effort.suffix}
+      triggerDetail={effort.detail}
+      triggerShortcuts={
+        pickerOwnsModeShortcut ? "composer.effort composer.mode" : "composer.effort"
+      }
       effortColumn={<ComposerEffortColumn traits={traitsInput} />}
       footer={
         <ComposerPickerFooter
@@ -266,38 +269,6 @@ export function ComposerControlsBar(props: {
   ) : (
     <>
       {composerModelPicker}
-      {!composerControlsHidden &&
-      !multipleModelSelections &&
-      props.nativeTerminal &&
-      providerInstanceEntries.some(
-        (entry) =>
-          entry.instanceId === selectedInstanceId &&
-          entry.driverKind === selectedProvider &&
-          entry.enabled &&
-          entry.installed,
-      ) &&
-      (selectedProvider === "minimaxCode" || selectedProvider === "nexus") ? (
-        <NativeProviderControls
-          key={JSON.stringify([environmentId, selectedInstanceId, selectedModel])}
-          provider={selectedProvider === "nexus" ? "nexus" : "minimaxCode"}
-          instance={props.nativeTerminal.instances[selectedInstanceId]}
-          model={selectedModel}
-          models={selectedProviderModels}
-          size={controlSize}
-          disabled={providerCatalogPending || isSendBusy}
-          run={props.nativeTerminal.run}
-        />
-      ) : null}
-      {traitsInput ? (
-        <TraitsPicker
-          key={JSON.stringify([selectedInstanceId, selectedModel])}
-          {...traitsInput}
-          size={controlSize}
-          disabled={providerCatalogPending || isSendBusy}
-          hidden={composerControlsHidden}
-          composer={{ summary: effort.suffix }}
-        />
-      ) : null}
 
       <>
         {restingBlockDefs.map((def, index) => {

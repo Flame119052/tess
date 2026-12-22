@@ -8,13 +8,7 @@ import * as Path from "effect/Path";
 import type * as EffectAcpSchema from "effect-acp/compat";
 import type { OrchestrationV2ProviderFailure } from "@t3tools/contracts";
 
-import {
-  ANTIGRAVITY_QUOTA_EXHAUSTED_MESSAGE,
-  antigravityRefusalOutcome,
-  isAntigravityQuotaExhaustedFailure,
-  observeAntigravityPromptOutcome,
-  watchAntigravityPromptOutcome,
-} from "./AntigravityTurnOutcome.ts";
+import { watchAntigravityPromptOutcome } from "./AntigravityTurnOutcome.ts";
 
 const USER_INPUT = 14;
 const PLANNER_RESPONSE = 15;
@@ -81,6 +75,42 @@ const MISSING_SIGNATURE_ERROR = errorPayload(
 );
 const INVALID_SIGNATURE_ERROR = errorPayload(
   'Error 400, Message: {"type":"error","error":{"type":"invalid_request_error","message":"messages.3.content.0: Invalid `signature` in `thinking` block"}}, Status: INVALID_ARGUMENT, Details: []',
+);
+// Trimmed from Antigravity 1.5.31 after one turn read two videos with read_file.
+const MEDIA_BUDGET_ERROR = errorPayload(
+  "generating and executing: resolving message[47] media: mediaresolve: request inline media budget exceeded: request media exceeds limit 25165824",
+);
+// Gemini rejects a saved empty, corrupted, or malformed media item on every later prompt.
+const INVALID_MEDIA_JSON_ERROR = errorPayload(
+  `Agent execution terminated due to error.\u0012INVALID_ARGUMENT (code 400): Request failed.\u001aHTTP 400 Bad Request\n\n${JSON.stringify(
+    {
+      error: {
+        code: 400,
+        details: [
+          {
+            "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+            domain: "cloudcode-pa.googleapis.com",
+            metadata: { error_number: "2011" },
+            reason: "INVALID_MEDIA",
+          },
+        ],
+        message: "Media input rejected.",
+        status: "INVALID_ARGUMENT",
+      },
+    },
+  )}\n`,
+);
+const INVALID_MEDIA_GO_MAP_ERROR = errorPayload(
+  "Error 400, Message: Media input rejected., Status: INVALID_ARGUMENT, Details: [map[@type:type.googleapis.com/google.rpc.ErrorInfo domain:cloudcode-pa.googleapis.com metadata:map[error_number:2011] reason:INVALID_MEDIA]]",
+);
+const INVALID_MEDIA_STATUS_ERROR = errorPayload(
+  "INVALID_ARGUMENT (code 400): Unable to process input: the file or media data is empty, corrupted, or malformed.",
+);
+const GENERIC_INVALID_ARGUMENT_ERROR = errorPayload(
+  "INVALID_ARGUMENT (code 400): Request contains an invalid argument.",
+);
+const EMPTY_DETAILS_QUOTING_INVALID_MEDIA = errorPayload(
+  "Error 400, Message: Unknown field reason:INVALID_MEDIA, Status: INVALID_ARGUMENT, Details: []",
 );
 const NOT_FOUND_ERROR = errorPayload(
   "Error 404, Message: Requested entity was not found., Status: NOT_FOUND, Details: []",
@@ -500,14 +530,33 @@ describe("watchAntigravityPromptOutcome", () => {
         );
       }
       assert.isUndefined(yield* turn([[PLANNER_RESPONSE, verificationError(VERIFICATION_URL)]]));
-      // A saved thinking block without a valid signature fails every later prompt.
-      for (const error of [MISSING_SIGNATURE_ERROR, INVALID_SIGNATURE_ERROR]) {
+      // Saved history the harness or the model refuses fails every later prompt.
+      for (const [error, code] of [
+        [MISSING_SIGNATURE_ERROR, "INVALID_THINKING_SIGNATURE"],
+        [INVALID_SIGNATURE_ERROR, "INVALID_THINKING_SIGNATURE"],
+        [MEDIA_BUDGET_ERROR, "INLINE_MEDIA_BUDGET_EXCEEDED"],
+        [INVALID_MEDIA_JSON_ERROR, "INVALID_MEDIA"],
+        [INVALID_MEDIA_GO_MAP_ERROR, "INVALID_MEDIA"],
+        [INVALID_MEDIA_STATUS_ERROR, "INVALID_MEDIA"],
+      ] as const) {
         const outcome = yield* turn([
           [USER_INPUT, input],
           [ERROR_MESSAGE, error],
         ]);
-        assert.equal(outcome?.failure.code, "INVALID_THINKING_SIGNATURE");
+        assert.equal(outcome?.failure.code, code);
         assert.equal(outcome?.threadDisposition, "broken");
+      }
+      // Other 400s, including ones that only quote INVALID_MEDIA, stay reusable.
+      for (const [error, code] of [
+        [GENERIC_INVALID_ARGUMENT_ERROR, "INVALID_ARGUMENT"],
+        [EMPTY_DETAILS_QUOTING_INVALID_MEDIA, "INVALID_ARGUMENT"],
+      ] as const) {
+        const outcome = yield* turn([
+          [USER_INPUT, input],
+          [ERROR_MESSAGE, error],
+        ]);
+        assert.equal(outcome?.failure.code, code);
+        assert.equal(outcome?.threadDisposition, "reusable");
       }
       // A completed tool keeps its usage, and the turn still fails.
       assert.equal(
@@ -544,172 +593,102 @@ describe("watchAntigravityPromptOutcome", () => {
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 
-  it.effect("reads only this session's own unlinked log, and keeps a typed refusal", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const profileDirectory = yield* fs.makeTempDirectoryScoped();
-      const conversations = path.join(profileDirectory, "antigravity-acp", "conversations");
-      yield* fs.makeDirectory(conversations, { recursive: true });
-      const own = "e6aba774-5472-4277-b6ee-27b2e05570a7";
-      const peer = "0d9c2b4e-1111-4222-8333-944455556666";
-      const append = (sessionId: string, type: number, payload: Uint8Array) => {
-        const database = new NodeSqlite.DatabaseSync(path.join(conversations, `${sessionId}.db`));
-        try {
-          database.exec(
-            "CREATE TABLE IF NOT EXISTS steps (idx INTEGER PRIMARY KEY, step_type INTEGER, step_payload BLOB)",
-          );
-          database
-            .prepare("INSERT INTO steps (step_type, step_payload) VALUES (?, ?)")
-            .run(type, payload);
-        } finally {
-          database.close();
-        }
-      };
-
-      // own.db links to a peer session; the peer's new error step is not this turn's.
-      append(peer, USER_INPUT, Buffer.from("peer"));
-      yield* fs.symlink(
-        path.join(conversations, `${peer}.db`),
-        path.join(conversations, `${own}.db`),
-      );
-      const linked = yield* watchAntigravityPromptOutcome(profileDirectory, own);
-      append(peer, ERROR_MESSAGE, QUOTA_ERROR);
-      assert.isUndefined(yield* linked({ stopReason: "end_turn" }));
-      assert.equal(
-        failureOf(yield* linked({ stopReason: "refusal" }))?.failure.class,
-        "usage_limit",
-      );
-
-      // An unreadable log gives no evidence, but the agent's typed refusal still fails the turn.
-      yield* fs.remove(path.join(conversations, `${own}.db`));
-      yield* fs.writeFileString(path.join(conversations, `${own}.db`), "not a database");
-      const corrupt = yield* watchAntigravityPromptOutcome(profileDirectory, own);
-      assert.isUndefined(yield* corrupt({ stopReason: "end_turn" }));
-      assert.deepEqual(
-        yield* corrupt({ stopReason: "refusal" }),
-        reusable({
-          class: "usage_limit",
-          message: ANTIGRAVITY_QUOTA_EXHAUSTED_MESSAGE,
-          code: "QUOTA_EXHAUSTED",
-          retryable: true,
-        }),
-      );
-    }).pipe(Effect.provide(NodeServices.layer)),
-  );
-
-  it.effect("distinguishes confirmed quota exhaustion from transient rate limits", () =>
-    Effect.gen(function* () {
-      const refusal = yield* antigravityRefusalOutcome({ stopReason: "refusal" });
-      assert.isTrue(isAntigravityQuotaExhaustedFailure(refusal?.failure));
-      assert.isTrue(
-        isAntigravityQuotaExhaustedFailure({
-          class: "usage_limit",
-          message:
-            "Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 4m42s.",
-          code: "RESOURCE_EXHAUSTED",
-          retryable: true,
-          resetAt: "2026-12-03T10:00:11.000Z",
-        }),
-      );
-      assert.isFalse(
-        isAntigravityQuotaExhaustedFailure({
-          class: "usage_limit",
-          message: "Resource has been exhausted (e.g. check quota).",
-          code: "RESOURCE_EXHAUSTED",
-          retryable: true,
-          resetAt: "2026-12-03T10:00:11.000Z",
-        }),
-      );
-      assert.isFalse(
-        isAntigravityQuotaExhaustedFailure({
-          class: "provider_error",
-          message: "Request contains an invalid argument.",
-          code: "INVALID_ARGUMENT",
-          retryable: false,
-        }),
-      );
-      assert.isFalse(isAntigravityQuotaExhaustedFailure(undefined));
-    }),
-  );
-
-  it.effect("does not mistake a completed planner step for a completed prompt", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const profileDirectory = yield* fs.makeTempDirectoryScoped();
-      const sessionId = "b8c4a0d2-3d17-42b0-9a14-0e7d6c5b4a32";
-      const conversations = path.join(profileDirectory, "antigravity-acp", "conversations");
-      yield* fs.makeDirectory(conversations, { recursive: true });
-      const varint = (value: number) => {
-        const bytes: number[] = [];
-        let remaining = value;
-        do {
-          let byte = remaining & 0x7f;
-          remaining >>>= 7;
-          if (remaining > 0) byte |= 0x80;
-          bytes.push(byte);
-        } while (remaining > 0);
-        return Buffer.from(bytes);
-      };
-      const protoField = (field: number, body: Uint8Array) =>
-        Buffer.concat([varint((field << 3) | 2), varint(body.length), body]);
-      const finalPlannerPayload = protoField(20, protoField(1, Buffer.from("All done.")));
-      const toolCallPlannerPayload = protoField(
-        20,
-        Buffer.concat([
-          protoField(1, Buffer.from("Running command.")),
-          protoField(7, protoField(1, Buffer.from("call_1"))),
-        ]),
-      );
-      let nextIndex = 0;
-      const runRetired = (steps: ReadonlyArray<readonly [number, number, number, Uint8Array]>) =>
-        Effect.gen(function* () {
-          const check = yield* watchAntigravityPromptOutcome(profileDirectory, sessionId);
-          const database = new NodeSqlite.DatabaseSync(path.join(conversations, `${sessionId}.db`));
-          try {
-            database.exec(
-              "CREATE TABLE IF NOT EXISTS steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, step_format INTEGER, step_payload BLOB)",
+  it.effect(
+    "marks a retired prompt completed only for a final DONE planner response without tool calls",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const profileDirectory = yield* fs.makeTempDirectoryScoped();
+        const sessionId = "b8c4a0d2-3d17-42b0-9a14-0e7d6c5b4a32";
+        const conversations = path.join(profileDirectory, "antigravity-acp", "conversations");
+        yield* fs.makeDirectory(conversations, { recursive: true });
+        const varint = (value: number) => {
+          const bytes: number[] = [];
+          let remaining = value;
+          do {
+            let byte = remaining & 0x7f;
+            remaining >>>= 7;
+            if (remaining > 0) byte |= 0x80;
+            bytes.push(byte);
+          } while (remaining > 0);
+          return Buffer.from(bytes);
+        };
+        const protoField = (field: number, body: Uint8Array) =>
+          Buffer.concat([varint((field << 3) | 2), varint(body.length), body]);
+        const finalPlannerPayload = protoField(20, protoField(1, Buffer.from("All done.")));
+        const toolCallPlannerPayload = protoField(
+          20,
+          Buffer.concat([
+            protoField(1, Buffer.from("Running command.")),
+            protoField(7, protoField(1, Buffer.from("call_1"))),
+          ]),
+        );
+        let nextIndex = 0;
+        const runRetired = (
+          steps: ReadonlyArray<readonly [number, number, number, Uint8Array]>,
+          steered = false,
+        ) =>
+          Effect.gen(function* () {
+            const turnStart = steered
+              ? yield* watchAntigravityPromptOutcome(profileDirectory, sessionId)
+              : undefined;
+            const check = yield* watchAntigravityPromptOutcome(
+              profileDirectory,
+              sessionId,
+              turnStart,
             );
-            const insert = database.prepare("INSERT INTO steps VALUES (?, ?, ?, ?, ?)");
-            for (const [type, status, format, payload] of steps) {
-              insert.run(nextIndex++, type, status, format, payload);
+            const database = new NodeSqlite.DatabaseSync(
+              path.join(conversations, `${sessionId}.db`),
+            );
+            try {
+              database.exec(
+                "CREATE TABLE IF NOT EXISTS steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, step_format INTEGER, step_payload BLOB)",
+              );
+              const insert = database.prepare("INSERT INTO steps VALUES (?, ?, ?, ?, ?)");
+              for (const [type, status, format, payload] of steps) {
+                insert.run(nextIndex++, type, status, format, payload);
+              }
+            } finally {
+              database.close();
             }
-          } finally {
-            database.close();
-          }
-          return yield* check({ stopReason: "end_turn" }, { retired: true });
-        });
+            return yield* check({ stopReason: "end_turn" }, { retired: true });
+          });
 
-      assert.isUndefined(
-        yield* runRetired([
-          [USER_INPUT, 3, 0, Buffer.from("Continue")],
-          [PLANNER_RESPONSE, 3, 0, finalPlannerPayload],
-        ]),
-        "a DONE planner step does not prove that session/prompt ended",
-      );
-      assert.isUndefined(
-        yield* runRetired([
-          [USER_INPUT, 3, 0, Buffer.from("Run command")],
-          [PLANNER_RESPONSE, 3, 0, toolCallPlannerPayload],
-        ]),
-        "a DONE planner response that issued tool calls has not finished the turn",
-      );
-      assert.isUndefined(
-        yield* runRetired([
-          [USER_INPUT, 3, 0, Buffer.from("Still thinking")],
-          [PLANNER_RESPONSE, 2, 0, finalPlannerPayload],
-        ]),
-      );
-      let observed = 0;
-      const check = observeAntigravityPromptOutcome(
-        yield* watchAntigravityPromptOutcome(profileDirectory, sessionId),
-        () => Effect.sync(() => void observed++),
-      );
-      yield* check({ stopReason: "end_turn" }, { retired: true });
-      assert.equal(observed, 0, "an inconclusive retirement is not a generated response");
-      yield* check({ stopReason: "end_turn" });
-      assert.equal(observed, 1, "a real prompt response is still reported");
-    }).pipe(Effect.provide(NodeServices.layer)),
+        assert.equal(
+          yield* runRetired([
+            [USER_INPUT, 3, 0, Buffer.from("Continue")],
+            [PLANNER_RESPONSE, 3, 0, finalPlannerPayload],
+          ]),
+          "completed",
+        );
+        assert.isUndefined(
+          yield* runRetired([
+            [USER_INPUT, 3, 0, Buffer.from("Run command")],
+            [PLANNER_RESPONSE, 3, 0, toolCallPlannerPayload],
+          ]),
+          "a DONE planner response that issued tool calls has not finished the turn",
+        );
+        assert.isUndefined(
+          yield* runRetired([
+            [USER_INPUT, 3, 0, Buffer.from("Still thinking")],
+            [PLANNER_RESPONSE, 2, 0, finalPlannerPayload],
+          ]),
+        );
+        assert.isUndefined(
+          yield* runRetired([[PLANNER_RESPONSE, 3, 0, finalPlannerPayload]], true),
+          "a steered prompt's final reply counts only after agy reads the steer",
+        );
+        assert.equal(
+          yield* runRetired(
+            [
+              [USER_INPUT, 3, 0, Buffer.from("Keep it brief")],
+              [PLANNER_RESPONSE, 3, 0, finalPlannerPayload],
+            ],
+            true,
+          ),
+          "completed",
+        );
+      }).pipe(Effect.provide(NodeServices.layer)),
   );
 });

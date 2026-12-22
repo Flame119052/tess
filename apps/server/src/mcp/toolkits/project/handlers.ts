@@ -1,9 +1,7 @@
 import {
   CommandId,
-  type ComputeOutboxAckInput,
-  type ComputeOutboxPullInput,
-  type ComputeOutboxRetryInput,
   type EnvironmentId,
+  GitRefName,
   linkOriginIsFenced,
   MessageId,
   type ModelSelection,
@@ -11,20 +9,14 @@ import {
   OrchestratorMcpFailure,
   type OrchestrationV2ThreadLaunchWorkspaceStrategy,
   ProjectId,
-  repositoryIdentityNamesKey,
-  SourceControlRepositoryError,
   type TaskFolderError,
   type Project as ProjectRecord,
-  type RepositoryIdentity,
   type RunId,
   type ServerProvider,
   T3_PROJECT_FILE_NAME,
 } from "@t3tools/contracts";
 import type { Tool } from "effect/ai";
-import * as Clock from "effect/Clock";
-import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
-import * as Hex from "effect/encoding/Hex";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
@@ -35,15 +27,7 @@ import { runOutcome } from "../../../orchestration-v2/RestartBackgroundNote.ts";
 import * as ThreadImportService from "../../../orchestration-v2/ThreadImportService.ts";
 import * as ThreadLaunch from "../../../orchestration-v2/ThreadLaunchService.ts";
 import * as HandoffImport from "../../../peer/handoff/HandoffImport.ts";
-import * as ComputeService from "../../../peer/ComputeService.ts";
-import * as RepositoryIdentityResolver from "../../../project/RepositoryIdentityResolver.ts";
-import * as PendingUploadOwners from "../../../assets/PendingUploadOwners.ts";
-import { deletePendingAttachment } from "../../../assets/AttachmentUpload.ts";
-import {
-  parseThreadSegmentFromAttachmentId,
-  resolveAttachmentPathById,
-} from "../../../attachmentStore.ts";
-import * as ServerConfig from "../../../config.ts";
+import { resolveTarget } from "../../../pullRequest/pullRequestTarget.ts";
 import * as ThreadMessageIntake from "../../../orchestration-v2/ThreadMessageIntake.ts";
 import * as Claims from "../../../orchestration-v2/AttachmentClaims.ts";
 import * as Project from "../../../project/ProjectService.ts";
@@ -52,11 +36,7 @@ import { mutateProjectWithClone } from "../../../project/ProjectMutation.ts";
 import * as ManagedProjectFolders from "../../../project/ManagedProjectFolders.ts";
 import * as Repositories from "../../../sourceControl/SourceControlRepositoryService.ts";
 import * as GitVcsDriver from "../../../vcs/GitVcsDriver.ts";
-import { resolveStoredPathSync } from "../../../workspace/volumeRelocation.ts";
-import * as WorkspacePaths from "../../../workspace/WorkspacePaths.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
-import { ProviderBlocks } from "../../../provider/ProviderBlocks.ts";
-import { helperStartRefusal } from "../../../provider/ProviderStartCheck.ts";
 import * as ProviderRegistry from "../../../provider/ProviderRegistry.ts";
 import * as DateTime from "effect/DateTime";
 import { resolveNewThreadModelSelection } from "@t3tools/shared/usageLimits";
@@ -78,7 +58,7 @@ import { firstLineTitle } from "../../firstLineTitle.ts";
 import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
 import * as SpawnGroup from "../../spawnGroup.ts";
 import {
-  dispatchFailure,
+  launchCommandId,
   loadCaller,
   newCommandId,
   readCaller,
@@ -88,158 +68,10 @@ import {
 import { ThreadToolkit } from "../thread/tools.ts";
 import { ProjectToolkit } from "./tools.ts";
 
-const STALE_LAND_REFRESH_COOLDOWN_MS = 60_000;
-const STALE_LAND_REFRESH_MAP_CAP = 512;
-
-type CachedLandIdentity = {
-  readonly checkedAt: number;
-  readonly identity: RepositoryIdentity | null;
-};
-
-type ResolvedLandTarget = {
-  readonly project: ProjectRecord;
-  readonly rootPath: string;
-};
-
-const landRefreshCache = new WeakMap<object, Map<string, CachedLandIdentity>>();
-
-const getLandRefreshMap = (
-  identities: RepositoryIdentityResolver.RepositoryIdentityResolver["Service"],
-) => {
-  let seen = landRefreshCache.get(identities);
-  if (seen === undefined) {
-    seen = new Map();
-    landRefreshCache.set(identities, seen);
-  }
-  return seen;
-};
-
-const rememberLandRefresh = (
-  seen: Map<string, CachedLandIdentity>,
-  rootPath: string,
-  entry: CachedLandIdentity,
-) => {
-  seen.delete(rootPath);
-  if (seen.size >= STALE_LAND_REFRESH_MAP_CAP) {
-    const oldest = seen.keys().next().value;
-    if (oldest !== undefined) seen.delete(oldest);
-  }
-  seen.set(rootPath, entry);
-};
-
-const readLandFresh = (
-  identities: RepositoryIdentityResolver.RepositoryIdentityResolver["Service"],
-  rootPath: string,
-) =>
-  identities
-    .resolve(rootPath, { refresh: true, localOnly: true })
-    .pipe(Effect.orElseSucceed(() => null));
-
 const isAboveCeilingError = Schema.is(OrchestratorRuntimeModeAboveCeilingError);
-const isWorkspaceRootNotExistsError = Schema.is(WorkspacePaths.WorkspaceRootNotExistsError);
-const isWorkspaceRootNotDirectoryError = Schema.is(WorkspacePaths.WorkspaceRootNotDirectoryError);
-const isWorkspaceRootCreateFailedError = Schema.is(WorkspacePaths.WorkspaceRootCreateFailedError);
-const isWorkspaceRootStatFailedError = Schema.is(WorkspacePaths.WorkspaceRootStatFailedError);
-const isSourceControlRepositoryError = Schema.is(SourceControlRepositoryError);
-
-const PROJECT_FAILURE_URL_QUERY = /\b([a-z][a-z0-9+.-]*:\/\/[^\s?]*)\?[^\s]*/gi;
-const PROJECT_FAILURE_URL_USERINFO = /\b([a-z][a-z0-9+.-]*:\/\/)[^\s/?#]+@/gi;
-const PROJECT_FAILURE_SECRET_VALUE =
-  /\b(token|secret|password|passwd|api[_-]?key|authorization)\b(\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;]+)/gi;
-const PROJECT_FAILURE_SECRET_LITERAL =
-  /\b(?:gh[pousr]_[A-Za-z0-9_]{8,}|github_pat_[A-Za-z0-9_]{8,}|sk-[A-Za-z0-9_-]{8,})\b/g;
-const PROJECT_FAILURE_GENERIC_MESSAGE =
-  /^(?:The operation could not be completed\.?|Failed to dispatch orchestration (?:V2 )?command.*)$/i;
-
-function redactProjectFailureText(text: string): string {
-  return text
-    .replace(PROJECT_FAILURE_URL_QUERY, "$1")
-    .replace(PROJECT_FAILURE_URL_USERINFO, "$1")
-    .replace(PROJECT_FAILURE_SECRET_VALUE, "$1$2<redacted>")
-    .replace(PROJECT_FAILURE_SECRET_LITERAL, "<redacted>")
-    .trim();
-}
-
-function workspaceFailureMessage(value: unknown): string | null {
-  if (isWorkspaceRootNotExistsError(value)) {
-    return "The workspace folder does not exist. Create it first, or pass createWorkspaceRootIfMissing:true.";
-  }
-  if (isWorkspaceRootNotDirectoryError(value)) {
-    return "The workspace path is not a folder. Choose a folder path for the project.";
-  }
-  if (isWorkspaceRootCreateFailedError(value)) {
-    return "The workspace folder could not be created. Check that its parent path is writable, or create the folder first, then retry.";
-  }
-  if (isWorkspaceRootStatFailedError(value)) {
-    return "The workspace folder could not be accessed. Check that it exists and the server can read it, then retry.";
-  }
-  return null;
-}
-
-function projectOperationFailureMessage(error: Project.ProjectOperationError): string {
-  const seen = new Set<unknown>();
-  const visit = (value: unknown): string | null => {
-    if (value === null || value === undefined || seen.has(value)) return null;
-    if (typeof value === "string") {
-      const text = redactProjectFailureText(value);
-      return text.length > 0 && !PROJECT_FAILURE_GENERIC_MESSAGE.test(text) ? text : null;
-    }
-    if (typeof value !== "object") return null;
-    seen.add(value);
-    const workspaceMessage = workspaceFailureMessage(value);
-    if (workspaceMessage !== null) return workspaceMessage;
-    if (isSourceControlRepositoryError(value)) {
-      const detail = redactProjectFailureText(value.detail);
-      return detail.length > 0 ? detail : null;
-    }
-    const record = value as Record<string, unknown>;
-    // Underlying causes carry the actionable reason; wrapper messages are generic.
-    for (const key of ["cause", "error", "errors"] as const) {
-      if (key in record) {
-        const nested = visit(record[key]);
-        if (nested !== null) return nested;
-      }
-    }
-    if (record._tag === "ProjectOperationError") return null;
-    if (typeof record.detail === "string") {
-      const detail = redactProjectFailureText(record.detail);
-      if (detail.length > 0 && !PROJECT_FAILURE_GENERIC_MESSAGE.test(detail)) return detail;
-    }
-    if (value instanceof Error) {
-      const message =
-        projectFailureTextFromMessage(value.message) ??
-        projectFailureTextFromMessage(record.message);
-      if (message !== null) return message;
-    }
-    return projectFailureTextFromMessage(record.message);
-  };
-  const detail = visit(error.cause);
-  if (detail !== null) return Array.from(detail).slice(0, 1000).join("");
-  switch (error.operation) {
-    case "normalize-workspace":
-      return "The workspace folder could not be opened. Check that it exists, is a folder, and the server can read it, then retry.";
-    case "delete-thread":
-      return "A thread in this project could not be deleted. Retry; if it still fails, check the server logs.";
-    case "dispatch-project-command":
-      return "The project change could not be saved. Retry; if it still fails, check the server logs.";
-    default:
-      return "The project data could not be loaded. Retry; if it still fails, check the server logs.";
-  }
-}
-
-function projectFailureTextFromMessage(value: unknown): string | null {
-  if (typeof value !== "string") return null;
-  const text = redactProjectFailureText(value);
-  return text.length > 0 && !PROJECT_FAILURE_GENERIC_MESSAGE.test(text) ? text : null;
-}
 
 function projectFailure(error: Project.ProjectServiceError) {
-  if (error._tag === "ProjectOperationError") {
-    return new OrchestratorMcpFailure({
-      code: "orchestration_error",
-      message: projectOperationFailureMessage(error),
-    });
-  }
+  if (error._tag === "ProjectOperationError") return unavailable();
   const message =
     error._tag === "ProjectInvalidError"
       ? error.detail
@@ -292,12 +124,7 @@ const projectWorktreePath = Effect.fn("mcp.assertProjectWorktree")(function* (
 ) {
   const git = yield* GitVcsDriver.GitVcsDriver;
   const fileSystem = yield* FileSystem.FileSystem;
-  const real = (target: string) => {
-    const resolution = resolveStoredPathSync(target);
-    return resolution.status === "blocked"
-      ? Effect.succeed(null)
-      : fileSystem.realPath(resolution.path).pipe(Effect.orElseSucceed(() => null));
-  };
+  const real = (path: string) => fileSystem.realPath(path).pipe(Effect.orElseSucceed(() => null));
   const registered = yield* git
     .listWorktreePaths(workspaceRoot)
     .pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
@@ -317,13 +144,9 @@ const projectFileThreadEnvMode = Effect.fn("mcp.projectFileThreadEnvMode")(funct
   workspaceRoot: string,
 ) {
   const fileSystem = yield* FileSystem.FileSystem;
-  const rootResolution = resolveStoredPathSync(workspaceRoot);
-  const contents =
-    rootResolution.status === "blocked"
-      ? null
-      : yield* fileSystem
-          .readFileString(`${rootResolution.path}/${T3_PROJECT_FILE_NAME}`)
-          .pipe(Effect.orElseSucceed(() => null));
+  const contents = yield* fileSystem
+    .readFileString(`${workspaceRoot}/${T3_PROJECT_FILE_NAME}`)
+    .pipe(Effect.orElseSucceed(() => null));
   return resolveProjectFileBackedSetting(
     "defaultThreadEnvMode",
     null,
@@ -379,18 +202,6 @@ const defaultWorktreeStrategy = Effect.fn("mcp.defaultWorktreeStrategy")(functio
   return { type: "worktree" as const, baseRef: branch };
 });
 
-/** A fixed-length id, so a long key fits in the scratch folder name derived from it. */
-const launchCommandId = Effect.fn("mcp.launchCommandId")(function* (
-  namespace: string,
-  key: string,
-) {
-  const crypto = yield* Digest.Digest;
-  // oxlint-disable-next-line effecttsgo/global-json-in-effect -- a JSON pair keeps the caller apart from the key.
-  const bytes = new TextEncoder().encode(JSON.stringify([namespace, key]));
-  const digest = yield* crypto.digest(Digest.sha256, bytes).pipe(Effect.mapError(unavailable));
-  return CommandId.make(`mcp:launch:${Hex.encode(digest)}`);
-});
-
 const access = Effect.gen(function* () {
   yield* readCaller();
   return yield* Project.ProjectService;
@@ -424,7 +235,7 @@ const withSavedProjectSettingsAfterCreate = withSavedProjectSettings.pipe(
 const NOTICE_WAIT_MS = 24 * 60 * 60 * 1000;
 
 /**
- * For `notifyOnCompletion`: queues one message to the caller once the launch's first run and the
+ * For `notifyOnCompletion`: sends one message to the caller once the launch's first run and the
  * work it delegated end. Best effort and detached from the tool call: a restart, a lost link or
  * any error drops it. Stable ids make a launch retry's second notice a replay.
  */
@@ -490,7 +301,7 @@ const notifyWhenLaunchEnds = Effect.fn("mcp.notifyWhenLaunchEnds")(
       messageId: MessageId.make(`message:launch-notice:${key}`),
       text: `The thread you launched, ${launched.link ?? launched.threadId}, ended: ${status}. Read it with t3_thread_read threadId ${launched.threadId}${where}.`,
       notification: {
-        source: { kind: "system" },
+        source: { kind: "system", launchedThreadId: launched.threadId },
         outcome:
           status === "completed" || status === "failed"
             ? status
@@ -515,6 +326,27 @@ const launchesThread = McpToolAccess.startsThreads(
       const scope = yield* McpInvocationContext.McpInvocationContext;
       const context = yield* readCaller();
       const { caller } = context;
+      if (input.reviewPullRequest !== undefined && !scope.capabilities.has("pull-requests")) {
+        return yield* new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message: "A review thread requires pull request access.",
+        });
+      }
+      const reviewPullRequest =
+        input.reviewPullRequest === undefined
+          ? undefined
+          : yield* resolveTarget({ url: input.reviewPullRequest }, undefined).pipe(
+              Effect.tapError((cause) =>
+                Effect.logDebug("Invalid review pull request URL", { cause }),
+              ),
+              Effect.mapError(
+                () =>
+                  new OrchestratorMcpFailure({
+                    code: "invalid_request",
+                    message: "Pass a recognized pull request URL in reviewPullRequest.",
+                  }),
+              ),
+            );
       // A retry with the same key replays the first launch: the ids derive
       // from the caller and the key, and the launch service replays a
       // command it already accepted.
@@ -603,62 +435,55 @@ const launchesThread = McpToolAccess.startsThreads(
                 }),
               ),
             );
-      // A compute fork from a linked environment: apply its base-commit bundle
-      // into this thread's own worktree before anything else reads the
-      // strategy, and run there instead of the project's shared checkout.
-      const applyComputeFork = Effect.fn("Project.applyComputeFork")(function* () {
-        if (replaying || input.computeFork === undefined || project === undefined) return undefined;
-        if (scope.client?.linked !== true) {
-          return yield* new OrchestratorMcpFailure({
-            code: "capability_denied",
-            message: "Only a linked environment delegating a task here can fork one in.",
-          });
-        }
-        if (input.delegatedFrom === undefined) {
-          return yield* new OrchestratorMcpFailure({
-            code: "invalid_request",
-            message: "A compute fork needs delegatedFrom naming the delegating thread.",
-          });
-        }
-        const imports = yield* Effect.serviceOption(HandoffImport.HandoffImport).pipe(
-          Effect.flatMap(
-            Option.match({
-              onNone: () =>
-                Effect.fail(
-                  new OrchestratorMcpFailure({
-                    code: "orchestration_error",
-                    message: "Compute forks are not available on this machine.",
-                  }),
-                ),
-              onSome: Effect.succeed,
-            }),
+      let workspaceStrategy: OrchestrationV2ThreadLaunchWorkspaceStrategy | undefined;
+      if (project !== undefined && input.workspaceStrategy?.type === "existing_worktree") {
+        workspaceStrategy = {
+          ...input.workspaceStrategy,
+          worktreePath: yield* projectWorktreePath(
+            project.workspaceRoot,
+            input.workspaceStrategy.worktreePath,
           ),
-        );
-        return yield* imports.applyComputeBundle({
-          projectId,
-          repoRoot: project.workspaceRoot,
-          computeId: input.computeFork.computeId,
-          bundle: {
-            attachmentId: input.computeFork.attachmentId,
-            baseCommit: input.computeFork.baseCommit,
-            baseRemoteUrl: input.computeFork.baseRemoteUrl,
-          },
-          uploadOwner: McpInvocationContext.pendingUploadOwner(scope),
-        });
-      });
-      const computeApplied = yield* applyComputeFork();
-      const workspaceStrategy =
-        computeApplied !== undefined
-          ? { type: "existing_worktree" as const, worktreePath: computeApplied.worktreePath }
-          : project !== undefined && input.workspaceStrategy?.type === "existing_worktree"
-            ? {
-                ...input.workspaceStrategy,
-                worktreePath: yield* projectWorktreePath(
-                  project.workspaceRoot,
-                  input.workspaceStrategy.worktreePath,
+        };
+      } else if (input.workspaceStrategy?.type === "worktree") {
+        if (input.workspaceStrategy.baseRef !== undefined) {
+          workspaceStrategy = {
+            ...input.workspaceStrategy,
+            baseRef: input.workspaceStrategy.baseRef,
+          };
+        } else if (replaying) {
+          workspaceStrategy = {
+            ...input.workspaceStrategy,
+            baseRef: GitRefName.make("HEAD"),
+          };
+        } else if (project !== undefined) {
+          const git = yield* GitVcsDriver.GitVcsDriver;
+          const remoteDefault = yield* git.resolvePrimaryRemoteName(project.workspaceRoot).pipe(
+            Effect.flatMap((remoteName) =>
+              git
+                .resolveDefaultBranchName(project.workspaceRoot, remoteName)
+                .pipe(
+                  Effect.map((branch) =>
+                    branch === null ? null : GitRefName.make(`${remoteName}/${branch}`),
+                  ),
                 ),
-              }
-            : input.workspaceStrategy;
+            ),
+            Effect.orElseSucceed(() => null),
+          );
+          let baseRef: typeof GitRefName.Type;
+          if (remoteDefault !== null) {
+            baseRef = remoteDefault;
+          } else {
+            const fallback = yield* defaultWorktreeStrategy(project.workspaceRoot);
+            baseRef = fallback?.type === "worktree" ? fallback.baseRef : GitRefName.make("HEAD");
+          }
+          workspaceStrategy = {
+            ...input.workspaceStrategy,
+            baseRef,
+          };
+        }
+      } else {
+        workspaceStrategy = input.workspaceStrategy;
+      }
       let validatedModelSelection = input.modelSelection;
       if (!replaying && input.modelSelection !== undefined) {
         const requestedSelection = input.modelSelection;
@@ -704,26 +529,7 @@ const launchesThread = McpToolAccess.startsThreads(
             ? requestedSelection
             : { ...requestedSelection, options };
         });
-        const cachedProviders = yield* registry.getProviders;
-        const cachedProvider = cachedProviders.find(
-          (candidate) => candidate.instanceId === instanceId,
-        );
-        const checked = validateSelection(cachedProviders).pipe(
-          Effect.catchIf(
-            (error) =>
-              error.code === "model_unavailable" &&
-              input.delegatedFrom !== undefined &&
-              cachedProvider?.driver === "devin",
-            () =>
-              registry
-                .refreshForRouting({
-                  instanceId,
-                  models: [model],
-                  ...(cwd === undefined ? {} : { cwd }),
-                })
-                .pipe(Effect.flatMap(validateSelection)),
-          ),
-        );
+        const checked = validateSelection(yield* registry.getProviders);
         validatedModelSelection = yield* cwd === undefined
           ? checked
           : checked.pipe(
@@ -813,47 +619,6 @@ const launchesThread = McpToolAccess.startsThreads(
           message:
             "Pass modelSelection: the project has no default model. orchestrator_capabilities lists providers and models.",
         });
-      const startsWork = Boolean(input.message?.trim()) || attachments.length > 0;
-      if (!replaying && startsWork && input.delegatedFrom !== undefined) {
-        const registry = yield* ProviderRegistry.ProviderRegistry;
-        const provider = (yield* registry.getProviders).find(
-          (candidate) => candidate.instanceId === modelSelection.instanceId,
-        );
-        yield* OrchestrationMcp.confirmDevinHelperModel(
-          registry,
-          provider,
-          modelSelection.model,
-          workspaceStrategy?.type === "existing_worktree"
-            ? workspaceStrategy.worktreePath
-            : project?.workspaceRoot,
-        );
-      }
-      if (!replaying && startsWork) {
-        const registry = yield* ProviderRegistry.ProviderRegistry;
-        const blocks = yield* ProviderBlocks;
-        const refusalIn = (providers: ReadonlyArray<ServerProvider>) =>
-          DateTime.now.pipe(
-            Effect.map((now) => {
-              const provider = providers.find(
-                (candidate) => candidate.instanceId === modelSelection.instanceId,
-              );
-              const nowMs = DateTime.toEpochMillis(now);
-              return provider === undefined
-                ? undefined
-                : helperStartRefusal(provider, modelSelection.model, nowMs, blocks);
-            }),
-          );
-        // A fresh probe may show the sign-in or quota came back.
-        const refusal =
-          (yield* refusalIn(yield* registry.getProviders)) === undefined
-            ? undefined
-            : yield* refusalIn(yield* registry.refreshInstance(modelSelection.instanceId));
-        if (refusal !== undefined)
-          return yield* new OrchestratorMcpFailure({
-            code: "provider_unavailable",
-            message: `${refusal} No thread was created.`,
-          });
-      }
       let startedRuntimeMode =
         projectDefaults !== undefined && input.runtimeMode === undefined
           ? yield* resolveRuntimeMode(runtimeMode, projectDefaults.defaultRuntimeMode).pipe(
@@ -873,13 +638,13 @@ const launchesThread = McpToolAccess.startsThreads(
         commandId,
         threadId,
         projectId,
+        ...(reviewPullRequest === undefined ? {} : { reviewPullRequest }),
         title: firstLineTitle(input.title) ?? input.title,
         ...(input.generateTitle === undefined ? {} : { generateTitle: input.generateTitle }),
         ...(input.generateTitle === true ? {} : { titleRenamed: true }),
         modelSelection,
         runtimeMode: startedRuntimeMode,
         interactionMode,
-        ...(input.jobClass === undefined ? {} : { jobClass: input.jobClass }),
         // A worker gets its caller's tools as they are now; later changes stay with the caller.
         ...(caller?.toolOverrides === undefined ? {} : { toolOverrides: caller.toolOverrides }),
         workspaceStrategy: strategy ?? { type: "root" },
@@ -890,6 +655,10 @@ const launchesThread = McpToolAccess.startsThreads(
               initialMessage: {
                 messageId,
                 ...(caller === undefined ? {} : { senderThreadId: caller.id }),
+                // A linked environment's agent has no thread here; the link names it.
+                ...(caller === undefined && scope.client?.senderThread !== undefined
+                  ? { linkedSender: scope.client.senderThread }
+                  : {}),
                 text: input.message ?? "",
                 attachments,
                 ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
@@ -904,11 +673,6 @@ const launchesThread = McpToolAccess.startsThreads(
         ...(linkOrigin === undefined || input.workflowRun === undefined
           ? {}
           : { workflowRun: input.workflowRun }),
-        // A local agent launch inherits its caller's resource-queue bypass
-        // scope; a delegated thread's comes through `delegatedFrom` instead.
-        ...(linkOrigin === undefined && caller !== undefined
-          ? { launchedByThreadId: caller.id }
-          : {}),
       }).pipe(
         Effect.mapError((error) => {
           if (error._tag === "AttachmentClaimError") {
@@ -932,31 +696,7 @@ const launchesThread = McpToolAccess.startsThreads(
           }
           return unavailable();
         }),
-        Effect.tapError(() =>
-          computeApplied === undefined ? Effect.void : computeApplied.undo.pipe(Effect.ignore),
-        ),
       );
-      if (computeApplied !== undefined && input.computeFork !== undefined) {
-        const compute = yield* Effect.serviceOption(ComputeService.ComputeService);
-        if (Option.isSome(compute) && input.delegatedFrom !== undefined && project !== undefined) {
-          yield* compute.value
-            .registerFork({
-              computeId: input.computeFork.computeId,
-              threadId: result.projection.thread.id,
-              projectId,
-              repoRoot: project.workspaceRoot,
-              worktreePath: computeApplied.worktreePath,
-              branch: computeApplied.branch ?? `compute/${input.computeFork.computeId}`,
-              baseCommit: input.computeFork.baseCommit,
-              baseBranch: input.computeFork.baseBranch,
-              hostEnvironmentId: input.delegatedFrom.environmentId,
-              hostThreadId: input.delegatedFrom.threadId,
-              resultBranch: input.computeFork.resultBranch,
-              createdAt: DateTime.formatIso(yield* DateTime.now),
-            })
-            .pipe(Effect.ignore);
-        }
-      }
       const thread = result.projection.thread;
       const run = result.projection.runs.find((run) => run.userMessageId === messageId);
       // A retry leaves the thread's group to the user. One that raced the first call only
@@ -986,94 +726,6 @@ const launchesThread = McpToolAccess.startsThreads(
   // The launched thread carries the caller's link, if it has one.
   "stamped",
 );
-
-const requireComputeOutboxCaller = Effect.fn("mcp.requireComputeOutboxCaller")(function* (
-  action: string,
-) {
-  const scope = yield* McpInvocationContext.McpInvocationContext;
-  if (scope.client?.linked !== true) {
-    return yield* new OrchestratorMcpFailure({
-      code: "capability_denied",
-      message: `Only the linked environment this machine delegated a compute result to can ${action}.`,
-    });
-  }
-  if (scope.client.access !== "full-access") {
-    return yield* new OrchestratorMcpFailure({
-      code: "capability_denied",
-      message: `You need the delegating peer at full access to ${action}; this link is below it.`,
-    });
-  }
-  const peerEnvironmentId = scope.client.peerEnvironmentId;
-  if (peerEnvironmentId === undefined) {
-    return yield* new OrchestratorMcpFailure({
-      code: "capability_denied",
-      message:
-        "A compute outbox call must come from its peer link session, which names no environment.",
-    });
-  }
-  return { peerEnvironmentId };
-});
-
-const requireComputeOutbox = Effect.gen(function* () {
-  const compute = yield* Effect.serviceOption(ComputeService.ComputeService);
-  if (Option.isNone(compute)) {
-    return yield* new OrchestratorMcpFailure({
-      code: "orchestration_error",
-      message: "The compute outbox is not available on this machine.",
-    });
-  }
-  return compute.value;
-});
-
-const computeOutboxFailure = (message: string) =>
-  new OrchestratorMcpFailure({
-    code:
-      message === "This result was delegated to another environment."
-        ? "capability_denied"
-        : message.startsWith("No pending result") || message.startsWith("The pull offset")
-          ? "invalid_request"
-          : "orchestration_error",
-    message,
-  });
-
-/** Shared by the MCP tool and in-process callers with a linked invocation scope. */
-export const computeOutboxPull = Effect.fn("computeOutboxPull")(function* (
-  input: ComputeOutboxPullInput,
-) {
-  const { peerEnvironmentId } = yield* requireComputeOutboxCaller("pull a compute result");
-  const compute = yield* requireComputeOutbox;
-  return yield* compute
-    .pullOutboxEntry({
-      resultId: input.resultId,
-      hostEnvironmentId: peerEnvironmentId,
-      ...(input.offset === undefined ? {} : { offset: input.offset }),
-      ...(input.maxBytes === undefined ? {} : { maxBytes: input.maxBytes }),
-    })
-    .pipe(Effect.mapError(computeOutboxFailure));
-});
-
-export const computeOutboxAck = Effect.fn("computeOutboxAck")(function* (
-  input: ComputeOutboxAckInput,
-) {
-  const { peerEnvironmentId } = yield* requireComputeOutboxCaller("acknowledge a compute result");
-  const compute = yield* requireComputeOutbox;
-  const acknowledged = yield* compute
-    .ackOutboxEntry({
-      resultId: input.resultId,
-      hostEnvironmentId: peerEnvironmentId,
-      ...(input.snapshot === undefined ? {} : { snapshot: input.snapshot }),
-      ...(input.revision === undefined ? {} : { revision: input.revision }),
-    })
-    .pipe(Effect.mapError(computeOutboxFailure));
-  return { resultId: input.resultId, acknowledged };
-});
-
-export const computeOutboxRetry = Effect.fn("computeOutboxRetry")(function* (
-  input: ComputeOutboxRetryInput,
-) {
-  const compute = yield* requireComputeOutbox;
-  return yield* compute.deliver(input.resultId);
-});
 
 export const layer = McpToolAccess.toLayer(ProjectToolkit, {
   t3_thread_launch: McpToolAccess.afterForwarding(
@@ -1133,9 +785,12 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
             code: "invalid_request",
             message: "Every message needs a createdAt that is a date.",
           });
+        const handoffs = yield* HandoffImport.HandoffImport;
+        const uploadOwner = McpInvocationContext.pendingUploadOwner(scope);
+        const { projectId, workspace: scratch } = yield* handoffs.destination(input, uploadOwner);
         const projects = yield* access;
         const project = yield* projects
-          .getById(input.projectId)
+          .getById(projectId)
           .pipe(Effect.mapError(unavailable), Effect.map(Option.getOrUndefined));
         if (project === undefined)
           return yield* new OrchestratorMcpFailure({
@@ -1182,25 +837,26 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
           supportedRuntimeModes: provider?.supportedRuntimeModes,
         });
         const imports = yield* ThreadImportService.ThreadImportService;
-        const handoffs = yield* HandoffImport.HandoffImport;
         const bundle = input.bundle;
         const workspace =
           bundle === undefined
-            ? undefined
-            : handoffs.applyBundle({
-                projectId: input.projectId,
-                repoRoot: project.workspaceRoot,
-                handoffId: input.source.handoffId,
-                fenced: linkOrigin !== undefined && linkOriginIsFenced(linkOrigin),
-                bundle,
-                subagentBranches: input.subagentBranches,
-                uploadOwner: McpInvocationContext.pendingUploadOwner(scope),
-              });
+            ? scratch
+            : () =>
+                handoffs.applyBundle({
+                  projectId,
+                  repoRoot: project.workspaceRoot,
+                  handoffId: input.source.handoffId,
+                  fenced: linkOrigin !== undefined && linkOriginIsFenced(linkOrigin),
+                  bundle,
+                  subagentBranches: input.subagentBranches,
+                  uploadOwner,
+                });
         // A moved thread keeps its group only where Thread groups is on.
         const { group, ...moved } = input;
         return yield* imports
           .importThread({
             ...moved,
+            projectId,
             ...(scope.threadGroups === true && group !== undefined ? { group } : {}),
             ...(worktreePath === undefined ? {} : { worktreePath }),
             runtimeMode: offeredMode,
@@ -1209,396 +865,21 @@ export const layer = McpToolAccess.toLayer(ProjectToolkit, {
             ...(workspace === undefined ? {} : { workspace }),
           })
           .pipe(
-            Effect.mapError((error) =>
-              error._tag === "OrchestratorMcpFailure"
-                ? error
-                : new OrchestratorMcpFailure({
-                    code:
-                      error._tag === "ThreadImportProjectMismatchError" ||
-                      error._tag === "ThreadImportOtherLinkError"
-                        ? "invalid_request"
-                        : "orchestration_error",
-                    message: error.message,
-                  }),
+            Effect.mapError(
+              (error) =>
+                new OrchestratorMcpFailure({
+                  // Only workspace preparation runs after the locked lookup found no imported thread.
+                  code:
+                    error._tag === "OrchestratorMcpFailure"
+                      ? "thread_not_found"
+                      : "orchestration_error",
+                  message: error.message,
+                }),
             ),
           );
       }),
     // A moved thread carries the link that moved it, like a launch.
     "stamped",
-  ),
-  t3_compute_land: McpToolAccess.writes(
-    (input) =>
-      Effect.gen(function* () {
-        const scope = yield* McpInvocationContext.McpInvocationContext;
-        if (scope.client?.linked !== true)
-          return yield* new OrchestratorMcpFailure({
-            code: "capability_denied",
-            message: "Only a linked environment landing its compute result here can call this.",
-          });
-        if (scope.client.access !== "full-access")
-          return yield* new OrchestratorMcpFailure({
-            code: "capability_denied",
-            message:
-              "Landing a compute result needs the delegating peer at full access; this link is below it.",
-          });
-        const peerEnvironmentId = scope.client.peerEnvironmentId;
-        if (peerEnvironmentId === undefined)
-          return yield* new OrchestratorMcpFailure({
-            code: "capability_denied",
-            message:
-              "A land call must come from its peer link session, which names no environment.",
-          });
-        if (input.sourceEnvironmentId !== peerEnvironmentId)
-          return yield* new OrchestratorMcpFailure({
-            code: "invalid_request",
-            message: "The result was not sent by the peer its session belongs to.",
-          });
-        if (!input.resultBranch.startsWith("remote/"))
-          return yield* new OrchestratorMcpFailure({
-            code: "invalid_request",
-            message: "Compute results land only on their recorded remote/… branch.",
-          });
-        const compute = yield* Effect.serviceOption(ComputeService.ComputeService).pipe(
-          Effect.flatMap(
-            Option.match({
-              onNone: () =>
-                Effect.fail(
-                  new OrchestratorMcpFailure({
-                    code: "orchestration_error",
-                    message: "Landing compute results is not available on this machine.",
-                  }),
-                ),
-              onSome: Effect.succeed,
-            }),
-          ),
-        );
-        const delegation = yield* compute.delegationById(input.resultId);
-        if (Option.isNone(delegation))
-          return yield* new OrchestratorMcpFailure({
-            code: "invalid_request",
-            message: `This machine did not delegate compute result ${input.resultId}, so it cannot land here.`,
-          });
-        if (delegation.value.environmentId !== peerEnvironmentId)
-          return yield* new OrchestratorMcpFailure({
-            code: "capability_denied",
-            message: "This result was delegated to another machine, not to the calling peer.",
-          });
-        if (delegation.value.resultBranch !== input.resultBranch)
-          return yield* new OrchestratorMcpFailure({
-            code: "invalid_request",
-            message: `This result lands on ${delegation.value.resultBranch}, recorded when it was delegated.`,
-          });
-        if (parseThreadSegmentFromAttachmentId(input.attachmentId) !== "pending") {
-          return yield* new OrchestratorMcpFailure({
-            code: "invalid_request",
-            message: "The bundle must be a pending upload from t3_attachment_prepare_upload.",
-          });
-        }
-        const config = yield* ServerConfig.ServerConfig;
-        const fileSystem = yield* FileSystem.FileSystem;
-        const owners = yield* Effect.serviceOption(PendingUploadOwners.PendingUploadOwners);
-        if (
-          Option.isSome(owners) &&
-          !owners.value.owns(input.attachmentId, McpInvocationContext.pendingUploadOwner(scope))
-        ) {
-          return yield* new OrchestratorMcpFailure({
-            code: "invalid_request",
-            message: "Only the caller that prepared a pending upload can land it.",
-          });
-        }
-        const bundlePath = resolveAttachmentPathById({
-          attachmentsDir: config.attachmentsDir,
-          attachmentId: input.attachmentId,
-        });
-        if (bundlePath === null) {
-          return yield* new OrchestratorMcpFailure({
-            code: "invalid_request",
-            message: "The result bundle upload was not found. Send it again.",
-          });
-        }
-        if (input.repositoryKey === null) {
-          return yield* new OrchestratorMcpFailure({
-            code: "invalid_request",
-            message: "The result names no repository, so its project here cannot be found.",
-          });
-        }
-        const projects = yield* access;
-        const identities = yield* Effect.serviceOption(
-          RepositoryIdentityResolver.RepositoryIdentityResolver,
-        );
-        let target: ResolvedLandTarget | undefined;
-        // Prefer the host-recorded originating project when it still points at
-        // this repository, avoiding unrelated workspace scans and refreshes.
-        if (delegation.value.projectId !== undefined) {
-          const originating = yield* projects.getById(delegation.value.projectId).pipe(
-            Effect.map(Option.getOrUndefined),
-            Effect.orElseSucceed(() => undefined),
-          );
-          if (originating !== undefined) {
-            const rootResolution = resolveStoredPathSync(originating.workspaceRoot);
-            if (rootResolution.status !== "blocked") {
-              const rootPath = rootResolution.path;
-              let identity = Option.isSome(identities)
-                ? yield* identities.value.resolve(rootPath).pipe(Effect.orElseSucceed(() => null))
-                : (originating.repositoryIdentity ?? null);
-              if (Option.isSome(identities)) {
-                if (
-                  identity === null ||
-                  !repositoryIdentityNamesKey(identity, input.repositoryKey)
-                ) {
-                  identity = yield* identities.value
-                    .resolve(rootPath, { refresh: true })
-                    .pipe(Effect.orElseSucceed(() => null));
-                } else {
-                  identity = yield* identities.value
-                    .resolve(rootPath, { localOnly: true })
-                    .pipe(Effect.orElseSucceed(() => null));
-                }
-              }
-              if (identity != null && repositoryIdentityNamesKey(identity, input.repositoryKey)) {
-                target = { project: originating, rootPath };
-              }
-            }
-          }
-        }
-        if (target === undefined) {
-          const matches: Array<ResolvedLandTarget> = [];
-          const needsVerify: Array<ResolvedLandTarget> = [];
-          const staleCandidates: Array<ResolvedLandTarget> = [];
-          let cursor = 0;
-          while (true) {
-            const page = yield* projects
-              .listPage({ cursor, limit: 100 })
-              .pipe(Effect.mapError(unavailable));
-            for (const project of page.projects) {
-              const rootResolution = resolveStoredPathSync(project.workspaceRoot);
-              if (rootResolution.status === "blocked") continue;
-              const rootPath = rootResolution.path;
-              if (Option.isNone(identities)) {
-                if (
-                  project.repositoryIdentity != null &&
-                  repositoryIdentityNamesKey(project.repositoryIdentity, input.repositoryKey)
-                ) {
-                  matches.push({ project, rootPath });
-                }
-                continue;
-              }
-              const cached = yield* identities.value
-                .resolve(rootPath)
-                .pipe(Effect.orElseSucceed(() => null));
-              if (cached !== null && repositoryIdentityNamesKey(cached, input.repositoryKey)) {
-                matches.push({ project, rootPath });
-              } else if (
-                cached === null &&
-                project.repositoryIdentity != null &&
-                repositoryIdentityNamesKey(project.repositoryIdentity, input.repositoryKey)
-              ) {
-                needsVerify.push({ project, rootPath });
-              } else {
-                staleCandidates.push({ project, rootPath });
-              }
-            }
-            if (page.nextCursor === null) break;
-            cursor = page.nextCursor;
-          }
-          if (Option.isSome(identities)) {
-            if (matches.length === 1) {
-              const verified = yield* identities.value
-                .resolve(matches[0]!.rootPath, { localOnly: true })
-                .pipe(Effect.orElseSucceed(() => null));
-              if (verified === null || !repositoryIdentityNamesKey(verified, input.repositoryKey)) {
-                matches.length = 0;
-              }
-            }
-            const seen = getLandRefreshMap(identities.value);
-            const now = yield* Clock.currentTimeMillis;
-            if (matches.length < 2) {
-              for (const candidate of needsVerify) {
-                const refreshed = yield* readLandFresh(identities.value, candidate.rootPath);
-                rememberLandRefresh(seen, candidate.rootPath, {
-                  checkedAt: now,
-                  identity: refreshed,
-                });
-                if (
-                  refreshed !== null &&
-                  repositoryIdentityNamesKey(refreshed, input.repositoryKey)
-                ) {
-                  matches.push(candidate);
-                }
-                if (matches.length >= 2) break;
-              }
-            }
-            if (matches.length < 2) {
-              for (const candidate of staleCandidates) {
-                const previous = seen.get(candidate.rootPath);
-                let refreshed: RepositoryIdentity | null;
-                if (
-                  previous !== undefined &&
-                  now - previous.checkedAt < STALE_LAND_REFRESH_COOLDOWN_MS
-                ) {
-                  refreshed = previous.identity;
-                } else {
-                  refreshed = yield* readLandFresh(identities.value, candidate.rootPath);
-                  rememberLandRefresh(seen, candidate.rootPath, {
-                    checkedAt: now,
-                    identity: refreshed,
-                  });
-                }
-                if (
-                  refreshed !== null &&
-                  repositoryIdentityNamesKey(refreshed, input.repositoryKey)
-                ) {
-                  matches.push(candidate);
-                }
-                if (matches.length >= 2) break;
-              }
-            }
-          }
-          if (matches.length !== 1) {
-            return yield* new OrchestratorMcpFailure({
-              code: "invalid_request",
-              message:
-                matches.length === 0
-                  ? `No project here has this repository (${input.repositoryKey}). The result stays pending there until it does.`
-                  : "Several projects here have this repository. The result stays pending there until one is removed or renamed.",
-            });
-          }
-          target = matches[0]!;
-        }
-        const cleanupUpload = deletePendingAttachment(input.attachmentId).pipe(
-          Effect.provideService(ServerConfig.ServerConfig, config),
-          Effect.provideService(FileSystem.FileSystem, fileSystem),
-          Effect.ignore,
-          Effect.andThen(
-            Option.isSome(owners) ? owners.value.forget(input.attachmentId) : Effect.void,
-          ),
-        );
-        const landed = yield* compute
-          .landOnHost({
-            repoRoot: target.rootPath,
-            bundlePath,
-            resultId: input.resultId,
-            branch: input.resultBranch,
-            tip: input.tip,
-            snapshot: input.snapshot,
-            status: input.status,
-            summary: input.summary,
-            senderEnvironmentId: peerEnvironmentId,
-          })
-          .pipe(
-            Effect.mapError(
-              (error) =>
-                new OrchestratorMcpFailure({
-                  code: "orchestration_error",
-                  message: `Could not land the result on ${input.resultBranch}: ${error.message}`,
-                }),
-            ),
-            Effect.ensuring(cleanupUpload),
-          );
-        return {
-          resultId: input.resultId,
-          branch: landed.branch,
-          tip: input.tip,
-          alreadyLanded: landed.alreadyLanded,
-        };
-      }),
-    { linkedCallers: "allowed" },
-  ),
-  t3_thread_delegated_bypass: McpToolAccess.writes(
-    (input) =>
-      Effect.gen(function* () {
-        const scope = yield* McpInvocationContext.McpInvocationContext;
-        const peerEnvironmentId = scope.client?.peerEnvironmentId;
-        if (scope.client?.linked !== true || peerEnvironmentId === undefined) {
-          return yield* new OrchestratorMcpFailure({
-            code: "capability_denied",
-            message:
-              "Only the linked environment a thread was delegated from can mirror its resource-queue bypass.",
-          });
-        }
-        const { threads } = yield* readCaller();
-        const shell = yield* threads
-          .getThreadShell(input.threadId)
-          .pipe(Effect.mapError(unavailable));
-        const senderThread = scope.client?.senderThread;
-        if (
-          shell === null ||
-          shell.delegatedFrom == null ||
-          shell.delegatedFrom.environmentId !== peerEnvironmentId ||
-          senderThread === undefined ||
-          senderThread.environmentId !== peerEnvironmentId ||
-          senderThread.threadId !== shell.delegatedFrom.threadId
-        ) {
-          return yield* new OrchestratorMcpFailure({
-            code: "capability_denied",
-            message:
-              "This thread was not delegated from the calling linked environment, so its bypass grant is not theirs to set.",
-          });
-        }
-        const result = yield* threads
-          .dispatch({
-            type: "thread.delegated-bypass.set",
-            commandId: yield* newCommandId(),
-            threadId: input.threadId,
-            enabled: input.enabled,
-          })
-          .pipe(Effect.mapError(dispatchFailure));
-        return { sequence: result.sequence };
-      }),
-    { linkedCallers: "allowed" },
-  ),
-  t3_compute_outbox_pull: McpToolAccess.writes((input) => computeOutboxPull(input), {
-    linkedCallers: "allowed",
-  }),
-  t3_compute_outbox_ack: McpToolAccess.writes((input) => computeOutboxAck(input), {
-    linkedCallers: "allowed",
-  }),
-  t3_compute_outbox_retry: McpToolAccess.writes((input) => computeOutboxRetry(input)),
-  t3_compute_outbox_list: McpToolAccess.reads(() =>
-    Effect.gen(function* () {
-      const compute = yield* Effect.serviceOption(ComputeService.ComputeService).pipe(
-        Effect.flatMap(
-          Option.match({
-            onNone: () =>
-              Effect.fail(
-                new OrchestratorMcpFailure({
-                  code: "orchestration_error",
-                  message: "The compute outbox is not available on this machine.",
-                }),
-              ),
-            onSome: Effect.succeed,
-          }),
-        ),
-      );
-      const entries = yield* compute.listOutbox();
-      const scope = yield* McpInvocationContext.McpInvocationContext;
-      // A linked peer sees only results delegated to it, never other hosts'.
-      return {
-        entries:
-          scope.client?.linked === true
-            ? entries.filter((entry) => entry.hostEnvironmentId === scope.client?.peerEnvironmentId)
-            : entries,
-      };
-    }),
-  ),
-  t3_compute_outbox_discard: McpToolAccess.writes((input) =>
-    Effect.gen(function* () {
-      const compute = yield* Effect.serviceOption(ComputeService.ComputeService).pipe(
-        Effect.flatMap(
-          Option.match({
-            onNone: () =>
-              Effect.fail(
-                new OrchestratorMcpFailure({
-                  code: "orchestration_error",
-                  message: "The compute outbox is not available on this machine.",
-                }),
-              ),
-            onSome: Effect.succeed,
-          }),
-        ),
-      );
-      return { resultId: input.resultId, discarded: yield* compute.discard(input.resultId) };
-    }),
   ),
   t3_project_list: McpToolAccess.reads((input) =>
     Effect.gen(function* () {

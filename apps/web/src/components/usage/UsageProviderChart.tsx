@@ -3,12 +3,7 @@ import type { UsageProviderKind } from "@t3tools/contracts";
 import { T, useGT, useLocale, useMessages } from "gt-react";
 import { useLayoutEffect, useRef, useState } from "react";
 
-import {
-  usageChartValue,
-  type UsageChartUnit,
-  type DailyTotals,
-  type HourlyTotals,
-} from "@t3tools/shared/usageMerge";
+import type { DailyTotals, HourlyTotals } from "@t3tools/shared/usageMerge";
 import {
   formatDayShort,
   formatHourShort,
@@ -26,7 +21,7 @@ const TICK_COUNT = 4;
 const PLOT_TOP = 8;
 const NONE_LOADING: ReadonlySet<UsageProviderKind> = new Set();
 
-export type UsageChartMetric = UsageChartUnit;
+export type UsageChartMetric = "tokens" | "cost";
 
 interface UsageProviderChartProps {
   readonly providers: readonly UsageProviderKind[];
@@ -61,7 +56,8 @@ function valueFor(
   metric: UsageChartMetric,
 ): number {
   const entry = totals?.byProvider.get(provider);
-  return usageChartValue(metric, entry) ?? 0;
+  if (entry === undefined) return 0;
+  return metric === "tokens" ? entry.totalTokens : entry.costUsd;
 }
 
 function buildPeriodColumns(
@@ -454,11 +450,7 @@ export function UsageProviderChart({
   const seriesClassName = (loading: boolean) =>
     cn("transition-opacity", loading && "opacity-40 delay-150");
   const format = (value: number) =>
-    metric === "tokens"
-      ? formatTokens(value, locale)
-      : metric === "credits"
-        ? gt`${{ amount: value.toLocaleString(locale, { maximumFractionDigits: 4 }) }} credits`
-        : formatUsd(value, locale);
+    metric === "tokens" ? formatTokens(value, locale) : formatUsd(value, locale);
   const formatPeriod = (period: string) =>
     resolution === "hour"
       ? formatHourShort(period, timeZone, hour12, locale)
@@ -559,14 +551,10 @@ export function UsageProviderChart({
             {resolution === "hour"
               ? metric === "tokens"
                 ? gt`Hourly processed tokens by provider`
-                : metric === "credits"
-                  ? gt`Hourly credits by provider`
-                  : gt`Hourly cost by provider`
+                : gt`Hourly cost by provider`
               : metric === "tokens"
                 ? gt`Daily processed tokens by provider`
-                : metric === "credits"
-                  ? gt`Daily credits by provider`
-                  : gt`Daily cost by provider`}
+                : gt`Daily cost by provider`}
           </caption>
           <thead>
             <tr>

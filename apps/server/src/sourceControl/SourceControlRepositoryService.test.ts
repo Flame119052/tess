@@ -3,9 +3,7 @@ import * as NodePath from "@effect/platform-node/NodePath";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
-import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
-import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import * as Layer from "effect/Layer";
@@ -20,6 +18,7 @@ import {
 
 import * as ServerConfig from "../config.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
+import * as VcsProcess from "../vcs/VcsProcess.ts";
 import type * as SourceControlProvider from "@t3tools/source-control-core/server/SourceControlProvider";
 import * as SourceControlProviderRegistry from "./SourceControlProviderRegistry.ts";
 import * as SourceControlRepositoryService from "./SourceControlRepositoryService.ts";
@@ -34,10 +33,7 @@ function makeProvider(
   overrides: Partial<SourceControlProvider.SourceControlProvider["Service"]> = {},
 ): SourceControlProvider.SourceControlProvider["Service"] {
   const unsupported = (operation: string) =>
-    Effect.die(`unexpected provider operation ${operation}`) as Effect.Effect<
-      never,
-      SourceControlProviderError
-    >;
+    Effect.die(`unexpected provider operation ${operation}`);
 
   return {
     kind: SourceControlProviderKind.make("github"),
@@ -67,27 +63,44 @@ function layer(input: {
   readonly git?: Partial<GitVcsDriver.GitVcsDriver["Service"]>;
   readonly fileSystem?: FileSystem.FileSystem;
 }) {
+  const provider = input.provider ?? makeProvider();
+  const baseGitLayer = GitVcsDriver.layer.pipe(
+    Layer.provide(VcsProcess.layer),
+    Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+  );
   const layerService = SourceControlRepositoryService.layer.pipe(
     Layer.provide(
-      Layer.mock(SourceControlProviderRegistry.SourceControlProviderRegistry)({
-        resolveLink: () => Effect.undefined,
-        get: () => Effect.succeed(input.provider ?? makeProvider()),
-      }),
+      Layer.succeed(
+        SourceControlProviderRegistry.SourceControlProviderRegistry,
+        SourceControlProviderRegistry.SourceControlProviderRegistry.of({
+          resolveLink: () => Effect.undefined,
+          get: () => Effect.succeed(provider),
+          resolveHandle: () => Effect.succeed({ provider, context: null }),
+          resolve: () => Effect.succeed(provider),
+          discover: Effect.succeed([]),
+        }),
+      ),
     ),
     Layer.provide(
-      Layer.mock(GitVcsDriver.GitVcsDriver)({
-        execute: () => Effect.succeed(processOutput()),
-        invalidateRefs: () => Effect.void,
-        ensureRemote: () => Effect.succeed("origin"),
-        pushCurrentBranch: () =>
-          Effect.succeed({
-            status: "pushed" as const,
-            branch: "feature/remote-v1",
-            upstreamBranch: "origin/feature/remote-v1",
-            setUpstream: true,
+      Layer.effect(
+        GitVcsDriver.GitVcsDriver,
+        Effect.map(GitVcsDriver.GitVcsDriver, (base) =>
+          GitVcsDriver.GitVcsDriver.of({
+            ...base,
+            execute: () => Effect.succeed(processOutput()),
+            invalidateRefs: () => Effect.void,
+            ensureRemote: () => Effect.succeed("origin"),
+            pushCurrentBranch: () =>
+              Effect.succeed({
+                status: "pushed" as const,
+                branch: "feature/remote-v1",
+                upstreamBranch: "origin/feature/remote-v1",
+                setUpstream: true,
+              }),
+            ...input.git,
           }),
-        ...input.git,
-      }),
+        ),
+      ).pipe(Layer.provide(baseGitLayer)),
     ),
     Layer.provide(
       ServerConfig.layerTest(
@@ -165,561 +178,26 @@ it.effect("clones a looked-up repository after creating missing parent directori
         remoteUrl: CLONE_URLS.url,
         repository: { provider: SourceControlProviderKind.make("github"), ...CLONE_URLS },
       });
-      assert.strictEqual(cloneCalls.length, 1);
-      const cloneCall = cloneCalls[0]!;
-      assert.strictEqual(path.dirname(cloneCall.cwd), parent);
-      assert.isTrue(path.basename(cloneCall.cwd).startsWith(".t3clone-"));
-      assert.deepStrictEqual(cloneCall.args, [
-        "clone",
-        "--progress",
-        "--filter=blob:none",
-        "--",
-        CLONE_URLS.url,
-        "t3code",
+      assert.deepStrictEqual(cloneCalls, [
+        {
+          cwd: parent,
+          args: ["clone", "--progress", "--", CLONE_URLS.url, "t3code"],
+        },
       ]);
-      assert.strictEqual(
-        yield* fs.readFileString(path.join(destinationPath, "README.md")),
-        "cloned",
-      );
-      assert.deepStrictEqual(yield* fs.readDirectory(parent), ["t3code"]);
     }).pipe(
       Effect.provide(
         layer({
           git: {
             execute: (input) =>
               Effect.gen(function* () {
-                assert.isTrue(yield* fs.exists(parent));
+                assert.isTrue(yield* fs.exists(parent).pipe(Effect.orDie));
                 cloneCalls.push({ cwd: input.cwd, args: input.args });
-                const target = path.join(input.cwd, input.args.at(-1)!);
-                yield* fs.writeFileString(path.join(target, "README.md"), "cloned");
-                return processOutput();
-              }).pipe(Effect.orDie),
-          },
-        }),
-      ),
-    );
-  }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
-);
-
-it.effect(
-  "retries a plain clone and removes a failed partial clone when filters are rejected",
-  () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const parent = yield* fs.makeTempDirectoryScoped({
-        prefix: "t3-source-control-filter-fallback-",
-      });
-      const destinationPath = path.join(parent, "t3code");
-      const calls: Array<ReadonlyArray<string>> = [];
-      const cloneCwds: Array<string> = [];
-
-      const result = yield* Effect.gen(function* () {
-        const service = yield* SourceControlRepositoryService.SourceControlRepositoryService;
-        return yield* service.cloneRepository({
-          remoteUrl: CLONE_URLS.url,
-          destinationPath,
-        });
-      }).pipe(
-        Effect.provide(
-          layer({
-            git: {
-              execute: (input) =>
-                Effect.gen(function* () {
-                  calls.push(input.args);
-                  cloneCwds.push(input.cwd);
-                  const target = path.join(input.cwd, input.args.at(-1)!);
-                  if (input.args.includes("--filter=blob:none")) {
-                    yield* fs
-                      .makeDirectory(path.join(target, ".git"), { recursive: true })
-                      .pipe(Effect.orDie);
-                    yield* fs
-                      .writeFileString(path.join(target, "partial.pack"), "half")
-                      .pipe(Effect.orDie);
-                    yield* (
-                      input.progress?.onStderrLine?.(
-                        "fatal: filtering is not supported by this server",
-                      ) ?? Effect.void
-                    );
-                    return yield* new GitCommandError({
-                      operation: input.operation,
-                      command: "git",
-                      cwd: input.cwd,
-                      detail: "Git command exited with a non-zero status.",
-                      exitCode: 128,
-                    });
-                  }
-                  assert.isFalse(yield* fs.exists(destinationPath).pipe(Effect.orDie));
-                  yield* fs
-                    .writeFileString(path.join(target, "README.md"), "cloned")
-                    .pipe(Effect.orDie);
-                  return processOutput();
-                }),
-            },
-          }),
-        ),
-      );
-
-      assert.deepStrictEqual(calls, [
-        ["clone", "--progress", "--filter=blob:none", "--", CLONE_URLS.url, "t3code"],
-        ["clone", "--progress", "--", CLONE_URLS.url, "t3code"],
-      ]);
-      assert.strictEqual(result.remoteUrl, CLONE_URLS.url);
-      assert.strictEqual(cloneCwds.length, 2);
-      assert.notStrictEqual(cloneCwds[0], cloneCwds[1]);
-      for (const cwd of cloneCwds) {
-        assert.strictEqual(path.dirname(cwd), parent);
-        assert.isTrue(path.basename(cwd).startsWith(".t3clone-"));
-      }
-      assert.strictEqual(
-        yield* fs.readFileString(path.join(destinationPath, "README.md")),
-        "cloned",
-      );
-    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
-);
-
-it.effect("removes an attempt-created destination after a failed clone", () =>
-  Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem;
-    const path = yield* Path.Path;
-    const parent = yield* fs.makeTempDirectoryScoped({ prefix: "t3-source-control-failed-" });
-    const destinationPath = path.join(parent, "t3code");
-
-    const error = yield* Effect.gen(function* () {
-      const service = yield* SourceControlRepositoryService.SourceControlRepositoryService;
-      return yield* Effect.flip(
-        service.cloneRepository({ remoteUrl: CLONE_URLS.url, destinationPath }),
-      );
-    }).pipe(
-      Effect.provide(
-        layer({
-          git: {
-            execute: (input) =>
-              Effect.gen(function* () {
-                const target = path.join(input.cwd, input.args.at(-1)!);
-                yield* fs
-                  .makeDirectory(path.join(target, ".git"), { recursive: true })
-                  .pipe(Effect.orDie);
-                yield* fs
-                  .writeFileString(path.join(target, "partial.pack"), "half")
-                  .pipe(Effect.orDie);
-                yield* input.progress?.onStderrLine?.("fatal: early EOF") ?? Effect.void;
-                return yield* new GitCommandError({
-                  operation: input.operation,
-                  command: "git",
-                  cwd: input.cwd,
-                  detail: "Git command exited with a non-zero status.",
-                  exitCode: 128,
-                });
-              }),
-          },
-        }),
-      ),
-    );
-
-    assert.strictEqual(error.detail, "fatal: early EOF");
-    assert.isFalse(yield* fs.exists(destinationPath));
-    assert.deepStrictEqual(yield* fs.readDirectory(parent), []);
-  }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
-);
-
-it.effect("preserves unrelated files written to the destination during a failed clone", () =>
-  Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem;
-    const path = yield* Path.Path;
-    const parent = yield* fs.makeTempDirectoryScoped({
-      prefix: "t3-source-control-concurrent-",
-    });
-    const destinationPath = path.join(parent, "t3code");
-
-    const error = yield* Effect.gen(function* () {
-      const service = yield* SourceControlRepositoryService.SourceControlRepositoryService;
-      return yield* Effect.flip(
-        service.cloneRepository({ remoteUrl: CLONE_URLS.url, destinationPath }),
-      );
-    }).pipe(
-      Effect.provide(
-        layer({
-          git: {
-            execute: (input) =>
-              Effect.gen(function* () {
-                const target = path.join(input.cwd, input.args.at(-1)!);
-                yield* fs
-                  .makeDirectory(path.join(target, ".git"), { recursive: true })
-                  .pipe(Effect.orDie);
-                yield* fs
-                  .writeFileString(path.join(target, "partial.pack"), "half")
-                  .pipe(Effect.orDie);
-                yield* fs.makeDirectory(destinationPath, { recursive: true }).pipe(Effect.orDie);
-                yield* fs
-                  .writeFileString(path.join(destinationPath, "notes.txt"), "mine")
-                  .pipe(Effect.orDie);
-                yield* input.progress?.onStderrLine?.("fatal: early EOF") ?? Effect.void;
-                return yield* new GitCommandError({
-                  operation: input.operation,
-                  command: "git",
-                  cwd: input.cwd,
-                  detail: "Git command exited with a non-zero status.",
-                  exitCode: 128,
-                });
-              }),
-          },
-        }),
-      ),
-    );
-
-    assert.strictEqual(error.detail, "fatal: early EOF");
-    assert.strictEqual(yield* fs.readFileString(path.join(destinationPath, "notes.txt")), "mine");
-    assert.isFalse(yield* fs.exists(path.join(destinationPath, ".git")));
-    assert.isFalse(yield* fs.exists(path.join(destinationPath, "partial.pack")));
-    assert.deepStrictEqual(yield* fs.readDirectory(parent), ["t3code"]);
-  }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
-);
-
-it.effect("keeps a pre-existing empty destination directory empty after a failed clone", () =>
-  Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem;
-    const path = yield* Path.Path;
-    const parent = yield* fs.makeTempDirectoryScoped({ prefix: "t3-source-control-empty-" });
-    const destinationPath = path.join(parent, "t3code");
-    yield* fs.makeDirectory(destinationPath);
-
-    yield* Effect.gen(function* () {
-      const service = yield* SourceControlRepositoryService.SourceControlRepositoryService;
-      yield* Effect.flip(service.cloneRepository({ remoteUrl: CLONE_URLS.url, destinationPath }));
-    }).pipe(
-      Effect.provide(
-        layer({
-          git: {
-            execute: (input) =>
-              Effect.gen(function* () {
-                const target = path.join(input.cwd, input.args.at(-1)!);
-                yield* fs
-                  .makeDirectory(path.join(target, ".git"), { recursive: true })
-                  .pipe(Effect.orDie);
-                yield* fs
-                  .writeFileString(path.join(target, "partial.pack"), "half")
-                  .pipe(Effect.orDie);
-                yield* input.progress?.onStderrLine?.("fatal: early EOF") ?? Effect.void;
-                return yield* new GitCommandError({
-                  operation: input.operation,
-                  command: "git",
-                  cwd: input.cwd,
-                  detail: "Git command exited with a non-zero status.",
-                  exitCode: 128,
-                });
-              }),
-          },
-        }),
-      ),
-    );
-
-    assert.deepStrictEqual(yield* fs.readDirectory(destinationPath), []);
-    assert.deepStrictEqual(yield* fs.readDirectory(parent), ["t3code"]);
-  }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
-);
-
-it.effect("promotes a successful clone over a pre-existing empty destination", () =>
-  Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem;
-    const path = yield* Path.Path;
-    const parent = yield* fs.makeTempDirectoryScoped({
-      prefix: "t3-source-control-promote-",
-    });
-    const destinationPath = path.join(parent, "t3code");
-    yield* fs.makeDirectory(destinationPath);
-
-    const result = yield* Effect.gen(function* () {
-      const service = yield* SourceControlRepositoryService.SourceControlRepositoryService;
-      return yield* service.cloneRepository({ remoteUrl: CLONE_URLS.url, destinationPath });
-    }).pipe(
-      Effect.provide(
-        layer({
-          git: {
-            execute: (input) =>
-              Effect.gen(function* () {
-                const target = path.join(input.cwd, input.args.at(-1)!);
-                yield* fs.makeDirectory(path.join(target, ".git"), { recursive: true });
-                yield* fs.writeFileString(path.join(target, "README.md"), "cloned");
-                return processOutput();
-              }).pipe(Effect.orDie),
-          },
-        }),
-      ),
-    );
-
-    assert.strictEqual(result.cwd, destinationPath);
-    assert.strictEqual(yield* fs.readFileString(path.join(destinationPath, "README.md")), "cloned");
-    assert.isTrue(yield* fs.exists(path.join(destinationPath, ".git")));
-    assert.deepStrictEqual(yield* fs.readDirectory(parent), ["t3code"]);
-  }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
-);
-
-it.effect.each([
-  ["missing", false],
-  ["pre-existing empty", true],
-] as const)(
-  "keeps files written to a %s destination while a clone finishes",
-  ([, destinationExisted]) =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const parent = yield* fs.makeTempDirectoryScoped({
-        prefix: "t3-source-control-promote-conflict-",
-      });
-      const destinationPath = path.join(parent, "t3code");
-      if (destinationExisted) yield* fs.makeDirectory(destinationPath);
-
-      const error = yield* Effect.gen(function* () {
-        const service = yield* SourceControlRepositoryService.SourceControlRepositoryService;
-        return yield* Effect.flip(
-          service.cloneRepository({ remoteUrl: CLONE_URLS.url, destinationPath }),
-        );
-      }).pipe(
-        Effect.provide(
-          layer({
-            git: {
-              execute: (input) =>
-                Effect.gen(function* () {
-                  const target = path.join(input.cwd, input.args.at(-1)!);
-                  yield* fs.writeFileString(path.join(target, "README.md"), "cloned");
-                  yield* fs.makeDirectory(destinationPath, { recursive: true });
-                  yield* fs.writeFileString(path.join(destinationPath, "notes.txt"), "mine");
-                  return processOutput();
-                }).pipe(Effect.orDie),
-            },
-          }),
-        ),
-      );
-
-      assert.include(error.detail, "not empty");
-      assert.strictEqual(yield* fs.readFileString(path.join(destinationPath, "notes.txt")), "mine");
-      assert.isFalse(yield* fs.exists(path.join(destinationPath, "README.md")));
-      assert.deepStrictEqual(yield* fs.readDirectory(parent), ["t3code"]);
-    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
-);
-
-it.effect("removes clone-created parent directories after a failed clone", () =>
-  Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem;
-    const path = yield* Path.Path;
-    const temporaryDirectory = yield* fs.makeTempDirectoryScoped({
-      prefix: "t3-source-control-parent-cleanup-",
-    });
-    const parent = path.join(temporaryDirectory, "missing", "nested");
-    const destinationPath = path.join(parent, "t3code");
-
-    const error = yield* Effect.gen(function* () {
-      const service = yield* SourceControlRepositoryService.SourceControlRepositoryService;
-      return yield* Effect.flip(
-        service.cloneRepository({ remoteUrl: CLONE_URLS.url, destinationPath }),
-      );
-    }).pipe(
-      Effect.provide(
-        layer({
-          git: {
-            execute: (input) =>
-              Effect.gen(function* () {
-                const target = path.join(input.cwd, input.args.at(-1)!);
-                yield* fs
-                  .writeFileString(path.join(target, "partial.pack"), "half")
-                  .pipe(Effect.orDie);
-                return yield* new GitCommandError({
-                  operation: input.operation,
-                  command: "git",
-                  cwd: input.cwd,
-                  detail: "Git command exited with a non-zero status.",
-                  exitCode: 128,
-                });
-              }),
-          },
-        }),
-      ),
-    );
-
-    assert.include(error.detail, "could not be cloned");
-    assert.deepStrictEqual(yield* fs.readDirectory(temporaryDirectory), []);
-  }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
-);
-
-it.effect(
-  "keeps clone-created parent directories that contain foreign files after a failed clone",
-  () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const temporaryDirectory = yield* fs.makeTempDirectoryScoped({
-        prefix: "t3-source-control-parent-foreign-",
-      });
-      const parent = path.join(temporaryDirectory, "missing", "nested");
-      const destinationPath = path.join(parent, "t3code");
-
-      const error = yield* Effect.gen(function* () {
-        const service = yield* SourceControlRepositoryService.SourceControlRepositoryService;
-        return yield* Effect.flip(
-          service.cloneRepository({ remoteUrl: CLONE_URLS.url, destinationPath }),
-        );
-      }).pipe(
-        Effect.provide(
-          layer({
-            git: {
-              execute: (input) =>
-                Effect.gen(function* () {
-                  const target = path.join(input.cwd, input.args.at(-1)!);
-                  yield* fs
-                    .writeFileString(path.join(target, "partial.pack"), "half")
-                    .pipe(Effect.orDie);
-                  yield* fs
-                    .writeFileString(path.join(parent, "notes.txt"), "mine")
-                    .pipe(Effect.orDie);
-                  return yield* new GitCommandError({
-                    operation: input.operation,
-                    command: "git",
-                    cwd: input.cwd,
-                    detail: "Git command exited with a non-zero status.",
-                    exitCode: 128,
-                  });
-                }),
-            },
-          }),
-        ),
-      );
-
-      assert.include(error.detail, "could not be cloned");
-      assert.isFalse(yield* fs.exists(destinationPath));
-      assert.strictEqual(yield* fs.readFileString(path.join(parent, "notes.txt")), "mine");
-      assert.deepStrictEqual(yield* fs.readDirectory(parent), ["notes.txt"]);
-      assert.deepStrictEqual(yield* fs.readDirectory(temporaryDirectory), ["missing"]);
-    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
-);
-
-it.effect("reruns a clone after a failed attempt without leftover staging state", () =>
-  Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem;
-    const path = yield* Path.Path;
-    const parent = yield* fs.makeTempDirectoryScoped({ prefix: "t3-source-control-rerun-" });
-    const destinationPath = path.join(parent, "t3code");
-    let attempts = 0;
-
-    const cloneOnce = () =>
-      Effect.gen(function* () {
-        const service = yield* SourceControlRepositoryService.SourceControlRepositoryService;
-        return yield* service.cloneRepository({ remoteUrl: CLONE_URLS.url, destinationPath });
-      }).pipe(
-        Effect.provide(
-          layer({
-            git: {
-              execute: (input) =>
-                Effect.gen(function* () {
-                  attempts += 1;
-                  const target = path.join(input.cwd, input.args.at(-1)!);
-                  if (attempts === 1) {
-                    yield* fs
-                      .writeFileString(path.join(target, "partial.pack"), "half")
-                      .pipe(Effect.orDie);
-                    return yield* new GitCommandError({
-                      operation: input.operation,
-                      command: "git",
-                      cwd: input.cwd,
-                      detail: "Git command exited with a non-zero status.",
-                      exitCode: 128,
-                    });
-                  }
-                  yield* fs
-                    .writeFileString(path.join(target, "README.md"), "cloned")
-                    .pipe(Effect.orDie);
-                  return processOutput();
-                }),
-            },
-          }),
-        ),
-      );
-
-    const firstError = yield* Effect.flip(cloneOnce());
-    assert.match(firstError.message, /could not be cloned/);
-    assert.isFalse(yield* fs.exists(destinationPath));
-    assert.deepStrictEqual(yield* fs.readDirectory(parent), []);
-
-    const result = yield* cloneOnce();
-    assert.strictEqual(result.cwd, destinationPath);
-    assert.strictEqual(yield* fs.readFileString(path.join(destinationPath, "README.md")), "cloned");
-    assert.deepStrictEqual(yield* fs.readDirectory(parent), ["t3code"]);
-  }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
-);
-
-it.effect("never deletes a pre-existing non-empty destination on a failed clone", () =>
-  Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem;
-    const path = yield* Path.Path;
-    const parent = yield* fs.makeTempDirectoryScoped({ prefix: "t3-source-control-foreign-" });
-    const destinationPath = path.join(parent, "t3code");
-    yield* fs.makeDirectory(destinationPath);
-    yield* fs.writeFileString(path.join(destinationPath, "notes.txt"), "mine");
-    let cloneCalls = 0;
-
-    const error = yield* Effect.gen(function* () {
-      const service = yield* SourceControlRepositoryService.SourceControlRepositoryService;
-      return yield* Effect.flip(
-        service.cloneRepository({ remoteUrl: CLONE_URLS.url, destinationPath }),
-      );
-    }).pipe(
-      Effect.provide(
-        layer({
-          git: {
-            execute: () =>
-              Effect.sync(() => {
-                cloneCalls += 1;
                 return processOutput();
               }),
           },
         }),
       ),
     );
-
-    assert.include(error.detail, "not empty");
-    assert.strictEqual(cloneCalls, 0);
-    assert.strictEqual(yield* fs.readFileString(path.join(destinationPath, "notes.txt")), "mine");
-  }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
-);
-
-it.effect("cleans up an attempt-created destination when a clone is interrupted", () =>
-  Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem;
-    const path = yield* Path.Path;
-    const parent = yield* fs.makeTempDirectoryScoped({ prefix: "t3-source-control-interrupt-" });
-    const destinationPath = path.join(parent, "t3code");
-    const started = yield* Deferred.make<void>();
-
-    const fiber = yield* Effect.forkDetach(
-      Effect.gen(function* () {
-        const service = yield* SourceControlRepositoryService.SourceControlRepositoryService;
-        return yield* service.cloneRepository({ remoteUrl: CLONE_URLS.url, destinationPath });
-      }).pipe(
-        Effect.provide(
-          layer({
-            git: {
-              execute: (input) =>
-                Effect.gen(function* () {
-                  const target = path.join(input.cwd, input.args.at(-1)!);
-                  yield* fs
-                    .makeDirectory(path.join(target, ".git"), { recursive: true })
-                    .pipe(Effect.orDie);
-                  yield* fs
-                    .writeFileString(path.join(target, "partial.pack"), "half")
-                    .pipe(Effect.orDie);
-                  yield* Deferred.succeed(started, undefined);
-                  return yield* Effect.never;
-                }),
-            },
-          }),
-        ),
-      ),
-    );
-    yield* Deferred.await(started);
-    yield* Fiber.interrupt(fiber);
-
-    assert.isFalse(yield* fs.exists(destinationPath));
-    assert.deepStrictEqual(yield* fs.readDirectory(parent), []);
   }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 
@@ -783,29 +261,22 @@ it.effect("reports clone progress from git's stderr and keeps its error text on 
   }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 
-function rejectingSsh(
-  urls: Array<string>,
-  httpsFails: boolean,
-  reason: GitCommandError["reason"] = "authentication_failed",
-) {
+function rejectingSsh(urls: Array<string>) {
   return {
     execute: (input: GitVcsDriver.ExecuteGitInput) =>
       Effect.gen(function* () {
         const url = input.args.at(-2)!;
         urls.push(url);
-        if (url.startsWith("https://") && !httpsFails) return processOutput();
+        if (url.startsWith("https://")) return processOutput();
         yield* (
-          input.progress?.onStderrLine?.(
-            url.startsWith("https://")
-              ? "fatal: could not read Username for 'https://github.com': terminal prompts disabled"
-              : "git@github.com: Permission denied (publickey).",
-          ) ?? Effect.void
+          input.progress?.onStderrLine?.("git@github.com: Permission denied (publickey).") ??
+          Effect.void
         );
         return yield* new GitCommandError({
           operation: input.operation,
           command: "git",
           cwd: input.cwd,
-          reason,
+          reason: "authentication_failed",
           detail: "Git command exited with a non-zero status.",
         });
       }),
@@ -834,7 +305,7 @@ const cloneInTemporaryDirectory = (
 it.effect("retries a clone over HTTPS when the SSH login is refused", () =>
   Effect.gen(function* () {
     const urls: Array<string> = [];
-    const result = yield* cloneInTemporaryDirectory(rejectingSsh(urls, false), {
+    const result = yield* cloneInTemporaryDirectory(rejectingSsh(urls), {
       remoteUrl: CLONE_URLS.sshUrl,
     });
 
@@ -843,62 +314,55 @@ it.effect("retries a clone over HTTPS when the SSH login is refused", () =>
   }),
 );
 
-it.effect.each(["git@ssh.dev.azure.com:v3/Fabrikam/Project1/fab_repo"])(
-  "retries Azure SSH URL %s using its HTTPS host and repository path",
-  (remoteUrl) =>
-    Effect.gen(function* () {
-      const urls: Array<string> = [];
-      const result = yield* cloneInTemporaryDirectory(rejectingSsh(urls, false), {
-        remoteUrl,
-      });
+it.effect("retries an Azure SSH URL using its HTTPS host and repository path", () =>
+  Effect.gen(function* () {
+    const remoteUrl = "git@ssh.dev.azure.com:v3/Fabrikam/Project1/fab_repo";
+    const urls: Array<string> = [];
+    const result = yield* cloneInTemporaryDirectory(rejectingSsh(urls), {
+      remoteUrl,
+    });
 
-      assert.deepStrictEqual(urls, [
-        remoteUrl,
-        "https://dev.azure.com/Fabrikam/Project1/_git/fab_repo",
-      ]);
-      assert.strictEqual(result.remoteUrl, "https://dev.azure.com/Fabrikam/Project1/_git/fab_repo");
-    }),
+    assert.deepStrictEqual(urls, [
+      remoteUrl,
+      "https://dev.azure.com/Fabrikam/Project1/_git/fab_repo",
+    ]);
+    assert.strictEqual(result.remoteUrl, "https://dev.azure.com/Fabrikam/Project1/_git/fab_repo");
+  }),
 );
 
-it.effect.each([["the caller asked for SSH", "ssh", "authentication_failed"]] as const)(
-  "does not retry over HTTPS when %s",
-  ([, protocol, reason]) =>
-    Effect.gen(function* () {
-      const urls: Array<string> = [];
-      yield* Effect.flip(
-        cloneInTemporaryDirectory(rejectingSsh(urls, false, reason), {
-          remoteUrl: CLONE_URLS.sshUrl,
-          ...(protocol === undefined ? {} : { protocol }),
-        }),
-      );
+it.effect("does not retry over HTTPS when the caller asked for SSH", () =>
+  Effect.gen(function* () {
+    const urls: Array<string> = [];
+    yield* Effect.flip(
+      cloneInTemporaryDirectory(rejectingSsh(urls), {
+        remoteUrl: CLONE_URLS.sshUrl,
+        protocol: "ssh",
+      }),
+    );
 
-      assert.deepStrictEqual(urls, [CLONE_URLS.sshUrl]);
-    }),
+    assert.deepStrictEqual(urls, [CLONE_URLS.sshUrl]);
+  }),
 );
 
 function rejectingHttps(
   calls: Array<{ readonly url: string; readonly env: NodeJS.ProcessEnv | undefined }>,
-  sshFails: boolean,
-  reason: GitCommandError["reason"] = "authentication_failed",
 ) {
   return {
     execute: (input: GitVcsDriver.ExecuteGitInput) =>
       Effect.gen(function* () {
         const url = input.args.at(-2)!;
         calls.push({ url, env: input.env });
-        if (!url.startsWith("http") && !sshFails) return processOutput();
+        if (!url.startsWith("http")) return processOutput();
         yield* (
           input.progress?.onStderrLine?.(
-            url.startsWith("http")
-              ? "fatal: could not read Username for 'https://github.com': terminal prompts disabled"
-              : "git@github.com: Permission denied (publickey).",
+            "fatal: could not read Username for 'https://github.com': terminal prompts disabled",
           ) ?? Effect.void
         );
         return yield* new GitCommandError({
           operation: input.operation,
           command: "git",
           cwd: input.cwd,
-          reason,
+          reason: "authentication_failed",
           detail: "Git command exited with a non-zero status.",
         });
       }),
@@ -908,7 +372,7 @@ function rejectingHttps(
 it.effect("retries a GitHub HTTPS clone over SSH when HTTPS authentication is refused", () =>
   Effect.gen(function* () {
     const calls: Array<{ readonly url: string; readonly env: NodeJS.ProcessEnv | undefined }> = [];
-    const result = yield* cloneInTemporaryDirectory(rejectingHttps(calls, false), {
+    const result = yield* cloneInTemporaryDirectory(rejectingHttps(calls), {
       remoteUrl: "https://github.com/octocat/t3code.git",
     });
 
@@ -923,25 +387,18 @@ it.effect("retries a GitHub HTTPS clone over SSH when HTTPS authentication is re
 );
 
 it.effect.each([
-  [
-    "the caller asked for HTTPS",
-    "https://github.com/octocat/t3code.git",
-    undefined,
-    "https",
-    "authentication_failed",
-  ],
+  ["the caller asked for HTTPS", "https://github.com/octocat/t3code.git", undefined, "https"],
   [
     "the remote is not GitHub",
     "https://gitlab.com/octocat/t3code.git",
     SourceControlProviderKind.make("github"),
     undefined,
-    "authentication_failed",
   ],
-] as const)("does not retry over SSH when %s", ([, remoteUrl, provider, protocol, reason]) =>
+] as const)("does not retry over SSH when %s", ([, remoteUrl, provider, protocol]) =>
   Effect.gen(function* () {
     const calls: Array<{ readonly url: string; readonly env: NodeJS.ProcessEnv | undefined }> = [];
     yield* Effect.flip(
-      cloneInTemporaryDirectory(rejectingHttps(calls, false, reason), {
+      cloneInTemporaryDirectory(rejectingHttps(calls), {
         remoteUrl,
         ...(provider === undefined ? {} : { provider }),
         ...(protocol === undefined ? {} : { protocol }),
@@ -1017,26 +474,13 @@ it.effect("strips embedded credentials from the remote URL it reports", () =>
     const path = yield* Path.Path;
     const parent = yield* fs.makeTempDirectoryScoped({ prefix: "t3-source-control-redact-" });
     const destinationPath = path.join(parent, "t3code");
-    const cloneArgs: Array<ReadonlyArray<string>> = [];
     const result = yield* Effect.gen(function* () {
       const service = yield* SourceControlRepositoryService.SourceControlRepositoryService;
       return yield* service.prepareClone({
         remoteUrl: "https://user:s3cret@github.com/octocat/t3code.git",
         destinationPath,
       });
-    }).pipe(
-      Effect.provide(
-        layer({
-          git: {
-            execute: (input) =>
-              Effect.sync(() => {
-                cloneArgs.push(input.args);
-                return processOutput();
-              }),
-          },
-        }),
-      ),
-    );
+    }).pipe(Effect.provide(layer({})));
     assert.equal(result.remoteUrl, "https://github.com/octocat/t3code.git");
     assert.equal(result.cloneUrl, "https://user:s3cret@github.com/octocat/t3code.git");
   }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
@@ -1163,21 +607,6 @@ it.effect("publishes to the remote name returned by ensureRemote", () => {
   );
 });
 
-function failingPush(reason?: GitCommandError["reason"]) {
-  return {
-    pushCurrentBranch: (cwd: string) =>
-      Effect.fail(
-        new GitCommandError({
-          operation: "GitVcsDriver.pushCurrentBranch.pushWithRequestedRemote",
-          command: "git",
-          cwd,
-          ...(reason === undefined ? {} : { reason }),
-          detail: "Git command exited with a non-zero status.",
-        }),
-      ),
-  } satisfies Partial<GitVcsDriver.GitVcsDriver["Service"]>;
-}
-
 // regression: an auto-selected SSH remote kept failing every later fetch after a refused push
 it.effect("switches an auto-selected remote to HTTPS when the SSH push is refused", () => {
   const gitArgs: Array<ReadonlyArray<string>> = [];
@@ -1210,7 +639,15 @@ it.effect("switches an auto-selected remote to HTTPS when the SSH push is refuse
           pushCurrentBranch: (cwd) => {
             pushAttempts += 1;
             return pushAttempts === 1
-              ? failingPush("authentication_failed").pushCurrentBranch(cwd)
+              ? Effect.fail(
+                  new GitCommandError({
+                    operation: "GitVcsDriver.pushCurrentBranch.pushWithRequestedRemote",
+                    command: "git",
+                    cwd,
+                    reason: "authentication_failed",
+                    detail: "Git command exited with a non-zero status.",
+                  }),
+                )
               : Effect.succeed({
                   status: "pushed" as const,
                   branch: "main",

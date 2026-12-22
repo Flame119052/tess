@@ -37,8 +37,6 @@ import {
 import { derivePendingBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { visibleThreadPullRequests } from "@t3tools/shared/threadPullRequests";
 import * as SecureRandom from "effect/crypto/SecureRandom";
-import * as Clock from "effect/Clock";
-import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Context from "effect/Context";
 import * as Exit from "effect/Exit";
@@ -46,7 +44,6 @@ import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 
-import type { SupervisorConnectionPhase } from "../connection/model.ts";
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import {
   currentSession,
@@ -97,6 +94,8 @@ export interface UpdateProjectInput extends CommandMetadata {
 export interface DeleteProjectInput extends CommandMetadata {
   readonly projectId: ProjectId;
   readonly force?: boolean;
+  readonly expectedThreadIds?: ReadonlyArray<ThreadId>;
+  readonly snapshotSequence?: number;
 }
 
 export interface CreateThreadInput extends CommandMetadata {
@@ -210,7 +209,8 @@ interface StartThreadBootstrap {
   readonly prepareWorktree?: {
     readonly requireWorktree?: boolean;
     readonly projectCwd: string;
-    readonly baseBranch: string;
+    readonly baseBranch?: string;
+    readonly plainProjectBaseBranch?: string;
     readonly branch?: string;
     readonly startFromOrigin?: boolean;
     /** Tracked repositories to give a worktree; absent leaves the choice to the server. */
@@ -241,10 +241,12 @@ export interface StartThreadTurnInput extends ThreadCommandInput {
   /** Defaults to true. Callers with their own retry queue opt out so a dead socket fails fast. */
   readonly resendAfterSocketLoss?: boolean;
   /**
-   * Resends a send whose reply was lost on every new socket until the server answers, for a
-   * caller that cannot otherwise learn whether it landed. Stops when the connection stops trying.
+   * Without a session, waits up to 15 seconds for the next one. Only for a sender that keeps the
+   * text until `onSent` and reports no failure before.
    */
-  readonly resendUntilAnswered?: boolean;
+  readonly waitForSession?: boolean;
+  /** Called when the message leaves. Until then only this client has its text. */
+  readonly onSent?: () => void;
 }
 
 export interface InterruptThreadTurnInput extends ThreadCommandInput {
@@ -262,6 +264,7 @@ export interface RespondToThreadApprovalInput extends ThreadCommandInput {
 export interface RespondToThreadUserInputInput extends ThreadCommandInput {
   readonly requestId: RuntimeRequestId;
   readonly answers: ProviderUserInputAnswers;
+  readonly modelSelection?: ModelSelection;
   readonly attachmentsByQuestionId?: import("@t3tools/contracts").UserInputAttachments;
 }
 
@@ -377,83 +380,63 @@ const dispatch = Effect.fnUntraced(function* (command: OrchestrationV2Command) {
 // stops a frame that kills the socket from looping.
 const MAX_LOST_TRANSPORT_RESENDS = 2;
 
+// Then the message goes back to its sender, so that a host that is gone does not keep the text.
+const UNSENT_MESSAGE_WAIT = "15 seconds";
+
 // A live socket can still carry a command the host never answers; the heartbeat
 // alone would leave the send pending forever.
 const MESSAGE_DISPATCH_TIMEOUT = "60 seconds";
 
-// Reconnect can back off for minutes; Send must return to a recoverable state instead of
-// holding the composer's send lane until the supervisor gives up.
-const MESSAGE_RECONNECT_TIMEOUT_MS = 10_000;
-
-const isReconnectStoppedPhase = (phase: SupervisorConnectionPhase) =>
-  phase === "available" || phase === "blocked" || phase === "offline";
-
-const waitForReplacementSession = Effect.fnUntraced(function* (
-  previousSession: Option.Option<RpcSession>,
-) {
-  const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
-  if (isReconnectStoppedPhase((yield* SubscriptionRef.get(supervisor.state)).phase)) {
-    return false;
-  }
-  const replacement = yield* Effect.raceFirst(
+const nextSession = (
+  supervisor: EnvironmentSupervisor.EnvironmentSupervisor["Service"],
+  previous: Option.Option<RpcSession>,
+) =>
+  Effect.raceFirst(
     SubscriptionRef.changes(supervisor.session).pipe(
       Stream.filter(
         (session) =>
-          Option.isSome(session) &&
-          !(Option.isSome(previousSession) && session.value === previousSession.value),
+          Option.isSome(session) && !(Option.isSome(previous) && session.value === previous.value),
       ),
       Stream.runHead,
     ),
     SubscriptionRef.changes(supervisor.state).pipe(
-      Stream.filter((state) => isReconnectStoppedPhase(state.phase)),
+      Stream.filter((state) => state.phase === "available" || state.phase === "blocked"),
       Stream.runHead,
       Effect.as(Option.none()),
     ),
   );
-  return Option.isSome(replacement);
+
+const awaitSession = Effect.fn("EnvironmentCommands.awaitSession")(function* () {
+  const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
+  if (Option.isNone(yield* SubscriptionRef.get(supervisor.session)))
+    yield* nextSession(supervisor, Option.none()).pipe(Effect.timeoutOption(UNSENT_MESSAGE_WAIT));
+  return yield* currentSession();
 });
 
 const resendAfterSocketLoss = Effect.fn("EnvironmentCommands.resendAfterSocketLoss")(function* <
   A,
   E,
   R,
->(attempt: Effect.Effect<A, E, R>, maxResends = MAX_LOST_TRANSPORT_RESENDS) {
+>(attempt: Effect.Effect<A, E, R>) {
   const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
-  let reconnectStartedAt: number | null = null;
   for (let resends = 0; ; resends += 1) {
     const attemptSession = yield* SubscriptionRef.get(supervisor.session);
     const exit = yield* Effect.exit(attempt);
     if (Exit.isSuccess(exit)) return exit.value;
-    if (!isLostTransportCause(exit.cause) || resends >= maxResends) return yield* exit;
-    const now = yield* Clock.currentTimeMillis;
-    reconnectStartedAt ??= now;
-    const remainingMs = MESSAGE_RECONNECT_TIMEOUT_MS - (now - reconnectStartedAt);
-    const reconnected =
-      remainingMs > 0 &&
-      (yield* waitForReplacementSession(attemptSession).pipe(
-        Effect.timeoutOrElse({
-          duration: Duration.millis(remainingMs),
-          orElse: () => Effect.succeed(false),
-        }),
-      ));
-    if (!reconnected) {
-      return yield* new EnvironmentRpcUnavailableError({
-        environmentId: supervisor.target.environmentId,
-        outcomeUnknown: true,
-        ...translatableMessage(msg`${{ host: supervisor.target.label }} is not connected.`),
-      });
-    }
+    if (!isLostTransportCause(exit.cause) || resends >= MAX_LOST_TRANSPORT_RESENDS)
+      return yield* exit;
+    const replacement = yield* nextSession(supervisor, attemptSession);
+    if (Option.isNone(replacement)) return yield* exit;
   }
 });
 export { resendAfterSocketLoss };
 
-const confirmMessage = Effect.fn("EnvironmentCommands.confirmMessage")(function* <A, E, R>(
-  request: Effect.Effect<A, E, R>,
+const dispatchMessage = Effect.fn("EnvironmentCommands.dispatchMessage")(function* (
+  command: Extract<OrchestrationV2Command, { type: "message.dispatch" }>,
   resend: boolean,
-  maxResends?: number,
 ) {
   const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
-  const attempt = request.pipe(
+  const attempt = dispatch(command).pipe(
     Effect.timeoutOrElse({
       duration: MESSAGE_DISPATCH_TIMEOUT,
       orElse: () =>
@@ -468,15 +451,7 @@ const confirmMessage = Effect.fn("EnvironmentCommands.confirmMessage")(function*
         ),
     }),
   );
-  return yield* resend ? resendAfterSocketLoss(attempt, maxResends) : attempt;
-});
-
-const dispatchMessage = Effect.fn("EnvironmentCommands.dispatchMessage")(function* (
-  command: Extract<OrchestrationV2Command, { type: "message.dispatch" }>,
-  resend: boolean,
-  maxResends?: number,
-) {
-  return yield* confirmMessage(dispatch(command), resend, maxResends);
+  return yield* resend ? resendAfterSocketLoss(attempt) : attempt;
 });
 
 const getProjection = (
@@ -488,6 +463,22 @@ const getProjection = (
     acceptPrunedOffWindowMessages: true,
     ...options,
   });
+
+// A dispatch uses the mode at commit time. Replaying after a lost reply could start a
+// new run under permissions another client raised, so recovery only reads the original run.
+export const confirmSideChatTurn = Effect.fn("EnvironmentCommands.confirmSideChatTurn")(
+  function* (input: { readonly threadId: ThreadId; readonly messageId: MessageId }) {
+    const { thread, runs } = yield* getProjection(input.threadId, { fields: ["runs"] }).pipe(
+      Effect.timeout(2_000),
+    );
+    return (
+      thread.id === input.threadId &&
+      thread.archivedAt === null &&
+      thread.deletedAt === null &&
+      runs.some((run) => run.userMessageId === input.messageId)
+    );
+  },
+);
 
 const persistAttachments = Effect.fn("EnvironmentCommands.persistAttachments")(function* (
   threadId: ThreadId,
@@ -547,6 +538,8 @@ const mutateProject = Effect.fn("EnvironmentCommands.mutateProject")(function* (
         readonly commandId: CommandId;
         readonly projectId: ProjectId;
         readonly force?: boolean;
+        readonly expectedThreadIds?: ReadonlyArray<ThreadId>;
+        readonly snapshotSequence?: number;
       },
 ) {
   return yield* request(WS_METHODS.projectsMutate, mutation);
@@ -607,6 +600,10 @@ export const deleteProject = Effect.fn("EnvironmentCommands.deleteProject")(func
     commandId: yield* allocateCommandId(input),
     projectId: input.projectId,
     ...(input.force === undefined ? {} : { force: input.force }),
+    ...(input.expectedThreadIds === undefined
+      ? {}
+      : { expectedThreadIds: input.expectedThreadIds }),
+    ...(input.snapshotSequence === undefined ? {} : { snapshotSequence: input.snapshotSequence }),
   });
 });
 
@@ -737,20 +734,6 @@ export const setThreadAutoSettle = Effect.fn("EnvironmentCommands.setThreadAutoS
     enabled: input.enabled,
   });
 });
-
-export interface SetThreadResourceBypassInput extends ThreadCommandInput {
-  readonly enabled: boolean;
-}
-export const setThreadResourceBypass = Effect.fn("EnvironmentCommands.setThreadResourceBypass")(
-  function* (input: SetThreadResourceBypassInput) {
-    return yield* dispatch({
-      type: "thread.resource-bypass.set",
-      commandId: yield* allocateCommandId(input),
-      threadId: input.threadId,
-      enabled: input.enabled,
-    });
-  },
-);
 
 export const reorderPinnedThread = Effect.fn("EnvironmentCommands.reorderPinnedThread")(function* (
   input: ReorderPinnedThreadInput,
@@ -931,6 +914,7 @@ const MANUAL_CONTINUATION_FALLBACK_TEXT = "Continue where you left off.";
 export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(function* (
   input: StartThreadTurnInput,
 ) {
+  if (input.waitForSession) yield* awaitSession();
   const commandId = yield* allocateCommandId(input);
   const attachments = yield* persistAttachments(
     input.threadId,
@@ -943,7 +927,7 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
     attachments,
   );
   const resend = input.resendAfterSocketLoss ?? true;
-  const maxResends = input.resendUntilAnswered ? Infinity : undefined;
+  input.onSent?.();
   const bootstrap = input.bootstrap?.createThread;
   const existingThread = input.bootstrap?.existingThread;
   const prepareWorktree = input.bootstrap?.prepareWorktree;
@@ -957,7 +941,12 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
       prepareWorktree !== undefined
         ? {
             type: "worktree" as const,
-            baseRef: prepareWorktree.baseBranch,
+            ...(prepareWorktree.baseBranch === undefined
+              ? {}
+              : { baseRef: prepareWorktree.baseBranch }),
+            ...(prepareWorktree.plainProjectBaseBranch === undefined
+              ? {}
+              : { plainProjectBaseRef: prepareWorktree.plainProjectBaseBranch }),
             ...(prepareWorktree.branch === undefined ? {} : { branch: prepareWorktree.branch }),
             ...(prepareWorktree.startFromOrigin === undefined
               ? {}
@@ -998,7 +987,7 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
         attachments,
       },
     });
-    return yield* confirmMessage(launch, resend, maxResends);
+    return yield* resend ? resendAfterSocketLoss(launch) : launch;
   }
 
   const requestedMode = input.dispatchMode ?? "auto";
@@ -1034,7 +1023,6 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
         dispatchMode: { type: "start_immediately" },
       },
       resend,
-      maxResends,
     );
   }
 
@@ -1066,48 +1054,6 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
       dispatchMode,
     },
     resend,
-    maxResends,
-  );
-});
-
-// Stop must never block the per-thread serial command lane indefinitely during an outage.
-const STOP_RECONNECT_TIMEOUT = "10 seconds";
-
-// Only safe for Stop commands scoped to a known run or subagent ID: unscoped thread.stop
-// cannot safely wait or resend across reconnect without risking interrupting a newer run.
-const resendScopedStopAcrossReconnect = Effect.fn(
-  "EnvironmentCommands.resendScopedStopAcrossReconnect",
-)(function* <A, E, R>(attempt: Effect.Effect<A, E, R>) {
-  const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
-  const run = Effect.gen(function* () {
-    if (Option.isNone(yield* SubscriptionRef.get(supervisor.session))) {
-      yield* waitForReplacementSession(Option.none());
-    }
-    for (let resends = 0; ; resends += 1) {
-      const attemptSession = yield* SubscriptionRef.get(supervisor.session);
-      const exit = yield* Effect.exit(attempt);
-      if (Exit.isSuccess(exit)) return exit.value;
-      if (!isLostTransportCause(exit.cause) || resends >= MAX_LOST_TRANSPORT_RESENDS) {
-        return yield* exit;
-      }
-      if (!(yield* waitForReplacementSession(attemptSession))) {
-        return yield* exit;
-      }
-    }
-  });
-  return yield* run.pipe(
-    Effect.timeoutOrElse({
-      duration: STOP_RECONNECT_TIMEOUT,
-      orElse: () =>
-        Effect.fail(
-          new EnvironmentRpcUnavailableError({
-            environmentId: supervisor.target.environmentId,
-            ...translatableMessage(
-              msg`${{ host: supervisor.target.label }} did not confirm Stop in time. Try again after reconnecting.`,
-            ),
-          }),
-        ),
-    }),
   );
 });
 
@@ -1125,96 +1071,83 @@ export const interruptThreadTurn = Effect.fn("EnvironmentCommands.interruptThrea
       // The parent ends the task even when its child lost track of it. Older
       // servers reject this for app-owned tasks, so the child stop below still runs.
       if (subagent.runId !== null) {
-        const parentStopCommandId = yield* allocateCommandId({});
-        yield* resendScopedStopAcrossReconnect(
-          dispatch({
-            type: "subagent.stop",
-            commandId: parentStopCommandId,
-            threadId: input.threadId,
-            runId: subagent.runId,
-            subagentId: subagent.id,
-          }),
-        ).pipe(Effect.ignore);
+        yield* dispatch({
+          type: "subagent.stop",
+          commandId: yield* allocateCommandId({}),
+          threadId: input.threadId,
+          runId: subagent.runId,
+          subagentId: subagent.id,
+        }).pipe(Effect.ignore);
       }
       threadId = subagent.childThreadId;
     } else {
       if (subagent?.runId == null) return { sequence: 0 };
-      const commandId = yield* allocateCommandId(input);
-      return yield* resendScopedStopAcrossReconnect(
-        dispatch({
-          type: "subagent.stop",
-          commandId,
-          threadId: input.threadId,
-          runId: subagent.runId,
-          subagentId: subagent.id,
-        }),
-      );
+      return yield* dispatch({
+        type: "subagent.stop",
+        commandId: yield* allocateCommandId(input),
+        threadId: input.threadId,
+        runId: subagent.runId,
+        subagentId: subagent.id,
+      });
     }
   }
   // A run named by the caller belongs to the parent, not the rerouted child.
-  const explicitRunId =
+  let runId =
     threadId === input.threadId ? (input.runId ?? (input.turnId as RunId | undefined)) : undefined;
-  if (explicitRunId !== undefined) {
-    const commandId = yield* allocateCommandId(input);
-    return yield* resendScopedStopAcrossReconnect(
-      dispatch({
-        type: "run.interrupt",
-        commandId,
-        threadId,
-        runId: explicitRunId,
-        holdQueue: true,
-      }),
-    );
-  }
-  const config = yield* getInitialServerConfig();
-  if (config.environment.capabilities.threadStop === true) {
-    // A paginated projection can omit commands still running from earlier turns.
-    return yield* dispatch({
-      type: "thread.stop",
-      commandId: yield* allocateCommandId(input),
-      threadId,
-    });
-  }
-  const projection = yield* getProjection(threadId, {
-    fields: ["runs", "providerThreads", "turnItems"],
-  });
-  let runId = projection.runs.findLast(
-    (run) =>
-      run.status === "preparing" ||
-      run.status === "starting" ||
-      run.status === "running" ||
-      run.status === "waiting",
-  )?.id;
   if (runId === undefined) {
-    const latestRun = projection.runs.at(-1);
-    if (
-      derivePendingBackgroundWork({
-        latestRun,
-        providerThreads: projection.providerThreads,
-        turnItems: projection.turnItems,
-        activeProviderThreadId: projection.thread.activeProviderThreadId,
-        runs: projection.runs,
-      }).length > 0
-    ) {
-      runId = latestRun?.id;
-    }
-  }
-  if (runId === undefined) {
-    let result = { sequence: 0 };
-    for (const link of visibleThreadPullRequests(projection.thread.pullRequests ?? [])) {
-      if (link.watch === undefined) continue;
-      result = yield* dispatch({
-        type: "thread.pull-request.watch",
-        commandId: yield* allocateCommandId(result.sequence === 0 ? input : {}),
+    const config = yield* getInitialServerConfig();
+    if (config.environment.capabilities.threadStop === true) {
+      // A paginated projection can omit commands still running from earlier turns.
+      return yield* dispatch({
+        type: "thread.stop",
+        commandId: yield* allocateCommandId(input),
         threadId,
-        host: link.host,
-        repository: link.repository,
-        number: link.number,
-        watching: false,
       });
     }
-    return result;
   }
+  if (runId === undefined) {
+    const projection = yield* getProjection(threadId, {
+      fields: ["runs", "providerThreads", "turnItems"],
+    });
+    runId = projection.runs.findLast(
+      (run) =>
+        run.status === "preparing" ||
+        run.status === "starting" ||
+        run.status === "running" ||
+        run.status === "waiting",
+    )?.id;
+    if (runId === undefined) {
+      const latestRun = projection.runs.at(-1);
+      if (
+        derivePendingBackgroundWork({
+          latestRun,
+          providerThreads: projection.providerThreads,
+          turnItems: projection.turnItems,
+          activeProviderThreadId: projection.thread.activeProviderThreadId,
+          runs: projection.runs,
+        }).length > 0
+      ) {
+        runId = latestRun?.id;
+      }
+    }
+    if (runId === undefined) {
+      let result = { sequence: 0 };
+      for (const link of visibleThreadPullRequests(projection.thread.pullRequests ?? [])) {
+        if (link.watch === undefined) continue;
+        result = yield* dispatch({
+          type: "thread.pull-request.watch",
+          commandId: yield* allocateCommandId(result.sequence === 0 ? input : {}),
+          threadId,
+          host: link.host,
+          repository: link.repository,
+          number: link.number,
+          watching: false,
+        });
+      }
+      return result;
+    }
+  }
+  if (runId === undefined) return { sequence: 0 };
   return yield* dispatch({
     type: "run.interrupt",
     commandId: yield* allocateCommandId(input),
@@ -1245,6 +1178,7 @@ export const respondToThreadUserInput = Effect.fn("EnvironmentCommands.respondTo
       threadId: input.threadId,
       requestId: input.requestId,
       answers: input.answers,
+      ...(input.modelSelection === undefined ? {} : { modelSelection: input.modelSelection }),
       ...(input.attachmentsByQuestionId === undefined
         ? {}
         : { attachmentsByQuestionId: input.attachmentsByQuestionId }),

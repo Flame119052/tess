@@ -11,9 +11,7 @@ import * as Scope from "effect/Scope";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
-import * as Fiber from "effect/Fiber";
 import * as TestClock from "effect/testing/TestClock";
-import * as CodexErrors from "effect-codex-app-server/errors";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
 import {
@@ -21,6 +19,7 @@ import {
   checkCodexProviderStatus,
   codexCustomEndpoint,
   codexRoutesSpendNativeQuota,
+  codexSupportedRuntimeModes,
   makeCodexSkillsProbe,
   mapCodexModelCapabilities,
 } from "./CodexProvider.ts";
@@ -212,192 +211,6 @@ it.effect("closing the provider stops a probed Codex during or after the probe",
   }).pipe(Effect.provide(NodeServices.layer), Effect.provideService(HostProcess.Platform, "linux")),
 );
 
-const deadSpawner = ChildProcessSpawner.make(() =>
-  Effect.succeed(
-    ChildProcessSpawner.makeHandle({
-      pid: ChildProcessSpawner.ProcessId(1),
-      exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(1)),
-      exitStatus: Effect.succeed({
-        _tag: "Exited",
-        code: ChildProcessSpawner.ExitCode(1),
-      } as const),
-      isRunning: Effect.succeed(false),
-      kill: () => Effect.void,
-      unref: Effect.succeed(Effect.void),
-      stdin: Sink.drain,
-      stdout: Stream.empty,
-      stderr: Stream.empty,
-      all: Stream.empty,
-      getInputFd: () => Sink.drain,
-      getOutputFd: () => Stream.empty,
-    }),
-  ),
-);
-
-const errnoCause = (code: string) => Object.assign(new Error(`spawn codex ${code}`), { code });
-
-it.effect("reports a genuinely missing Codex CLI as not installed", () =>
-  Effect.gen(function* () {
-    const providerScope = yield* Scope.make();
-    const snapshot = yield* checkCodexProviderStatus(
-      defaultCodexSettings,
-      () =>
-        Effect.fail(
-          new CodexErrors.CodexAppServerSpawnError({
-            command: "codex app-server",
-            cause: errnoCause("ENOENT"),
-          }),
-        ),
-      {},
-    ).pipe(
-      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, deadSpawner),
-      Effect.provideService(Scope.Scope, providerScope),
-    );
-    assert.strictEqual(snapshot.installed, false);
-    assert.strictEqual(snapshot.status, "error");
-    assert.strictEqual(snapshot.auth.status, "unknown");
-    assert.strictEqual(snapshot.checkIssue, undefined);
-    assert.match(snapshot.message ?? "", /Could not start Codex CLI/);
-    yield* Scope.close(providerScope, Exit.void);
-  }).pipe(Effect.provide(NodeServices.layer), Effect.provideService(HostProcess.Platform, "linux")),
-);
-
-it.effect("reports a busy-machine spawn failure as transient, never as missing or signed out", () =>
-  Effect.gen(function* () {
-    const providerScope = yield* Scope.make();
-    const snapshot = yield* checkCodexProviderStatus(
-      defaultCodexSettings,
-      () =>
-        Effect.fail(
-          new CodexErrors.CodexAppServerSpawnError({
-            command: "codex app-server",
-            cause: errnoCause("EAGAIN"),
-          }),
-        ),
-      {},
-    ).pipe(
-      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, deadSpawner),
-      Effect.provideService(Scope.Scope, providerScope),
-    );
-    assert.strictEqual(snapshot.installed, true);
-    assert.strictEqual(snapshot.status, "warning");
-    assert.strictEqual(snapshot.auth.status, "unknown");
-    assert.strictEqual(snapshot.checkIssue, "transient");
-    assert.match(snapshot.message ?? "", /Refresh to try again/);
-    yield* Scope.close(providerScope, Exit.void);
-  }).pipe(Effect.provide(NodeServices.layer), Effect.provideService(HostProcess.Platform, "linux")),
-);
-
-it.effect("reports a permission-denied Codex CLI distinctly from a missing one", () =>
-  Effect.gen(function* () {
-    const providerScope = yield* Scope.make();
-    const snapshot = yield* checkCodexProviderStatus(
-      defaultCodexSettings,
-      () =>
-        Effect.fail(
-          new CodexErrors.CodexAppServerSpawnError({
-            command: "codex app-server",
-            cause: errnoCause("EACCES"),
-          }),
-        ),
-      {},
-    ).pipe(
-      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, deadSpawner),
-      Effect.provideService(Scope.Scope, providerScope),
-    );
-    assert.strictEqual(snapshot.installed, true);
-    assert.strictEqual(snapshot.status, "error");
-    assert.strictEqual(snapshot.checkIssue, "invalid");
-    assert.match(snapshot.message ?? "", /permission denied/);
-    yield* Scope.close(providerScope, Exit.void);
-  }).pipe(Effect.provide(NodeServices.layer), Effect.provideService(HostProcess.Platform, "linux")),
-);
-
-it.effect("reports a non-executable Codex CLI distinctly from a missing one", () =>
-  Effect.gen(function* () {
-    const providerScope = yield* Scope.make();
-    const snapshot = yield* checkCodexProviderStatus(
-      defaultCodexSettings,
-      () =>
-        Effect.fail(
-          new CodexErrors.CodexAppServerSpawnError({
-            command: "codex app-server",
-            cause: errnoCause("ENOEXEC"),
-          }),
-        ),
-      {},
-    ).pipe(
-      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, deadSpawner),
-      Effect.provideService(Scope.Scope, providerScope),
-    );
-    assert.strictEqual(snapshot.installed, true);
-    assert.strictEqual(snapshot.status, "error");
-    assert.strictEqual(snapshot.checkIssue, "invalid");
-    assert.match(snapshot.message ?? "", /could not run|executable/i);
-    yield* Scope.close(providerScope, Exit.void);
-  }).pipe(Effect.provide(NodeServices.layer), Effect.provideService(HostProcess.Platform, "linux")),
-);
-
-it.effect("reports a probe timeout as transient instead of an unavailable provider", () =>
-  Effect.gen(function* () {
-    const providerScope = yield* Scope.make();
-    const fiber = yield* checkCodexProviderStatus(
-      defaultCodexSettings,
-      () => Effect.never,
-      {},
-    ).pipe(
-      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, deadSpawner),
-      Effect.provideService(Scope.Scope, providerScope),
-      Effect.forkChild,
-    );
-    yield* TestClock.adjust("21 seconds");
-    const exit = yield* Fiber.await(fiber);
-    assert.isTrue(Exit.isSuccess(exit));
-    if (Exit.isSuccess(exit)) {
-      assert.strictEqual(exit.value.status, "warning");
-      assert.strictEqual(exit.value.installed, true);
-      assert.strictEqual(exit.value.checkIssue, "transient");
-      assert.strictEqual(exit.value.auth.status, "unknown");
-    }
-    yield* Scope.close(providerScope, Exit.void);
-  }).pipe(Effect.provide(NodeServices.layer), Effect.provideService(HostProcess.Platform, "linux")),
-);
-
-it.effect("recovers from a transient failure to the real signed-out state on refresh", () =>
-  Effect.gen(function* () {
-    const providerScope = yield* Scope.make();
-    const check = (probe?: Parameters<typeof checkCodexProviderStatus>[1]) =>
-      checkCodexProviderStatus(defaultCodexSettings, probe, {}).pipe(
-        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, deadSpawner),
-        Effect.provideService(Scope.Scope, providerScope),
-      );
-    const busy = yield* check(() =>
-      Effect.fail(
-        new CodexErrors.CodexAppServerSpawnError({
-          command: "codex app-server",
-          cause: errnoCause("EMFILE"),
-        }),
-      ),
-    );
-    assert.strictEqual(busy.checkIssue, "transient");
-    assert.strictEqual(busy.auth.status, "unknown");
-
-    // The next targeted refresh runs the probe again and reports the real state.
-    const refreshed = yield* check(() =>
-      Effect.succeed({
-        account: { account: null, requiresOpenaiAuth: true },
-        version: "0.156.1",
-        models: [],
-        skills: [],
-      }),
-    );
-    assert.strictEqual(refreshed.checkIssue, undefined);
-    assert.strictEqual(refreshed.installed, true);
-    assert.strictEqual(refreshed.auth.status, "unauthenticated");
-    yield* Scope.close(providerScope, Exit.void);
-  }).pipe(Effect.provide(NodeServices.layer), Effect.provideService(HostProcess.Platform, "linux")),
-);
-
 it("maps current Codex model capability fields", () => {
   const capabilities = mapCodexModelCapabilities({
     additionalSpeedTiers: [],
@@ -427,7 +240,6 @@ it("maps current Codex model capability fields", () => {
         description: "Maximum reasoning",
         reasoningEffort: "super-high",
       },
-      { reasoningEffort: "persistent", description: "Keep working on long-running tasks" },
     ],
   });
 
@@ -436,20 +248,7 @@ it("maps current Codex model capability fields", () => {
       id: "reasoningEffort",
       label: "Reasoning",
       type: "select",
-      role: "reasoning",
-      options: [
-        {
-          id: "super-high",
-          label: "super-high",
-          description: "Maximum reasoning",
-          isDefault: true,
-        },
-        {
-          id: "persistent",
-          label: "Persistent",
-          description: "Keep working on long-running tasks",
-        },
-      ],
+      options: [{ id: "super-high", label: "super-high", isDefault: true }],
       currentValue: "super-high",
     },
     {
@@ -580,4 +379,20 @@ it("reports native quota only for an OpenAI login on a native route", () => {
   );
   assert.strictEqual(codexCustomEndpoint({ openai_base_url: "https://chatgpt.com/x" }), undefined);
   assert.strictEqual(codexCustomEndpoint({}), undefined);
+});
+
+it("offers only the modes whose sandbox Codex's managed requirements allow", () => {
+  assert.deepStrictEqual(
+    codexSupportedRuntimeModes({
+      requirements: { allowedSandboxModes: ["read-only", "workspace-write"] },
+    }),
+    ["approval-required", "auto-accept-edits", "auto"],
+  );
+  assert.deepStrictEqual(
+    codexSupportedRuntimeModes({ requirements: { allowedSandboxModes: ["workspace-write"] } }),
+    ["auto-accept-edits", "auto"],
+  );
+  assert.strictEqual(codexSupportedRuntimeModes({ requirements: null }), undefined);
+  assert.strictEqual(codexSupportedRuntimeModes({ requirements: {} }), undefined);
+  assert.strictEqual(codexSupportedRuntimeModes(undefined), undefined);
 });

@@ -25,7 +25,12 @@ import { chatGptModels } from "../CodexChatGptModels.ts";
 import { makeCodexManagedRuntime } from "../CodexManagedRuntime.ts";
 import { CodexInstallationError, type CodexExecutable } from "../CodexInstallation.ts";
 import { ProviderDriverError } from "../Errors.ts";
-import { createCodexAdapterV2 } from "../../orchestration-v2/Adapters/CodexAdapterV2.ts";
+import { makeLazyProviderAdapter } from "@t3tools/provider-core/server/lazyAdapter";
+import { turnScopedSelectionTransition } from "@t3tools/provider-core/server/selectionTransition";
+import {
+  codexViewedIdlePolicy,
+  CodexProviderCapabilities,
+} from "../../orchestration-v2/Adapters/CodexAdapterSupport.ts";
 import {
   checkCodexProviderStatus,
   makePendingCodexProvider,
@@ -39,26 +44,7 @@ import {
 } from "@t3tools/provider-core/server/driver";
 import { codexContinuationIdentity } from "./CodexHomeLayout.ts";
 import { withInstanceIdentity } from "@t3tools/provider-core/server/instanceIdentity";
-import {
-  classifyProviderProbeFailure,
-  transientCheckMessage,
-} from "@t3tools/provider-core/server/snapshotProbe";
 import { HttpClient } from "effect/http";
-
-/**
- * Why managed resolution failed: absent only with positive evidence nothing is installed,
- * transient when the machine could not answer (busy, timeout, resource failure), and invalid
- * for a recorded install that is broken or unsupported, where setup is the remedy.
- */
-export const managedResolveFailureKind = (
-  error: CodexInstallationError,
-): "missing" | "transient" | "invalid" => {
-  if (/couldn't verify/iu.test(error.detail)) return "transient";
-  const classified = classifyProviderProbeFailure(error.cause);
-  if (classified === "missing") return "missing";
-  if (classified === "transient") return "transient";
-  return "invalid";
-};
 const DRIVER = ProviderDriverKind.make("codex");
 const INSTALLING_PHASES: ReadonlySet<ProviderInstallState["phase"]> = new Set([
   "downloading",
@@ -134,7 +120,9 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
           latestVersion: state.version,
           managedUpdate: { lockKey: `${DRIVER}-managed`, run: updateManagedRuntime },
         }
-      : manualMaintenance;
+      : state.source === "local" && state.executablePath
+        ? { ...manualMaintenance, installPath: state.executablePath }
+        : manualMaintenance;
   const withVersionAdvisory =
     (executable: CodexExecutable) =>
     (snapshot: ServerProvider): Effect.Effect<ServerProvider> =>
@@ -163,6 +151,7 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
     Effect.map((draft) =>
       stamp({
         ...draft,
+        auth: { ...draft.auth, subscriptionSharing: true },
         models: [],
         setup,
         runtimePaths,
@@ -173,36 +162,8 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
   const check = Effect.gen(function* () {
     const base = yield* pending;
     if (!enabled) return base;
-    const resolved = yield* runtime.installation.resolve().pipe(Effect.result);
-    if (resolved._tag === "Failure") {
-      const failure = resolved.failure;
-      const kind = managedResolveFailureKind(failure);
-      if (kind === "transient")
-        return {
-          ...base,
-          installed: true,
-          version: null,
-          models: [],
-          status: "warning" as const,
-          auth: { status: "unknown" as const },
-          checkIssue: "transient" as const,
-          message: transientCheckMessage("Codex"),
-        };
-      if (kind === "invalid")
-        return {
-          ...base,
-          installed: true,
-          status: "error" as const,
-          checkIssue: "invalid" as const,
-          models: [],
-          message:
-            classifyProviderProbeFailure(failure.cause) === "permission"
-              ? "Permission denied while reading or running Codex. Check executable and installation directory permissions."
-              : failure.detail.startsWith("Codex is not installed")
-                ? "Could not verify the configured Codex installation. Check the executable and installation directory."
-                : failure.detail,
-          auth: { status: "unknown" as const },
-        };
+    const executable = yield* runtime.installation.resolve().pipe(Effect.option);
+    if (Option.isNone(executable))
       return {
         ...base,
         installed: false,
@@ -210,17 +171,15 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
         message: "Set up Codex to get started.",
         auth: { status: "unauthenticated" as const },
       };
-    }
-    const executable = resolved.success;
-    if (executable.source === "managed" && (yield* updateChecksEnabled))
+    if (executable.value.source === "managed" && (yield* updateChecksEnabled))
       yield* Effect.forkIn(installation.checkForUpdate, providerScope);
-    const advise = withVersionAdvisory(executable);
+    const advise = withVersionAdvisory(executable.value);
     const saved = yield* runtime.auth.read.pipe(Effect.orElseSucceed(() => Option.none()));
     if (Option.isSome(saved) && !saved.value.scopes.includes("chatgpt.tokens.use.direct"))
       return yield* advise({
         ...base,
         installed: true,
-        version: executable.version,
+        version: executable.value.version,
         models: [],
         message:
           "Signed in with ChatGPT, but token sharing is disabled. Sign in again and enable token sharing, or use another provider.",
@@ -234,7 +193,7 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
       return yield* advise({
         ...base,
         installed: true,
-        version: executable.version,
+        version: executable.value.version,
         models: [],
         message: "Sign in with ChatGPT to use Codex.",
         auth: { status: "unauthenticated" as const },
@@ -245,7 +204,7 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
       unavailable: {
         reason: "unsupported" as const,
         message:
-          "Tess cannot show limits for ChatGPT connections. View your usage in ChatGPT, or use a Codex CLI subscription login to see limits here.",
+          "T3 Code cannot show limits for ChatGPT connections. View your usage in ChatGPT, or use a Codex CLI subscription login to see limits here.",
       },
       externalUsage: { label: "ChatGPT usage", url: "https://chatgpt.com/#settings/Usage" },
     };
@@ -288,7 +247,7 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
         stamp({
           ...draft,
           auth: managedAuth,
-          version: draft.version ?? executable.version,
+          version: draft.version ?? executable.value.version,
           usageLimits,
           models: draft.models.map((model) => ({
             ...model,
@@ -318,7 +277,7 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
           Effect.map((current) => ({
             ...base,
             installed: true,
-            version: executable.version,
+            version: executable.value.version,
             models: [],
             auth: {
               status:
@@ -387,21 +346,22 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
   // Launch settings bind the refresh command to the signed-in profile. The registry
   // already wraps openSession in withAccess, so resolve without re-entering it.
   const models = snapshot.getSnapshot.pipe(Effect.map((value) => value.models));
-  const orchestrationAdapter = yield* createCodexAdapterV2(input, {
-    onUsageLimits: (update) => snapshot.applyUsageLimits(update),
-    models,
-    resolveRuntime: runtime.resolve,
-  }).pipe(
-    Effect.mapError(
-      (cause) =>
-        new ProviderDriverError({
-          driver: DRIVER,
-          instanceId,
-          detail: "Failed to build Codex orchestration adapter.",
-          cause,
-        }),
-    ),
-  );
+  const orchestrationAdapter = yield* makeLazyProviderAdapter({
+    instanceId,
+    driver: DRIVER,
+    checksVersionAtHandshake: false,
+    requiresInstallationWhileRunning: true,
+    viewedIdlePolicy: codexViewedIdlePolicy,
+    getCapabilities: () => Effect.succeed(CodexProviderCapabilities),
+    planSelectionTransition: () => Effect.succeed(turnScopedSelectionTransition()),
+    loadModule: () => import("../../orchestration-v2/Adapters/CodexAdapter.ts"),
+    create: ({ createCodexAdapter }) =>
+      createCodexAdapter(input, {
+        onUsageLimits: (update) => snapshot.applyUsageLimits(update),
+        models,
+        resolveRuntime: runtime.resolve,
+      }),
+  });
   const nativeGeneration = yield* makeCodexTextGeneration(
     config,
     undefined,

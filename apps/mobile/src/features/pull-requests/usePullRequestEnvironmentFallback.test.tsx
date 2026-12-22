@@ -40,6 +40,7 @@ function environment(
     environmentId: EnvironmentId.make(environmentId),
     environmentLabel: environmentId,
     displayUrl: "",
+    isRelayManaged: false,
     isEnabled,
     isPinned: false,
     connectionState,

@@ -1,5 +1,3 @@
-import { tessSections, tessTargets } from "../desk/settingsMap";
-import { studio } from "../desk/experiment";
 import { HOSTED_APP_CHANNEL } from "~/branding";
 import { isElectron } from "~/env";
 import { isMacPlatform, isWindowsPlatform, normalizeSearchText } from "~/lib/utils";
@@ -12,7 +10,7 @@ import {
 } from "@t3tools/client-runtime/source-control-clients";
 import { DEFAULT_KEYBINDINGS } from "@t3tools/shared/keybindings";
 import * as Schema from "effect/Schema";
-import { mFallback, msg, useMessages, type Msg } from "gt-react";
+import { mSource, msg, useMessages, type Msg } from "gt-react";
 import { TYPOGRAPHY_ADVANCED_STORAGE_KEY } from "../../appearanceFonts";
 import { writeLocalStorageValue } from "../../hooks/useLocalStorage";
 import type { MessageResolver } from "../../i18n/messages";
@@ -24,8 +22,6 @@ export type SettingsPath =
   | "/settings/general"
   | "/settings/diagnostics"
   | "/settings/voice"
-  | "/settings/tess"
-  | "/settings/tess-machines"
   | "/settings/appearance"
   | "/settings/chat"
   | "/settings/diffs"
@@ -60,7 +56,7 @@ export interface SettingsSearchItem {
   readonly title: string | Msg;
   readonly to: SettingsPath;
   readonly targetId?: string;
-  readonly exactAlias?: string | Msg;
+  readonly keybindingCommand?: KeybindingCommand;
   readonly searchTerms?: ReadonlyArray<string | Msg>;
   readonly scope?: SettingsSearchScope;
   readonly desktopOnly?: boolean;
@@ -77,24 +73,27 @@ export interface SettingsSearchItem {
   readonly localEnvironmentOnly?: boolean;
   readonly primaryEnvironmentOnly?: boolean;
   readonly wslAvailableOnly?: boolean;
+  readonly managedTunnelOnly?: boolean;
   readonly peerLinksOnly?: boolean;
   readonly fastWorktreeCheckoutOnly?: boolean;
+  readonly agentFeedbackOnly?: boolean;
   readonly textGeneratorsOnly?: boolean;
   readonly secondary?: boolean;
   readonly requiresThreadAutoSettlement?: boolean;
-  /** A whole sidebar page rather than a row on it. */
-  readonly page?: true;
 }
 
 export interface SettingsSearchAvailability {
   readonly localEnvironmentDisabled?: boolean;
+  readonly hasCloudPublicConfig: boolean;
   readonly hasEnvironment: boolean;
   readonly hasProviderSettingsEnvironment: boolean;
   readonly canManageLocalBackend: boolean;
   readonly isWslSettingsRowVisible: boolean;
   readonly hasThreadAutoSettlement: boolean;
+  readonly managedTunnelActive?: boolean;
   readonly hasPeerLinkHost?: boolean;
   readonly hasFastWorktreeCheckoutEnvironment?: boolean;
+  readonly hasAgentFeedbackEnvironment?: boolean;
   /** An environment without a provider allow-list, which hides text generators. */
   readonly hasTextGeneratorsEnvironment?: boolean;
   readonly hasPrimaryEnvironment?: boolean;
@@ -126,8 +125,6 @@ export const SETTINGS_SECTION_LABELS: Readonly<Record<SettingsPath, string>> = {
   "/settings/labs": msg("Labs"),
   "/settings/about": msg("About"),
   "/settings/voice": msg("Voice"),
-  "/settings/tess": msg("Tess"),
-  "/settings/tess-machines": msg("Tess machines"),
   "/settings/archived": msg("Archive"),
 };
 
@@ -146,43 +143,23 @@ type SettingsNavGroup = {
 
 /** Sidebar order. A group with a hidden heading is set apart on screen by space alone. */
 const ALL_SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
-  ...(studio
-    ? [
-        {
-          heading: msg("Tess"),
-          headingHidden: true,
-          paths: ["/settings/tess", "/settings/voice", "/settings/providers"],
-        } as const,
-        {
-          heading: msg("Connections"),
-          paths: [
-            "/settings/connections",
-            "/settings/tess-machines",
-            "/settings/access",
-            "/settings/secrets",
-          ],
-        } as const,
-      ]
-    : []),
   {
     heading: msg("Preferences"),
-    ...(studio ? {} : { headingHidden: true as const }),
+    headingHidden: true,
     paths: [
       "/settings/general",
       "/settings/appearance",
       "/settings/chat",
       "/settings/diffs",
       "/settings/keybindings",
-      ...(studio
-        ? []
-        : (["/settings/voice", "/settings/tess", "/settings/tess-machines"] as const)),
+      "/settings/voice",
       "/settings/snap-shot",
     ],
   },
   {
     heading: msg("Agents"),
     paths: [
-      ...(studio ? [] : (["/settings/providers"] as const)),
+      "/settings/providers",
       "/settings/tools",
       "/settings/threads",
       "/settings/browser",
@@ -194,14 +171,10 @@ const ALL_SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
     heading: msg("Code"),
     paths: ["/settings/projects", "/settings/source-control", "/settings/worktrees"],
   },
-  ...(studio
-    ? []
-    : [
-        {
-          heading: msg("Connections"),
-          paths: ["/settings/connections", "/settings/access", "/settings/secrets"],
-        } as const,
-      ]),
+  {
+    heading: msg("Connections"),
+    paths: ["/settings/connections", "/settings/access", "/settings/secrets"],
+  },
   {
     heading: msg("More"),
     headingHidden: true,
@@ -252,9 +225,9 @@ const KEYBINDING_SEARCH_ITEMS = STATIC_KEYBINDING_COMMANDS.toSorted((left, right
     id: keybindingSearchAnchorId(command),
     title: commandLabel(command, untranslated),
     to: "/settings/keybindings" as const,
+    keybindingCommand: command,
     searchTerms: [command, ...defaultKeys],
     secondary: true,
-    ...(defaultKeys.length === 0 ? { targetId: "keybindings" } : {}),
   };
 });
 
@@ -263,7 +236,7 @@ export function sourceControlHostSettingsSearchId(kind: string) {
 }
 
 /** Each host's own settings: its accounts and token, or the fields of its settings form. */
-export function sourceControlHostSearchItems(
+function sourceControlHostSearchItems(
   definitions: ReadonlyArray<SourceControlDefinition>,
 ): ReadonlyArray<
   SettingsSearchItem & { readonly id: ReturnType<typeof sourceControlHostSettingsSearchId> }
@@ -281,7 +254,7 @@ export function sourceControlHostSearchItems(
         to: "/settings/source-control" as const,
         searchTerms: [
           credentials
-            ? `${names} ${credentials.cliName} account login user host switch multiple accounts disable sign in token personal access token pat api key credential`
+            ? `${names} ${credentials.cliName} account login user host switch multiple accounts disable sign in token personal access token pat api key credential${credentials.accountRules ? " owner organization org work company per repository" : ""}`
             : `${names} ${Object.keys(definition.settings.fields).join(" ")} token credentials sign in`,
         ],
         environmentOnly: true,
@@ -299,108 +272,7 @@ const SOURCE_CONTROL_HOST_TERMS = sourceControlClients.definitions
   .flatMap((definition) => [definition.label, ...(definition.searchKeywords ?? [])])
   .join(" ");
 
-/** Everyday words for each Tess page, beyond the names on the Tess landing page. */
-const TESS_TARGET_WORDS: Readonly<Record<(typeof tessTargets)[number]["key"], string>> = {
-  profile: msg("about me my name aliases never say inferences assumptions"),
-  personal: msg("project rules agents md instructions quiet learn"),
-  coordinators: msg("coordinator lead owner project identity"),
-  privacy: msg(
-    "delete erase history transcripts recordings overheard quarantine retention storage ram disk message priority mute",
-  ),
-  computer: msg("permissions screen mouse keyboard desktop control automatic mode delegate"),
-  browser: msg("permissions extension chrome sites tabs paired browsers"),
-  workspace: msg("hidden background workspace sessions"),
-  approvals: msg("permissions allow deny confirm ask first tool approvals"),
-  memory: msg("memory memories remembered facts episodic pin edit"),
-  context: msg("what tess sees preview context window"),
-  improve: msg("self improvement pause learning kill switch proposals"),
-  dreams: msg("dream journal review journal"),
-  runtime: msg(
-    "voice model brain conversation model overrides connected services github files web search mcp claude code",
-  ),
-  models: msg("dreaming scouting research reviewing judge local model cloud off"),
-  home: msg("home repo repository accepted improvements scratch"),
-};
-
-/** Preview-only results: Tess pages, Tess machines sections, and everyday words for core pages. */
-const STUDIO_SEARCH_ITEMS = studio
-  ? ([
-      ...tessTargets.map((target) => ({
-        ...target,
-        ...(target.key === "memory" ? { exactAlias: msg("Memory") } : {}),
-        searchTerms: [...target.searchTerms, TESS_TARGET_WORDS[target.key]],
-      })),
-      {
-        id: "provider-accounts",
-        exactAlias: msg("Sign in"),
-        title: msg("Provider accounts"),
-        to: "/settings/providers",
-        targetId: "providers",
-        searchTerms: [
-          msg(
-            "account accounts sign in sign out log in login switch add subscription chatgpt claude codex",
-          ),
-        ],
-      },
-      {
-        id: "tess-machines-tailscale",
-        title: msg("Pair a computer"),
-        to: "/settings/tess-machines",
-        searchTerms: [
-          msg("tailscale tailnet pair pairing code link another computer machine connect"),
-        ],
-      },
-      {
-        id: "tess-machines-hosts",
-        title: msg("Machines Tess can use"),
-        to: "/settings/tess-machines",
-        searchTerms: [msg("approve set up unapprove pin unpin active machine where tess runs")],
-      },
-      {
-        id: "tess-machines-automatic",
-        title: msg("Delay shutdown while Tess is active"),
-        to: "/settings/tess-machines",
-        searchTerms: [msg("automatic behavior shutdown guard quit handoff")],
-      },
-      {
-        id: "tess-machines-backup",
-        title: msg("Automatic moves and backup machine"),
-        to: "/settings/tess-machines",
-        searchTerms: [msg("failover")],
-      },
-      {
-        id: "tess-machines-audit",
-        title: msg("Pairing audit"),
-        to: "/settings/tess-machines",
-        searchTerms: [msg("pairing history events device keys log")],
-      },
-      {
-        id: "tess-machines-fallback",
-        title: msg("Passkey and password"),
-        to: "/settings/tess-machines",
-        searchTerms: [msg("fallback authentication totp authenticator")],
-      },
-      {
-        id: "cloud-sandboxes",
-        title: msg("Cloud sandboxes"),
-        to: "/settings/connections",
-        targetId: "sandboxes",
-        searchTerms: [msg("sandbox sandboxes instabox cloud box full access share logins")],
-      },
-    ] as const satisfies ReadonlyArray<SettingsSearchItem>)
-  : [];
-
-const TESS_TARGET_CONTEXT: ReadonlyMap<string, string> = new Map(
-  tessSections.flatMap(({ title, entries }) => entries.map(([key]) => [`tess-${key}`, title])),
-);
-
-/** The Tess landing group a Tess page result belongs to, shown after the page name. */
-export function settingsSearchResultGroup(item: SettingsSearchItem): string | undefined {
-  return item.to === "/settings/tess" ? TESS_TARGET_CONTEXT.get(item.id) : undefined;
-}
-
-export const SETTINGS_SEARCH_ITEMS = [
-  ...STUDIO_SEARCH_ITEMS,
+const SETTINGS_SEARCH_ITEMS = [
   {
     id: "storage-worktree-keep-when",
     targetId: "storage-worktrees",
@@ -639,6 +511,12 @@ export const SETTINGS_SEARCH_ITEMS = [
     to: "/settings/appearance",
   },
   {
+    id: "shared-panel-width",
+    title: msg("Shared panel width"),
+    to: "/settings/appearance",
+    searchTerms: [msg("right side panel diff changes browser resize size every all threads")],
+  },
+  {
     id: "project-grouping",
     title: msg("Project grouping"),
     to: "/settings/general",
@@ -693,7 +571,17 @@ export const SETTINGS_SEARCH_ITEMS = [
     title: msg("Thread groups"),
     to: "/settings/labs",
     scope: "environment-defaults",
-    searchTerms: [msg("beta group related threads sidebar machines")],
+    searchTerms: [
+      msg(
+        "beta group related threads sidebar machines add to group move to group organize by topic projects forks subagents",
+      ),
+    ],
+  },
+  {
+    id: "thread-group-tint",
+    title: msg("Group color background"),
+    to: "/settings/labs",
+    searchTerms: [msg("beta thread group tint colour background highlight sidebar")],
   },
   {
     id: "boring-sidebar-multiline",
@@ -704,6 +592,12 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("beta boring sidebar folder rows multiline branch pull request details")],
   },
   {
+    id: "broadcast-mode",
+    title: msg("Broadcast mode"),
+    to: "/settings/labs",
+    searchTerms: [msg("streaming screen sharing privacy secrets")],
+  },
+  {
     id: "thread-popout-windows",
     title: msg("Thread pop-out windows"),
     to: "/settings/labs",
@@ -711,6 +605,15 @@ export const SETTINGS_SEARCH_ITEMS = [
     desktopOnly: true,
   },
 
+  {
+    id: "open-threads-at-last-user-message",
+    title: msg("Open threads at your last message"),
+    to: "/settings/chat",
+    searchTerms: [
+      msg("Opening threads"),
+      msg("scroll position anchor jump bottom end last message reply start reading"),
+    ],
+  },
   {
     id: "tool-call-visibility",
     title: msg("Tool calls in chat"),
@@ -742,25 +645,11 @@ export const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
-    id: "linked-environments-beta",
-    title: msg("Linked environments"),
+    id: "guest-links",
+    title: msg("Guest links"),
     to: "/settings/labs",
     scope: "environment-defaults",
-    searchTerms: [msg("beta link another machine vps peer agents work there delegate")],
-  },
-  {
-    id: "keep-links-active",
-    title: msg("Keep links active"),
-    to: "/settings/labs",
-    scope: "environment-defaults",
-    searchTerms: [msg("peer link renewal expiry reconnect")],
-  },
-  {
-    id: "auto-link-environments",
-    title: msg("Automatic linking"),
-    to: "/settings/labs",
-    scope: "environment-defaults",
-    searchTerms: [msg("auto link new machine mesh introduce linked environments both ways")],
+    searchTerms: [msg("beta share guest invite link teammate watch t3 connect tunnel")],
   },
   {
     id: "workflows-beta",
@@ -901,6 +790,14 @@ export const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
+    id: "voice-raw-audio",
+    title: msg("Raw audio"),
+    to: "/settings/voice",
+    searchTerms: [
+      msg("Attach a recording instead of transcribing it when the model supports audio."),
+    ],
+  },
+  {
     id: "speech-models",
     title: msg("Transcription models"),
     to: "/settings/voice",
@@ -935,29 +832,6 @@ export const SETTINGS_SEARCH_ITEMS = [
     title: msg("Test model"),
     to: "/settings/voice",
     searchTerms: [msg("test voice speech model transcription recognition")],
-  },
-  {
-    id: "tess-wake-word",
-    title: msg("Tess Voice & Wake Word"),
-    to: "/settings/voice",
-    searchTerms: [msg("tess wake word hud voice coordinator hands-free silero vad")],
-  },
-  {
-    id: "tess-tts",
-    title: msg("Local Voice Output (TTS)"),
-    to: "/settings/voice",
-    searchTerms: [msg("tts text to speech kokoro kitten voice output speaking rate")],
-  },
-  {
-    id: "tess-voice-engine",
-    title: msg("Voice engine"),
-    to: "/settings/voice",
-  },
-  {
-    id: "tess-voice-memory",
-    title: msg("Combined voice memory"),
-    to: "/settings/voice",
-    searchTerms: [msg("voice memory ram rss budget unload stt tts vad")],
   },
   {
     id: "auto-settle-inactive-threads",
@@ -1005,6 +879,19 @@ export const SETTINGS_SEARCH_ITEMS = [
     title: msg("Thread notifications"),
     to: "/settings/general",
     searchTerms: [msg("notification sound alert completion input approval desktop")],
+  },
+  {
+    id: "notifications-only-when-needed",
+    title: msg("Only when a thread needs you"),
+    to: "/settings/general",
+    searchTerms: [msg("notification sound quiet completion finished approval input failure")],
+  },
+  {
+    id: "host-request-notifications",
+    title: msg("T3 Connect join requests"),
+    to: "/settings/general",
+    desktopOnly: true,
+    searchTerms: [msg("Notifications"), msg("Add machine")],
   },
   {
     id: "in-app-notifications",
@@ -1124,17 +1011,6 @@ export const SETTINGS_SEARCH_ITEMS = [
     scope: "environment-defaults",
   },
   {
-    id: "auto-update-providers",
-    title: msg("Auto-update providers"),
-    to: "/settings/maintenance",
-    searchTerms: [
-      msg(
-        "automatically upgrade update provider cli background codex claude cursor grok fx kiro opencode antigravity",
-      ),
-    ],
-    scope: "environment-defaults",
-  },
-  {
     id: "continue-threads-after-server-update",
     title: msg("Continue threads after restarts"),
     to: "/settings/maintenance",
@@ -1151,69 +1027,6 @@ export const SETTINGS_SEARCH_ITEMS = [
     to: "/settings/maintenance",
     scope: "environment-defaults",
     searchTerms: [msg("caffeinate sleep prevent stay awake power laptop lid inhibit")],
-  },
-  {
-    id: "load-guard",
-    title: msg("Queue new work when this machine is busy"),
-    to: "/settings/maintenance",
-    scope: "environment-defaults",
-    searchTerms: [
-      msg(
-        "load guard busy overloaded slow reconnecting pause queue wait scope all threads subagents delegated agent started",
-      ),
-    ],
-  },
-  {
-    id: "load-guard-scope",
-    title: msg("Who the load guard waits for"),
-    to: "/settings/maintenance",
-    scope: "environment-defaults",
-    searchTerms: [msg("load guard all threads agent started subagents delegated user turn scope")],
-  },
-  {
-    id: "load-guard-pause-at",
-    title: msg("How busy the machine must be to wait"),
-    to: "/settings/maintenance",
-    scope: "environment-defaults",
-    searchTerms: [msg("load guard struggling busy elevated severe sensitivity pause threshold")],
-  },
-  {
-    id: "load-guard-memory",
-    title: msg("Memory threshold for queueing"),
-    to: "/settings/maintenance",
-    scope: "environment-defaults",
-    ...(studio ? { exactAlias: msg("RAM") } : {}),
-    searchTerms: [msg("load guard memory free percent threshold queue wait")],
-  },
-  {
-    id: "load-guard-cpu",
-    title: msg("Processor load threshold for queueing"),
-    to: "/settings/maintenance",
-    scope: "environment-defaults",
-    searchTerms: [msg("load guard cpu load average per core threshold queue wait")],
-  },
-  {
-    id: "load-guard-disk",
-    title: msg("Disk space threshold for queueing"),
-    to: "/settings/maintenance",
-    scope: "environment-defaults",
-    searchTerms: [msg("load guard disk free space gib threshold queue wait")],
-  },
-  {
-    id: "load-guard-helpers-here",
-    title: msg("Helpers on this machine"),
-    to: "/settings/maintenance",
-    scope: "environment-defaults",
-    searchTerms: [
-      msg("helpers subagents delegated tasks placement other machine linked only when asked"),
-    ],
-  },
-  {
-    id: "load-guard-max-helpers",
-    title: msg("Most helpers at once"),
-    to: "/settings/maintenance",
-    scope: "environment-defaults",
-    searchTerms: [msg("helpers subagents delegated limit maximum concurrent queue wait")],
   },
   {
     id: "background-activity",
@@ -1363,6 +1176,12 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("onboarding setup first run getting started agents import projects")],
   },
   {
+    id: "privacy-policy",
+    title: msg("Privacy policy"),
+    to: "/settings/about",
+    searchTerms: [msg("Legal"), msg("telemetry analytics usage data tracking legal opt out")],
+  },
+  {
     id: "telemetry-export",
     title: msg("OpenTelemetry export"),
     to: "/settings/diagnostics",
@@ -1389,16 +1208,20 @@ export const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
+    id: "agent-feedback",
+    title: msg("Agent feedback"),
+    to: "/settings/maintenance",
+    scope: "environment-defaults",
+    agentFeedbackOnly: true,
+    searchTerms: [
+      msg("report bug problem t3 team send feedback agents tools automatic when i ask"),
+    ],
+  },
+  {
     id: "open-source-licenses",
     title: msg("Open source licenses"),
     to: "/settings/about",
     searchTerms: [msg("Legal"), msg("Third-party notices")],
-  },
-  {
-    id: "data-and-privacy",
-    title: msg("Data and privacy"),
-    to: "/settings/about",
-    searchTerms: [msg("what this build sends"), msg("privacy note"), msg("telemetry")],
   },
   {
     id: "keybindings",
@@ -1459,11 +1282,11 @@ export const SETTINGS_SEARCH_ITEMS = [
   },
   {
     id: "usage-providers",
-    title: studio ? msg("External usage sources") : msg("Usage providers"),
+    title: msg("Usage providers"),
     to: "/settings/providers",
     searchTerms: [
       msg(
-        "usage providers sources CLIProxyAPI CLI proxy hub HTTP quota subscription limits management key add remove",
+        "usage sources CLIProxyAPI CLI proxy hub quota subscription limits management key add remove",
       ),
     ],
     providerSettingsOnly: true,
@@ -1479,6 +1302,12 @@ export const SETTINGS_SEARCH_ITEMS = [
     ],
     providerSettingsOnly: true,
     textGeneratorsOnly: true,
+  },
+  {
+    id: "provider-auto-update",
+    title: msg("Automatically update provider CLIs"),
+    to: "/settings/providers",
+    providerSettingsOnly: true,
   },
   {
     id: "provider-health-check-interval",
@@ -1606,7 +1435,7 @@ export const SETTINGS_SEARCH_ITEMS = [
   },
   {
     id: "pull-request-links-open-in-app",
-    title: msg("Open pull requests in Tess"),
+    title: msg("Open pull requests in T3 Code"),
     to: "/settings/diffs",
     searchTerms: [
       `pr commit links ${SOURCE_CONTROL_HOST_LABELS} browser external click default pull request view panel`,
@@ -1774,14 +1603,6 @@ export const SETTINGS_SEARCH_ITEMS = [
     desktopOnly: true,
   },
   {
-    id: "mcp-url",
-    localEnvironmentOnly: true,
-    title: msg("MCP URL"),
-    to: "/settings/access",
-    targetId: "connections-environment",
-    searchTerms: [msg("outside agents chatgpt claude codex hosted bot oauth server address copy")],
-  },
-  {
     id: "network-access",
     title: msg("Network access"),
     to: "/settings/access",
@@ -1813,6 +1634,54 @@ export const SETTINGS_SEARCH_ITEMS = [
     wslAvailableOnly: true,
   },
   {
+    id: "t3-connect",
+    localEnvironmentOnly: true,
+    title: msg("T3 Connect"),
+    to: "/settings/access",
+    targetId: "connections-environment",
+    searchTerms: [msg("managed tunnel cloud other devices remote tunnels limit t3 chat")],
+    desktopOnly: true,
+    cloudOnly: true,
+  },
+  {
+    id: "mcp-url",
+    localEnvironmentOnly: true,
+    title: msg("MCP URL"),
+    to: "/settings/access",
+    targetId: "connections-environment",
+    searchTerms: [msg("outside agents chatgpt claude codex hosted bot oauth server address copy")],
+  },
+  {
+    id: "connect-device-approval",
+    title: msg("Require approval for new devices"),
+    to: "/settings/access",
+    targetId: "connections-environment",
+    searchTerms: [
+      msg("t3 connect devices approve deny trust revoke pairing code security account"),
+    ],
+    cloudOnly: true,
+    managedTunnelOnly: true,
+  },
+  {
+    id: "hold-webhooks-while-offline",
+    localEnvironmentOnly: true,
+    title: msg("Hold webhooks while offline"),
+    to: "/settings/access",
+    targetId: "connections-environment",
+    searchTerms: [msg("webhook automations offline queue mailbox t3 connect")],
+    cloudOnly: true,
+    managedTunnelOnly: true,
+  },
+  {
+    id: "publish-agent-activity",
+    localEnvironmentOnly: true,
+    title: msg("Publish agent activity"),
+    to: "/settings/access",
+    targetId: "connections-environment",
+    searchTerms: [msg("mobile push notifications live activities cloud tunnel")],
+    cloudOnly: true,
+  },
+  {
     id: "preview-tunnel",
     title: msg("Preview tunnel"),
     to: "/settings/access",
@@ -1840,20 +1709,10 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("link peer another machine vps agents work there handoff pairing code")],
   },
   {
-    id: "provider-sign-ins",
-    title: msg("Provider sign-ins"),
-    to: "/settings/connections",
-    searchTerms: [
-      msg(
-        "automatic sync sign in login provider accounts your machine home remote server worker sharing credentials",
-      ),
-    ],
-  },
-  {
     id: "remote-environments",
     title: msg("Environments"),
     to: "/settings/connections",
-    searchTerms: [msg("add pair backend host code ssh config agent tunnel saved")],
+    searchTerms: [msg("add pair backend host code ssh config agent tunnel saved t3 connect")],
   },
   {
     id: "load-balancing",
@@ -1905,8 +1764,6 @@ const SETTINGS_CATEGORY_SCOPES: Readonly<Record<SettingsPath, SettingsSearchScop
   "/settings/projects": "project",
   "/settings/general": null,
   "/settings/voice": null,
-  "/settings/tess": null,
-  "/settings/tess-machines": null,
   "/settings/appearance": null,
   "/settings/chat": null,
   "/settings/diffs": null,
@@ -1970,6 +1827,7 @@ export function getSettingsSearchTargetScope(targetId: string) {
         title: item.title,
         scope: item.scope ?? SETTINGS_CATEGORY_SCOPES[item.to],
         ...(item.requiresThreadAutoSettlement ? { requiresThreadAutoSettlement: true } : {}),
+        ...(item.agentFeedbackOnly ? { agentFeedbackOnly: true } : {}),
       }
     : null;
 }
@@ -2050,6 +1908,7 @@ export function filterAvailableSettingsSearchItems(
   const items: ReadonlyArray<SettingsSearchItem> = SETTINGS_SEARCH_ITEMS;
   return items.filter(
     (item) =>
+      (!item.cloudOnly || availability.hasCloudPublicConfig) &&
       (!item.environmentOnly || availability.hasEnvironment) &&
       (!item.providerSettingsOnly || availability.hasProviderSettingsEnvironment) &&
       (!item.localBackendManagementOnly || availability.canManageLocalBackend) &&
@@ -2057,9 +1916,11 @@ export function filterAvailableSettingsSearchItems(
       (!item.primaryEnvironmentOnly || availability.hasPrimaryEnvironment === true) &&
       (!item.wslAvailableOnly || availability.isWslSettingsRowVisible) &&
       (!item.requiresThreadAutoSettlement || availability.hasThreadAutoSettlement) &&
+      (!item.managedTunnelOnly || availability.managedTunnelActive === true) &&
       (!item.peerLinksOnly || availability.hasPeerLinkHost === true) &&
       (!item.fastWorktreeCheckoutOnly ||
         availability.hasFastWorktreeCheckoutEnvironment === true) &&
+      (!item.agentFeedbackOnly || availability.hasAgentFeedbackEnvironment === true) &&
       (!item.textGeneratorsOnly || availability.hasTextGeneratorsEnvironment === true) &&
       (!item.secretProvidersOnly || availability.hasSecretProvidersEnvironment === true) &&
       (!item.mcpGatewayOnly || availability.hasMcpGatewayEnvironment === true),
@@ -2080,28 +1941,6 @@ export function settingsForThisPlatform(
   );
 }
 
-/** Hyphens read as spaces, so "sign-in" finds "sign in". */
-function searchText(value: string): string {
-  return normalizeSearchText(value.replace(/[-\u2010\u2011\u2013]/g, " "));
-}
-
-interface TokenForm {
-  readonly text: string;
-  readonly matches: (field: string) => boolean;
-}
-
-const anywhere = (text: string): TokenForm => ({ text, matches: (field) => field.includes(text) });
-
-/**
- * A word and, for words ending in "y", its plural, so "memory" finds "memories". Shortening a
- * plural ("labs" to "lab") would match inside other words, so plurals match only as typed.
- */
-function tokenForms(token: string): ReadonlyArray<TokenForm> {
-  const typed = anywhere(token);
-  if (token.length <= 3 || !token.endsWith("y")) return [typed];
-  return [typed, anywhere(`${token.slice(0, -1)}ies`)];
-}
-
 function titleMatchRank(title: string, query: string, queryTokens: ReadonlyArray<string>): number {
   if (title === query) return 5;
   if (title.startsWith(query)) return 4;
@@ -2109,83 +1948,40 @@ function titleMatchRank(title: string, query: string, queryTokens: ReadonlyArray
   return queryTokens.every((token) => title.includes(token)) ? 2 : 0;
 }
 
-interface RankedSetting {
-  readonly item: SettingsSearchItem;
-  readonly index: number;
-  readonly rank: number;
-}
-
-function querySearchForms(query: string) {
-  // Split on spaces first so a hyphenated word stays one phrase: "auto-settle" needs "auto settle".
-  const tokens = normalizeSearchText(query)
-    .split(" ")
-    .map(searchText)
-    .filter((token) => token.length > 0);
-  if (tokens.length === 0) return null;
-  const tokenVariants = tokens.map(tokenForms);
-  return {
-    phrase: tokens.join(" "),
-    tokens,
-    tokenVariants,
-    alternates: tokenVariants.some((forms) => forms.length > 1)
-      ? tokenVariants.map((forms) => forms.at(-1)!)
-      : null,
-  };
-}
-
-function bestTitleRank(title: string, forms: NonNullable<ReturnType<typeof querySearchForms>>) {
-  const typed = titleMatchRank(title, forms.phrase, forms.tokens);
-  // A plural or singular match never outranks the word as typed.
-  const alternate = forms.alternates?.every((form) => form.matches(title)) ? 2.5 : 0;
-  return Math.max(typed, alternate);
-}
-
-function rankSettings(
+export function searchSettings(
   query: string,
-  items: ReadonlyArray<SettingsSearchItem>,
-  translate: (message: string | Msg) => string,
-): ReadonlyArray<RankedSetting> | null {
-  const forms = querySearchForms(query);
-  if (forms === null) return null;
+  items: ReadonlyArray<SettingsSearchItem> = SETTINGS_SEARCH_ITEMS,
+  translate: (message: string | Msg) => string = mSource,
+): ReadonlyArray<SettingsSearchItem> {
+  const normalizedQuery = normalizeSearchText(query);
+  if (normalizedQuery.length === 0) return [];
+  const queryTokens = normalizedQuery.split(" ");
 
-  return settingsForThisPlatform(items).flatMap((item, index) => {
-    const title = searchText(mFallback(item.title));
-    // The title as displayed, so search also works in the active language.
-    const displayedTitle = searchText(translate(item.title));
-    const navLabel = SETTINGS_NAV_LABELS[item.to];
-    const displayedNavLabel = translate(navLabel);
-    const aliases = item.exactAlias
-      ? [searchText(mFallback(item.exactAlias)), searchText(translate(item.exactAlias))]
-      : [];
-    const fields = [
-      title,
-      ...aliases,
-      searchText(SETTINGS_SECTION_LABELS[item.to]),
-      displayedTitle,
-      searchText(translate(SETTINGS_SECTION_LABELS[item.to])),
-      searchText(displayedNavLabel),
-      ...(item.searchTerms ?? []).map((term) => searchText(mFallback(term))),
-      ...(item.searchTerms ?? []).map((term) => searchText(translate(term))),
-    ];
-    if (
-      !forms.tokenVariants.every((variants) =>
-        variants.some((form) => fields.some((field) => form.matches(field))),
-      )
-    )
-      return [];
+  return settingsForThisPlatform(items)
+    .flatMap((item, index) => {
+      const title = normalizeSearchText(mSource(item.title));
+      // The title as displayed, so search also works in the active language.
+      const displayedTitle = normalizeSearchText(translate(item.title));
+      const navLabel = SETTINGS_NAV_LABELS[item.to];
+      const displayedNavLabel = translate(navLabel);
+      const fields = [
+        title,
+        normalizeSearchText(SETTINGS_SECTION_LABELS[item.to]),
+        displayedTitle,
+        normalizeSearchText(translate(SETTINGS_SECTION_LABELS[item.to])),
+        normalizeSearchText(displayedNavLabel),
+        ...(item.searchTerms ?? []).map((term) => normalizeSearchText(mSource(term))),
+        ...(item.searchTerms ?? []).map((term) => normalizeSearchText(translate(term))),
+      ];
+      if (!queryTokens.every((token) => fields.some((field) => field.includes(token)))) return [];
 
-    const rank = Math.max(
-      aliases.includes(forms.phrase) ? 5 : 0,
-      bestTitleRank(title, forms),
-      bestTitleRank(displayedTitle, forms),
-      fields.some((field) => field.includes(forms.phrase)) ? 1 : 0,
-    );
-    return [{ item, index, rank }];
-  });
-}
-
-function sortRanked(ranked: ReadonlyArray<RankedSetting>): ReadonlyArray<SettingsSearchItem> {
-  return ranked
+      const rank = Math.max(
+        titleMatchRank(title, normalizedQuery, queryTokens),
+        titleMatchRank(displayedTitle, normalizedQuery, queryTokens),
+        fields.some((field) => field.includes(normalizedQuery)) ? 1 : 0,
+      );
+      return [{ item, index, rank }];
+    })
     .toSorted(
       (left, right) =>
         Number(left.item.secondary ?? false) - Number(right.item.secondary ?? false) ||
@@ -2193,81 +1989,6 @@ function sortRanked(ranked: ReadonlyArray<RankedSetting>): ReadonlyArray<Setting
         left.index - right.index,
     )
     .map(({ item }) => item);
-}
-
-export function searchSettings(
-  query: string,
-  items: ReadonlyArray<SettingsSearchItem> = SETTINGS_SEARCH_ITEMS,
-  translate: (message: string | Msg) => string = mFallback,
-): ReadonlyArray<SettingsSearchItem> {
-  const ranked = rankSettings(query, items, translate);
-  return ranked === null ? [] : sortRanked(ranked);
-}
-
-const LIMITS_REPORT = {
-  id: "usage-report-limits",
-  title: msg("Usage limits"),
-  to: "/usage",
-} as const;
-
-export type SettingsSearchResult = SettingsSearchItem | typeof LIMITS_REPORT;
-
-/**
- * `searchSettings` plus the sidebar pages whose name matches, so "voice" or "sharing" opens the
- * page itself first. A page result has `page` set and no anchor.
- */
-export function searchSettingsAndPages(
-  query: string,
-  items: ReadonlyArray<SettingsSearchItem>,
-  pages: ReadonlyArray<SettingsPath>,
-  translate: (message: string | Msg) => string = mFallback,
-): ReadonlyArray<SettingsSearchResult> {
-  const ranked = rankSettings(query, items, translate);
-  const forms = querySearchForms(query);
-  if (ranked === null || forms === null) return [];
-  const pageResults = pages.flatMap((to, index): RankedSetting[] => {
-    const label = SETTINGS_NAV_LABELS[to];
-    const rank = Math.max(
-      bestTitleRank(searchText(mFallback(label)), forms),
-      bestTitleRank(searchText(translate(label)), forms),
-    );
-    if (rank < 2) return [];
-    const labelText = searchText(translate(label));
-    const hasPageItem = ranked.some(
-      ({ item }) =>
-        item.to === to &&
-        item.targetId === undefined &&
-        searchText(translate(item.title)) === labelText,
-    );
-    if (hasPageItem) return [];
-    // Half a step ahead of a row with the same title match; ahead of every row on ties.
-    return [
-      {
-        item: { id: `page${to.replaceAll("/", "-")}`, title: label, to, page: true },
-        index: index - pages.length,
-        rank: rank + 0.5,
-      },
-    ];
-  });
-  const settings = sortRanked([...pageResults, ...ranked]);
-  const reportNames = [
-    LIMITS_REPORT.title,
-    msg("Usage"),
-    msg("Limits"),
-    msg("Limit"),
-    msg("Limits reset"),
-    msg("Account limits"),
-    msg("Quota"),
-    msg("Reset times"),
-    msg("Remaining usage"),
-  ];
-  const wantsReport = reportNames.some(
-    (title) =>
-      searchText(mFallback(title)) === forms.phrase ||
-      searchText(translate(title)) === forms.phrase,
-  );
-  if (!wantsReport) return settings;
-  return [LIMITS_REPORT, ...settings];
 }
 
 // These rows only exist with separate fonts on, so a search jump to one turns them on.

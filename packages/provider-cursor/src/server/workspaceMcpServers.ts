@@ -8,7 +8,6 @@ import * as Schema from "effect/Schema";
 import * as ChildProcess from "effect/process/ChildProcess";
 import { spawnAndCollect } from "@t3tools/provider-core/server/snapshotProbe";
 import { parse as parseJsonc, type ParseError } from "jsonc-parser";
-import { LOCAL_GIT_ENV } from "@t3tools/shared/localGit";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 
 // The SDK's own placeholder grammar: `${env:NAME}`, `${NAME}` and `${NAME:-default}`.
@@ -105,12 +104,8 @@ export const cursorWorkspaceMcpServers = Effect.fn("cursorWorkspaceMcpServers")(
   const hostEnvironment = yield* HostProcess.Environment;
   const root = yield* spawnAndCollect(
     "git",
-    ChildProcess.make("git", ["rev-parse", "--show-toplevel"], {
-      cwd,
-      env: LOCAL_GIT_ENV,
-      extendEnv: true,
-    }),
-  ).pipe(Effect.timeout("5 seconds"), Effect.option);
+    ChildProcess.make("git", ["rev-parse", "--show-toplevel"], { cwd }),
+  ).pipe(Effect.option);
   const projectRoot =
     Option.isSome(root) && root.value.code === 0 ? root.value.stdout.replace(/\n$/, "") : cwd;
   const userHome = yield* HostProcess.HomeDirectory;

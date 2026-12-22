@@ -28,7 +28,7 @@ export class ManagedPolicyFileError extends Schema.TaggedError<ManagedPolicyFile
   override readonly [Runtime.errorExitCode] = SERVER_EXIT_CODE_MANAGED_POLICY;
 
   override get message(): string {
-    return `Tess cannot use the managed policy at ${this.path}: ${this.reason}. It will not start until an administrator fixes this.`;
+    return `T3 Code cannot use the managed policy at ${this.path}: ${this.reason}. It will not start until an administrator fixes this.`;
   }
 }
 
@@ -95,8 +95,7 @@ export const readManagedPolicyFile = Effect.fn("readManagedPolicyFile")(function
 });
 
 /** Where a configuration profile's managed preferences land on macOS. */
-export const MACOS_MANAGED_PREFERENCES_PATH = "/Library/Managed Preferences/codes.tess.app.plist";
-const LEGACY_MACOS_MANAGED_PREFERENCES_PATH =
+export const MACOS_MANAGED_PREFERENCES_PATH =
   "/Library/Managed Preferences/com.t3tools.t3code.plist";
 const WINDOWS_POLICY_SUBKEY = "SOFTWARE\\Policies\\T3Tools\\T3Code";
 /**
@@ -111,7 +110,9 @@ export const WINDOWS_POLICY_VALUES = {
   SupportUrl: { type: "string", path: ["supportUrl"] },
   Settings: { type: "json", path: ["settings"] },
   MaxRuntimeMode: { type: "string", path: ["limits", "maxRuntimeMode"] },
+  Connect: { type: "boolean", path: ["limits", "connect"] },
   WebhookTasks: { type: "boolean", path: ["limits", "webhookTasks"] },
+  Telemetry: { type: "boolean", path: ["limits", "telemetry"] },
   BrowserCookieImport: { type: "boolean", path: ["limits", "browserCookieImport"] },
   PreviewTunnel: { type: "boolean", path: ["limits", "previewTunnel"] },
   WorktreeLayoutCommands: { type: "boolean", path: ["limits", "worktreeLayoutCommands"] },
@@ -429,7 +430,7 @@ function windowsPolicyDocument(
     }
     if (Object.hasOwn(WINDOWS_POLICY_GROUPS, value.name)) continue;
     if (!Object.hasOwn(WINDOWS_POLICY_VALUES, value.name)) {
-      return { error: `${value.name} is not a Tess policy value` };
+      return { error: `${value.name} is not a T3 Code policy value` };
     }
     const field = WINDOWS_POLICY_VALUES[value.name as keyof typeof WINDOWS_POLICY_VALUES];
     if (field.type === "boolean") {
@@ -456,7 +457,7 @@ function windowsPolicyDocument(
   if (Object.keys(document).length === 1) return { document: undefined };
   // The schema would name `["organization"]`, which an admin cannot map to a Group Policy setting.
   if (document.organization === undefined) {
-    return { error: "set the Organization policy whenever another Tess policy is set" };
+    return { error: "set the Organization policy whenever another T3 Code policy is set" };
   }
   return { document };
 }
@@ -498,20 +499,16 @@ const readPlatformPolicy = Effect.fnUntraced(function* (
   knownDrivers: ReadonlyArray<string>,
 ) {
   if (platform === "darwin") {
-    const fs = yield* FileSystem.FileSystem;
-    const exists = (path: string) =>
-      fs
-        .exists(path)
-        .pipe(
-          Effect.mapError(
-            (cause) =>
-              new ManagedPolicyFileError({ path, reason: "the profile cannot be checked", cause }),
-          ),
-        );
-    const path = (yield* exists(MACOS_MANAGED_PREFERENCES_PATH))
-      ? MACOS_MANAGED_PREFERENCES_PATH
-      : LEGACY_MACOS_MANAGED_PREFERENCES_PATH;
-    if (path === LEGACY_MACOS_MANAGED_PREFERENCES_PATH && !(yield* exists(path))) return undefined;
+    const path = MACOS_MANAGED_PREFERENCES_PATH;
+    const exists = yield* (yield* FileSystem.FileSystem)
+      .exists(path)
+      .pipe(
+        Effect.mapError(
+          (cause) =>
+            new ManagedPolicyFileError({ path, reason: "the profile cannot be checked", cause }),
+        ),
+      );
+    if (!exists) return undefined;
     const converted = yield* run(PLUTIL, ["-convert", "json", "-o", "-", path]).pipe(
       Effect.mapError(
         (cause) =>
@@ -534,7 +531,7 @@ const readPlatformPolicy = Effect.fnUntraced(function* (
               path,
               reason:
                 cause.code === undefined
-                  ? "this Tess install cannot load its registry reader; reinstall Tess"
+                  ? "this T3 Code install cannot load its registry reader; reinstall T3 Code"
                   : `the registry cannot be read (${cause.message})`,
               cause,
             }),
@@ -543,11 +540,10 @@ const readPlatformPolicy = Effect.fnUntraced(function* (
     const refuse = (reason: string) => new ManagedPolicyFileError({ path, reason });
     const root = yield* readKey(WINDOWS_POLICY_SUBKEY);
     if (root === undefined) return undefined;
-    const rootValues = root.values.filter((value) => value.name.toLowerCase() !== "telemetry");
-    const json = rootValues.find((value) => value.name.toLowerCase() === "policy");
+    const json = root.values.find((value) => value.name.toLowerCase() === "policy");
     if (json !== undefined) {
       // Not Configured clears a list policy's values but can leave its empty subkey behind.
-      let templateSettings = rootValues.length > 1;
+      let templateSettings = root.values.length > 1;
       for (const subkey of root.subkeys) {
         if (templateSettings) break;
         const child = yield* readKey(`${WINDOWS_POLICY_SUBKEY}\\${subkey}`);
@@ -562,17 +558,17 @@ const readPlatformPolicy = Effect.fnUntraced(function* (
       if (json.type !== "REG_SZ") return yield* refuse("its Policy value is not a string (REG_SZ)");
       return { source: path, document: yield* decodeDocument(path, json.data) };
     }
-    const values: Array<PolicyRegistryValue> = rootValues.map((value) => ({ ...value, key: "" }));
+    const values: Array<PolicyRegistryValue> = root.values.map((value) => ({ ...value, key: "" }));
     for (const subkey of root.subkeys) {
       // Registry names ignore case.
       const list = Object.keys(WINDOWS_POLICY_LISTS).find(
         (name) => name.toLowerCase() === subkey.toLowerCase(),
       );
-      if (list === undefined) return yield* refuse(`${subkey} is not a Tess policy key`);
+      if (list === undefined) return yield* refuse(`${subkey} is not a T3 Code policy key`);
       const checkboxes = yield* readKey(`${WINDOWS_POLICY_SUBKEY}\\${subkey}`);
       if (checkboxes === undefined) continue;
       if (checkboxes.subkeys.length > 0) {
-        return yield* refuse(`${subkey}\\${checkboxes.subkeys[0]} is not a Tess policy key`);
+        return yield* refuse(`${subkey}\\${checkboxes.subkeys[0]} is not a T3 Code policy key`);
       }
       values.push(...checkboxes.values.map((value) => ({ ...value, key: list })));
     }

@@ -1,6 +1,6 @@
 name: Release desktop build
 
-# One desktop platform/arch build, called once per target from fork-release.yml so
+# One desktop platform/arch build, called once per target from release.yml so
 # each target is its own job with its own `needs`. The JS bundle (server, web
 # client, Electron main) comes from the `js-bundle` artifact that build_bundle
 # produced; this job only packages it, builds the native helpers, and, where
@@ -70,13 +70,6 @@ on:
         required: false
         default: false
         type: boolean
-      # Whether the build carries a GitHub update feed for this repository. With it off, no
-      # app-update.yml is written and the app cannot update itself. A build that Electron's own
-      # installer cannot update still carries one when something else installs what it offers.
-      update_feed:
-        required: false
-        default: true
-        type: boolean
       # Whether the JS bundle came from a pull request. This job holds the
       # signing secrets, so packaging then skips every step that runs the bundle.
       untrusted_bundle:
@@ -105,6 +98,24 @@ on:
       release_channel:
         required: true
         type: string
+      # Whether a `relay-client-tracing-config` artifact from the production
+      # relay state is expected. PR previews carry no tracing config.
+      relay_client_tracing:
+        required: false
+        default: true
+        type: boolean
+      clerk_publishable_key:
+        required: true
+        type: string
+      clerk_jwt_template:
+        required: true
+        type: string
+      clerk_cli_oauth_client_id:
+        required: true
+        type: string
+      relay_url:
+        required: true
+        type: string
 
 # electron-builder leaves the default arch (x64) out of the unpacked app's
 # directory name.
@@ -123,6 +134,11 @@ jobs:
     # Windows waits for the Linux CLI archive inside its own budget (see
     # "Wait for Linux CLI archive"), so it gets that wait on top of the usual 30.
     timeout-minutes: ${{ inputs.platform == 'win' && 70 || 30 }}
+    env:
+      T3CODE_CLERK_PUBLISHABLE_KEY: ${{ inputs.clerk_publishable_key }}
+      T3CODE_CLERK_JWT_TEMPLATE: ${{ inputs.clerk_jwt_template }}
+      T3CODE_CLERK_CLI_OAUTH_CLIENT_ID: ${{ inputs.clerk_cli_oauth_client_id }}
+      T3CODE_RELAY_URL: ${{ inputs.relay_url }}
     steps:
       # The launch check and the CLI archive smoke test both run the bundle.
       - name: Reject running an untrusted bundle
@@ -237,6 +253,22 @@ jobs:
           toolchain: stable
           targets: ${{ inputs.rust_target }}
 
+      - name: Download relay client tracing config
+        if: inputs.relay_client_tracing
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: relay-client-tracing-config
+          path: ${{ runner.temp }}/relay-client-tracing
+
+      - name: Load relay client tracing config
+        if: inputs.relay_client_tracing
+        shell: bash
+        run: |
+          config_path="$RUNNER_TEMP/relay-client-tracing/relay-client-tracing.env"
+          tracing_token="$(sed -n 's/^T3CODE_RELAY_CLIENT_OTLP_TRACES_TOKEN=//p' "$config_path")"
+          echo "::add-mask::$tracing_token"
+          cat "$config_path" >> "$GITHUB_ENV"
+
       - name: Align package versions to release version
         run: node scripts/update-release-package-versions.ts "${{ inputs.version }}"
 
@@ -280,7 +312,7 @@ jobs:
           set -euo pipefail
           dir="$RUNNER_TEMP/jsign"
           mkdir -p "$dir"
-          curl -fsSL --retry 3 -o "$dir/jsign.jar" https://github.com/ebourg/jsign/releases/download/7.6/jsign-7.6.jar
+          curl -fsSL --retry 3 --retry-all-errors -o "$dir/jsign.jar" https://github.com/ebourg/jsign/releases/download/7.6/jsign-7.6.jar
           echo "6cf58aa080e7ff82656f320cff8d4a3bff30408df8766806dcba3740dd839fa5  $dir/jsign.jar" | sha256sum -c -
           printf '#!/bin/sh\nexec java -jar "%s" "$@"\n' "$dir/jsign.jar" > "$dir/jsign"
           chmod +x "$dir/jsign"
@@ -362,7 +394,7 @@ jobs:
         shell: bash
         env:
           # The executable bundles the server again, so it needs the same stamp
-          # as fork-release.yml's JS bundle.
+          # as release.yml's JS bundle.
           T3CODE_TELEMETRY_CHANNEL: ${{ github.repository == 'pingdotgg/t3code' && inputs.release_channel || 'dev' }}
         run: node apps/server/scripts/cli.ts build-exe --verbose ${{ inputs.platform == 'win' && format('--target win-{0}', inputs.arch) || '' }}
 
@@ -465,10 +497,7 @@ jobs:
       - name: Smoke-test CLI archive
         if: inputs.cli_archive && inputs.verify_runner == ''
         shell: bash
-        run: |
-          for archive in release-cli/*; do
-            node scripts/smoke-cli-archive.ts --archive "$archive" --expect-version "${{ inputs.version }}"
-          done
+        run: node scripts/smoke-cli-archive.ts --archive release-cli/* --expect-version "${{ inputs.version }}"
 
       # macOS uploads its archive after "Await CLI notarization" instead.
       - name: Upload CLI archive
@@ -551,12 +580,16 @@ jobs:
             Start-Sleep -Seconds 10
           }
 
+      # The token makes the action look the artifact up through the REST API
+      # the wait above polls. Without it the runner's artifact service is used,
+      # which can lag that API by seconds and report the artifact missing.
       - name: Download Linux CLI archive for WSL
         if: inputs.platform == 'win'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: cli-linux-${{ inputs.arch }}
           path: wsl-runtime
+          github-token: ${{ github.token }}
 
       - name: Build desktop artifact
         shell: bash
@@ -568,9 +601,6 @@ jobs:
           T3CODE_DESKTOP_REUSE_RESOURCE_MONITOR: true
           T3CODE_DESKTOP_REUSE_LINUX_CAPTURE_HELPERS: ${{ steps.capture_helper_cache.outputs.cache-hit == 'true' }}
           T3CODE_DESKTOP_UNTRUSTED_BUNDLE: ${{ inputs.untrusted_bundle }}
-          # A value without owner/repo resolves to no publish config. Empty is
-          # ignored, so the repository env var still names the feed.
-          T3CODE_DESKTOP_UPDATE_REPOSITORY: ${{ !inputs.update_feed && 'none' || '' }}
           CSC_LINK: ${{ secrets.CSC_LINK }}
           CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
           APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
@@ -578,6 +608,7 @@ jobs:
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
           APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
           MACOS_PROVISIONING_PROFILE: ${{ secrets.MACOS_PROVISIONING_PROFILE }}
+          T3CODE_CLERK_PASSKEY_RP_DOMAINS: ${{ vars.CLERK_PASSKEY_RP_DOMAINS }}
           AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
           AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
           AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
@@ -652,55 +683,6 @@ jobs:
 
           vp run dist:desktop:artifact "${args[@]}"
 
-      # Electron's updater trusts a feed, not the app. A build with an app-update.yml offers
-      # updates from whatever repository that feed names, so it must name the one publishing this
-      # release; a build without one cannot update itself at all.
-      - name: Check the app carries no update feed
-        if: inputs.platform == 'mac' && !inputs.update_feed
-        shell: bash
-        run: |
-          set -euo pipefail
-          shopt -s nullglob
-          unpacked=$(mktemp -d "$RUNNER_TEMP/no-update-feed.XXXXXXXX")
-          trap 'rm -rf "$unpacked"' EXIT
-          ditto -x -k "$GITHUB_WORKSPACE"/release/*-arm64.zip "$unpacked"
-          feeds=("$unpacked"/*.app/Contents/Resources/app-update.yml)
-          if (( ${#feeds} > 0 )); then
-            echo "::error::The app carries ${feeds[0]}, so Electron's updater would follow a feed this build cannot serve."
-            exit 1
-          fi
-
-      - name: Check the app's update feed names this repository
-        if: inputs.platform == 'mac' && inputs.update_feed
-        shell: bash
-        env:
-          EXPECTED_REPOSITORY: ${{ github.repository }}
-          VERSION: ${{ inputs.version }}
-        run: |
-          set -euo pipefail
-          shopt -s nullglob
-          unpacked=$(mktemp -d "$RUNNER_TEMP/update-feed.XXXXXXXX")
-          trap 'rm -rf "$unpacked"' EXIT
-          ditto -x -k "$GITHUB_WORKSPACE"/release/*-arm64.zip "$unpacked"
-          feeds=("$unpacked"/*.app/Contents/Resources/app-update.yml)
-          if (( ${#feeds[@]} != 1 )); then
-            echo "::error::Expected one app-update.yml in the app, found ${#feeds[@]}."
-            exit 1
-          fi
-          value() { /usr/bin/sed -n "s/^$1: *//p" "${feeds[0]}" | head -1 | tr -d "\"'"; }
-          cat "${feeds[0]}"
-          [[ "$(value provider)" == "github" ]] ||
-            { echo "::error::The update feed is not a GitHub feed."; exit 1; }
-          [[ "$(value owner)/$(value repo)" == "$EXPECTED_REPOSITORY" ]] ||
-            {
-              echo "::error::The update feed names $(value owner)/$(value repo), not $EXPECTED_REPOSITORY."
-              exit 1
-            }
-          if [[ "$VERSION" == *-nightly.* && "$(value channel)" != "nightly" ]]; then
-            echo "::error::The nightly build's update feed is not on the nightly channel."
-            exit 1
-          fi
-
       # The CLI was submitted without waiting so Apple reviews it while the
       # desktop builds. Notarization does not change the archive bytes, but
       # nothing uploads them, so nothing publishes them, until Apple accepts.
@@ -757,10 +739,6 @@ jobs:
       - name: Launch check
         if: inputs.launch_check
         shell: bash
-        env:
-          T3CODE_SMOKE_STEP_TIMEOUT_MS: ${{ inputs.platform == 'mac' && '180000' || '' }}
-          # Prints the app's own stdout/stderr into the job log.
-          DEBUG: ${{ inputs.platform == 'mac' && 'pw:browser' || '' }}
         run: |
           set -euo pipefail
           check=(node scripts/smoke-desktop-app.ts --artifacts-dir "$RUNNER_TEMP/desktop-launch-check")
@@ -776,9 +754,7 @@ jobs:
             appimage=$(ls "$GITHUB_WORKSPACE"/release/*.AppImage)
             chmod +x "$appimage"
             (cd "$RUNNER_TEMP" && "$appimage" --appimage-extract >/dev/null)
-            executable="$RUNNER_TEMP/squashfs-root/tess"
-            [[ -x "$executable" ]] || executable="$RUNNER_TEMP/squashfs-root/t3code"
-            xvfb-run -a "${check[@]}" --executable "$executable"
+            xvfb-run -a "${check[@]}" --executable "$RUNNER_TEMP/squashfs-root/t3code"
           fi
 
       - name: Upload launch check output
@@ -925,10 +901,7 @@ jobs:
       - name: Smoke-test CLI archive
         if: inputs.cli_archive
         shell: bash
-        run: |
-          for archive in release-cli/*; do
-            node verify/smoke-cli-archive.mjs --archive "$archive" --expect-version "${{ inputs.version }}"
-          done
+        run: node verify/smoke-cli-archive.mjs --archive release-cli/* --expect-version "${{ inputs.version }}"
 
       # cargo-xwin links this binary on Linux, and nothing else runs it before users do.
       # Node rather than pwsh: PowerShell on Windows ARM crashes intermittently

@@ -1,3 +1,4 @@
+import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as FileSystem from "effect/FileSystem";
@@ -22,12 +23,17 @@ import * as ServerOwnership from "../serverOwnership.ts";
 
 const WAL_SIZE_LIMIT_BYTES = 128 * 1024 * 1024;
 
+export const SqliteClientLayer = Context.Reference<typeof NodeSqliteClient.layer>(
+  "t3/persistence/Sqlite/SqliteClientLayer",
+  { defaultValue: () => NodeSqliteClient.layer },
+);
+
 export class ServerOwnsDatabaseError extends Schema.TaggedError<ServerOwnsDatabaseError>()(
   "ServerOwnsDatabaseError",
   { stateDir: Schema.String },
 ) {
   override get message(): string {
-    return `Another Tess process, usually a running server, owns ${this.stateDir}, and this CLI would change its database schema. Use the \`t3\` that matches the running server, or stop that server, then retry. The database was not changed.`;
+    return `Another T3 Code process, usually a running server, owns ${this.stateDir}, and this CLI would change its database schema. Use the \`t3\` that matches the running server, or stop that server, then retry. The database was not changed.`;
   }
 }
 
@@ -53,7 +59,7 @@ const damagedDatabaseError = (dbPath: string, cause: SqlError.SqlError) =>
     reason: new SqlError.UnknownError({
       cause,
       operation: "open",
-      message: `The Tess database at ${dbPath} is damaged or is not a SQLite database, so Tess cannot start. To recover, quit Tess, then move that file and any -wal and -shm files next to it out of the folder, or replace them with a backup. Tess creates a new database on the next start.`,
+      message: `The T3 Code database at ${dbPath} is damaged or is not a SQLite database, so T3 Code cannot start. To recover, quit T3 Code, then move that file and any -wal and -shm files next to it out of the folder, or replace them with a backup. T3 Code creates a new database on the next start.`,
     }),
   });
 
@@ -78,35 +84,30 @@ const makeLayerSetup = <E, R>(migrate: Effect.Effect<unknown, E, R>) =>
       const { latest } = yield* checkMigrations();
       yield* sql`PRAGMA foreign_keys = ON;`;
       // Existing databases need doctor's offline VACUUM to add pointer maps for this mode.
-      if (latest === 0) {
-        const existingTables = yield* sql`SELECT 1 FROM sqlite_schema WHERE type = 'table' LIMIT 1`;
-        if (existingTables.length === 0) yield* sql`PRAGMA auto_vacuum = INCREMENTAL;`;
-      }
+      const tables = yield* sql<{
+        readonly count: number;
+      }>`SELECT COUNT(*) AS count FROM sqlite_schema WHERE type = 'table'`;
+      if (tables[0]?.count === 0) yield* sql`PRAGMA auto_vacuum = INCREMENTAL;`;
       yield* sql`PRAGMA journal_mode = WAL;`;
       // FULL fsyncs every event commit; NORMAL syncs only at WAL checkpoints.
       // App crashes lose nothing; OS crashes or power loss can roll back post-checkpoint commits without corruption.
       yield* sql`PRAGMA synchronous = NORMAL;`;
       // macOS fsync misses drive caches; F_FULLFSYNC flushes them at checkpoints and is ignored elsewhere.
       yield* sql`PRAGMA checkpoint_fullfsync = ON;`;
-      // Keep statement journals and sort spills off the disk.
-      // Large statements and open savepoints can increase peak memory use.
-      yield* sql`PRAGMA temp_store = MEMORY;`;
-      // 64 MiB of cached pages keeps hot projection reads out of disk I/O.
-      yield* sql`PRAGMA cache_size = -65536;`;
-      // Large reads can share operating-system pages instead of copying them into heap.
-      yield* sql`PRAGMA mmap_size = 268435456;`;
       // PASSIVE checkpoints retain peak WAL size until the last connection closes.
       yield* sql.unsafe(`PRAGMA journal_size_limit = ${WAL_SIZE_LIMIT_BYTES};`);
-      if (latest < BUILD_MIGRATION_HEAD) yield* migrate;
+      if (latest < BUILD_MIGRATION_HEAD) {
+        // Index builds sort the entire history. Let SQLite spill to disk on the writer worker.
+        yield* sql`PRAGMA temp_store = FILE;`;
+        yield* migrate;
+      }
+      yield* sql`PRAGMA temp_store = MEMORY;`;
       // Collecting stats scans every page, and stale small-table stats cause scans after growth; use indexes by default.
-      // Check before deleting: an empty DELETE still takes a write lock and dirties the WAL.
+      // Connections cache stats; reload after deleting them.
       const statTables = yield* sql`SELECT 1 FROM sqlite_schema WHERE name = 'sqlite_stat1'`;
       if (statTables.length > 0) {
-        const statRows = yield* sql`SELECT 1 FROM sqlite_stat1 LIMIT 1`;
-        if (statRows.length > 0) {
-          yield* sql`DELETE FROM sqlite_stat1;`;
-          yield* sql`ANALYZE sqlite_schema;`;
-        }
+        yield* sql`DELETE FROM sqlite_stat1;`;
+        yield* sql`ANALYZE sqlite_schema;`;
       }
     }).pipe(Effect.withSpan("Sqlite.setup")),
   );
@@ -117,6 +118,7 @@ const makeLayerFromPath = <E, R>(makeSetup: (dbPath: string) => Layer.Layer<neve
   Effect.fn("makeSqlitePersistenceLive")(function* (dbPath: string) {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
+    const sqliteClientLayer = yield* SqliteClientLayer;
     yield* fs.makeDirectory(path.dirname(dbPath), { recursive: true });
 
     const openError = <A>(error: A) =>
@@ -133,15 +135,17 @@ const makeLayerFromPath = <E, R>(makeSetup: (dbPath: string) => Layer.Layer<neve
       const error = missingDatabaseError(dbPath);
       if (error) return yield* error;
     } else if (yield* fs.exists(`${resolved}-wal`)) {
-      yield* checkDatabaseFile(dbPath).pipe(
+      yield* checkDatabaseFile(dbPath, { sqliteClientLayer }).pipe(
         // On contention the worker waits up to five seconds without blocking the event loop.
-        Effect.catchIf(isDatabaseBusy, () => checkDatabaseFile(dbPath, { writerWorker: true })),
+        Effect.catchIf(isDatabaseBusy, () =>
+          checkDatabaseFile(dbPath, { writerWorker: true, sqliteClientLayer }),
+        ),
         Effect.mapError(openError),
       );
     }
     return Layer.provideMerge(
       makeSetup(dbPath),
-      NodeSqliteClient.layer({
+      sqliteClientLayer({
         filename: dbPath,
         readerWorker: true,
         // A slow disk then delays writes instead of freezing every client.
@@ -160,129 +164,8 @@ const makeLayerFromPath = <E, R>(makeSetup: (dbPath: string) => Layer.Layer<neve
 
 export const layerFromPath = makeLayerFromPath(() => layerSetup);
 
-interface SeedTableRows {
-  readonly insertSql: string;
-  readonly rows: ReadonlyArray<ReadonlyArray<unknown>>;
-}
-
-interface MemorySchemaSnapshot {
-  readonly tableStatements: ReadonlyArray<string>;
-  readonly postTableStatements: ReadonlyArray<string>;
-  readonly seedTables: ReadonlyArray<SeedTableRows>;
-}
-
-const MAX_CACHED_SEED_ROWS_PER_TABLE = 500;
-
-let cachedMemorySchema: MemorySchemaSnapshot | undefined;
-
-const quoteSqliteIdentifier = (identifier: string) => `"${identifier.replaceAll('"', '""')}"`;
-
-const captureMemorySchema = Effect.fn("SqlitePersistence.captureMemorySchema")(function* () {
-  const sql = yield* SqlClient.SqlClient;
-  const entries = yield* sql<{
-    readonly type: string;
-    readonly name: string;
-    readonly sql: string | null;
-  }>`
-    SELECT type, name, sql
-    FROM sqlite_schema
-    WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%'
-    ORDER BY
-      CASE type
-        WHEN 'table' THEN 0
-        WHEN 'view' THEN 1
-        WHEN 'index' THEN 2
-        WHEN 'trigger' THEN 3
-        ELSE 4
-      END,
-      rowid
-  `;
-  const virtualTables = entries.flatMap((entry) =>
-    entry.type === "table" && entry.sql !== null && /^CREATE\s+VIRTUAL\s+TABLE\b/i.test(entry.sql)
-      ? [entry.name]
-      : [],
-  );
-  const isShadowTable = (name: string) =>
-    virtualTables.some((vtable) => name.startsWith(`${vtable}_`));
-
-  const tableStatements: Array<string> = [];
-  const postTableStatements: Array<string> = [];
-  const seedTableNames: Array<string> = [];
-
-  for (const entry of entries) {
-    if (entry.sql === null) continue;
-    if (entry.type === "table") {
-      if (isShadowTable(entry.name)) continue;
-      tableStatements.push(entry.sql);
-      if (!virtualTables.includes(entry.name)) {
-        seedTableNames.push(entry.name);
-      }
-    } else {
-      postTableStatements.push(entry.sql);
-    }
-  }
-
-  // Capture seed rows written by migrations (e.g. effect_sql_migrations, orchestration_v2_projection_metadata).
-  const seedTables: Array<SeedTableRows> = [];
-  for (const tableName of seedTableNames) {
-    const quotedTable = quoteSqliteIdentifier(tableName);
-    const rows = yield* sql.unsafe<Record<string, unknown>>(`SELECT * FROM ${quotedTable}`);
-    if (rows.length === 0) continue;
-    if (rows.length > MAX_CACHED_SEED_ROWS_PER_TABLE) return undefined;
-    const firstRow = rows[0];
-    if (firstRow === undefined) continue;
-    const columns = Object.keys(firstRow);
-    if (columns.length === 0) continue;
-    const insertSql = `INSERT INTO ${quotedTable} (${columns.map(quoteSqliteIdentifier).join(", ")}) VALUES (${columns.map(() => "?").join(", ")})`;
-    seedTables.push({
-      insertSql,
-      rows: rows.map((row) => columns.map((column) => row[column])),
-    });
-  }
-
-  return { tableStatements, postTableStatements, seedTables } satisfies MemorySchemaSnapshot;
-});
-
-const applyMemorySchema = Effect.fn("SqlitePersistence.applyMemorySchema")(function* (
-  snapshot: MemorySchemaSnapshot,
-) {
-  const sql = yield* SqlClient.SqlClient;
-  yield* sql.withTransaction(
-    Effect.gen(function* () {
-      for (const statement of snapshot.tableStatements) {
-        yield* sql.unsafe(statement);
-      }
-      yield* sql`PRAGMA defer_foreign_keys = ON;`;
-      for (const seed of snapshot.seedTables) {
-        for (const values of seed.rows) {
-          yield* sql.unsafe(seed.insertSql, values);
-        }
-      }
-      for (const statement of snapshot.postTableStatements) {
-        yield* sql.unsafe(statement);
-      }
-    }),
-  );
-});
-
-const layerMemorySetup = Layer.effectDiscard(
-  Effect.gen(function* () {
-    const sql = yield* SqlClient.SqlClient;
-    yield* sql`PRAGMA busy_timeout = 5000;`;
-    yield* sql`PRAGMA foreign_keys = ON;`;
-    yield* sql`PRAGMA auto_vacuum = INCREMENTAL;`;
-    yield* sql`PRAGMA temp_store = MEMORY;`;
-    if (cachedMemorySchema !== undefined) {
-      yield* applyMemorySchema(cachedMemorySchema);
-      return;
-    }
-    yield* runMigrations();
-    cachedMemorySchema = yield* captureMemorySchema();
-  }).pipe(Effect.withSpan("Sqlite.setup")),
-);
-
 export const layerMemory = Layer.provideMerge(
-  layerMemorySetup,
+  layerSetup,
   NodeSqliteClient.layer({ filename: ":memory:" }),
 );
 

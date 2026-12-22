@@ -19,7 +19,7 @@ export const MAX_CITATION_HREF_LENGTH =
       2 * ASSISTANT_CITATION_CONTEXT_LENGTH) +
   1_000;
 const CITATION_LINK = new RegExp(
-  String.raw`\[Assistant quote\]\(((?:t3|tess)-citation://v1/[^\s)]{1,${MAX_CITATION_HREF_LENGTH - CITATION_HREF_PREFIX.length}})\)`,
+  String.raw`\[Assistant quote\]\((${CITATION_HREF_PREFIX}[^\s)]{1,${MAX_CITATION_HREF_LENGTH - CITATION_HREF_PREFIX.length}})\)`,
   "g",
 );
 const decodeCitation = Schema.decodeUnknownOption(AssistantCitation);
@@ -56,16 +56,15 @@ export function formatAssistantCitationHref(citation: AssistantCitation): string
 }
 
 export function parseAssistantCitationHref(href: string): AssistantCitation | null {
-  const prefix = /^(?:t3|tess)-citation:\/\/v1\//.exec(href)?.[0];
-  if (prefix === undefined || href.length > MAX_CITATION_HREF_LENGTH) {
+  if (!href.startsWith(CITATION_HREF_PREFIX) || href.length > MAX_CITATION_HREF_LENGTH) {
     return null;
   }
   try {
     const url = new URL(href);
     // URL canonicalizes "." and ".." path segments, which are valid IDs.
-    const parts = href.slice(prefix.length).split("?", 1)[0]!.split("/");
+    const parts = href.slice(CITATION_HREF_PREFIX.length).split("?", 1)[0]!.split("/");
     if (
-      (url.protocol !== CITATION_PROTOCOL && url.protocol !== "tess-citation:") ||
+      url.protocol !== CITATION_PROTOCOL ||
       url.hostname !== "v1" ||
       parts.length !== 3 ||
       url.username ||
@@ -228,11 +227,13 @@ export function createAssistantTextSelector(
   if (quote.trim().length === 0) return null;
 
   const normalized = normalizeWhitespace(text);
-  let start = normalizeWhitespace(text.slice(0, rawStart)).length;
+  // Folding only shortens whitespace runs, so an unchanged length means every offset is unchanged.
+  const preservesOffsets = normalized.length === text.length;
+  let start = preservesOffsets ? rawStart : normalizeWhitespace(text.slice(0, rawStart)).length;
   if (rawStart > 0 && /\s/.test(text[rawStart - 1]!) && /\s/.test(text[rawStart]!)) {
     start -= 1;
   }
-  const end = normalizeWhitespace(text.slice(0, rawEnd)).length;
+  const end = preservesOffsets ? rawEnd : normalizeWhitespace(text.slice(0, rawEnd)).length;
   let prefixStart = Math.max(0, start - ASSISTANT_CITATION_CONTEXT_LENGTH);
   let suffixEnd = Math.min(normalized.length, end + ASSISTANT_CITATION_CONTEXT_LENGTH);
   // A split pair becomes a replacement character when the context enters a URL.

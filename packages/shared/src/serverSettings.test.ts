@@ -1,5 +1,4 @@
 import {
-  DEFAULT_CLIENT_SETTINGS,
   DEFAULT_SERVER_SETTINGS,
   ProjectId,
   ProviderDriverKind,
@@ -13,7 +12,10 @@ import {
 import * as Duration from "effect/Duration";
 import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
-import { resolveServerBackgroundActivitySettings } from "./backgroundActivitySettings.ts";
+import {
+  getBackgroundActivityPresetSettings,
+  resolveServerBackgroundActivitySettings,
+} from "./backgroundActivitySettings.ts";
 import { createModelSelection } from "./model.ts";
 import { resolveProjectScripts } from "./projectScripts.ts";
 import {
@@ -21,14 +23,12 @@ import {
   fallbackTextGenerationModelSelection,
   modelFavoriteChanges,
   modelPreferencesMigrationPatch,
-  tessOwnerSettingsMigrationPatch,
   resolveModelFavoriteSlug,
   resolveModelPreferences,
   isModelSelectionProviderEnabled,
   resolveReviewGuideModelSelection,
   resolveSourceControlWriterModelSelection,
   resolveSpeechPostProcessingModelSelection,
-  resolveTessEnvironmentSettings,
 } from "./serverSettings.ts";
 
 const decodeServerSettings = Schema.decodeUnknownSync(ServerSettings);
@@ -61,6 +61,14 @@ describe("fallbackTextGenerationModelSelection", () => {
       ),
     ).toEqual({ instanceId: "opencode", model: "opencode/big-pickle" });
   });
+  it("replaces the sidebar row layout whole, so an empty one restores the stock layout", () => {
+    const custom = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
+      defaultSidebarRowLayout: { top: ["title"], keep: ["middle"] },
+    });
+    expect(
+      applyServerSettingsPatch(custom, { defaultSidebarRowLayout: {} }).defaultSidebarRowLayout,
+    ).toEqual({});
+  });
   it.each(["claude_work"])("uses the configured driver's text model for %s", (id) => {
     const configured = ProviderInstanceId.make(id);
     const providerInstances = {
@@ -77,93 +85,6 @@ describe("fallbackTextGenerationModelSelection", () => {
     expect(
       fallbackTextGenerationModelSelection({}, (instanceId) => instanceId === "cursor"),
     ).toEqual({ instanceId: "cursor", model: "composer-2.5" });
-  });
-});
-
-describe("Tess environment overrides", () => {
-  it("resolves machine overrides over Tess-wide values and defaults", () => {
-    const settings = {
-      ...DEFAULT_SERVER_SETTINGS,
-      ttsRate: 1.4,
-      tessWakeWordEnabled: true,
-      tessEnvironmentOverrides: { ttsRate: 0.85, tessWakeWordSensitivity: "high" as const },
-    };
-    const resolved = resolveTessEnvironmentSettings(settings);
-    expect(resolved.ttsRate).toBe(0.85);
-    expect(resolved.tessWakeWordSensitivity).toBe("high");
-    expect(resolved.tessWakeWordEnabled).toBe(true);
-    expect(resolved.tessAutoSpeakResponses).toBe(DEFAULT_SERVER_SETTINGS.tessAutoSpeakResponses);
-    expect(settings.ttsRate).toBe(1.4);
-  });
-
-  it("replaces the override map so reset keys stay removed", () => {
-    const overridden = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
-      tessEnvironmentOverrides: { ttsRate: 0.85, tessWakeWordEnabled: false },
-    });
-    const reset = applyServerSettingsPatch(overridden, {
-      tessEnvironmentOverrides: { tessWakeWordEnabled: false },
-    });
-    expect(reset.tessEnvironmentOverrides).toEqual({ tessWakeWordEnabled: false });
-    expect(overridden.ttsRate).toBe(DEFAULT_SERVER_SETTINGS.ttsRate);
-  });
-
-  it("sets and resets one machine override without replacing the machine's other overrides", () => {
-    const overridden = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
-      tessEnvironmentOverrides: { tessWakeWordEnabled: false },
-    });
-    const withRate = applyServerSettingsPatch(overridden, {
-      tessEnvironmentOverride: { operation: "set", key: "ttsRate", value: 0.85 },
-    });
-    expect(withRate.tessEnvironmentOverrides).toEqual({
-      tessWakeWordEnabled: false,
-      ttsRate: 0.85,
-    });
-    const resetRate = applyServerSettingsPatch(withRate, {
-      tessEnvironmentOverride: { operation: "reset", key: "ttsRate" },
-    });
-    expect(resetRate.tessEnvironmentOverrides).toEqual({ tessWakeWordEnabled: false });
-  });
-
-  it("keeps accepting the legacy model-placement override while resolving it locally", () => {
-    const placement = {
-      mind: { mode: "host" as const, hostId: "host-1" },
-      tts: { mode: "local" as const, hostId: null },
-    };
-    const settings = {
-      ...DEFAULT_SERVER_SETTINGS,
-      tessEnvironmentOverrides: { tessModelPlacement: placement },
-    };
-    expect(resolveTessEnvironmentSettings(settings).tessModelPlacement).toEqual(placement);
-  });
-
-  it("lets direct model-placement writes and single-key resets retire the legacy override", () => {
-    const placement = {
-      mind: { mode: "host" as const, hostId: "host-1" },
-      tts: { mode: "local" as const, hostId: null },
-    };
-    const legacy = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
-      tessEnvironmentOverrides: { tessModelPlacement: placement, ttsRate: 0.85 },
-    });
-    const direct = applyServerSettingsPatch(legacy, {
-      tessModelPlacement: { mind: { mode: "local" } },
-    });
-    expect(direct.tessEnvironmentOverrides).toEqual({ ttsRate: 0.85 });
-    expect(direct.tessModelPlacement.mind.mode).toBe("local");
-
-    const resettable = decodeServerSettingsPatch({
-      tessEnvironmentOverride: { operation: "reset", key: "tessModelPlacement" },
-    });
-    const reset = applyServerSettingsPatch(legacy, resettable);
-    expect(reset.tessEnvironmentOverrides).toEqual({ ttsRate: 0.85 });
-    expect(() =>
-      decodeServerSettingsPatch({
-        tessEnvironmentOverride: {
-          operation: "set",
-          key: "tessModelPlacement",
-          value: placement,
-        },
-      }),
-    ).toThrow();
   });
 });
 
@@ -624,6 +545,23 @@ describe("serverSettings helpers", () => {
     ).toBe(15_000);
   });
 
+  it("keeps the chosen base profile when custom values match another preset", () => {
+    const { profile: _profile, ...performanceValues } =
+      getBackgroundActivityPresetSettings("performance");
+    const next = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
+      backgroundActivity: {
+        schemaVersion: 1,
+        profile: "custom",
+        baseProfile: "balanced",
+        overrides: performanceValues,
+      },
+    });
+
+    expect(next.backgroundActivity.profile).toBe("custom");
+    expect(next.backgroundActivity.baseProfile).toBe("balanced");
+    expect(next.backgroundActivityProfile).toBe("balanced");
+  });
+
   it("preserves legacy background activity settings when applying an unrelated patch", () => {
     const current = {
       ...DEFAULT_SERVER_SETTINGS,
@@ -707,53 +645,6 @@ describe("synchronized model preferences", () => {
         setProviderModelOrder: { provider, modelOrder: [] },
       }).providerModelPreferences?.[provider],
     ).toEqual({ hiddenModels: ["luna", "sol"], modelOrder: [] });
-  });
-
-  it("migrates legacy browser Tess owner settings exactly once", () => {
-    const legacy = {
-      tessVoiceHudEnabled: true,
-      tessWakeWordEnabled: true,
-      tessWakeWordSensitivity: "high" as const,
-      tessAutoSpeakResponses: false,
-      tessFastRuntimeEnabled: true,
-      tessVoiceProfile: {
-        speechGate: 0.02,
-        wakeAliases: ["tes"],
-        calibratedAt: "2026-01-01T00:00:00.000Z",
-      },
-      tessModelSelection: null,
-      ttsRate: 1.4,
-    };
-    const patch = tessOwnerSettingsMigrationPatch(DEFAULT_SERVER_SETTINGS, legacy);
-    expect(patch).toMatchObject({
-      tessOwnerSettingsMigrationRevision: 1,
-      tessWakeWordEnabled: true,
-      tessAutoSpeakResponses: false,
-      ttsRate: 1.4,
-    });
-    const migrated = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, patch!);
-    expect(migrated.tessVoiceProfile?.wakeAliases).toEqual(["tes"]);
-    expect(tessOwnerSettingsMigrationPatch(migrated, legacy)).toBeNull();
-  });
-
-  it("does not overwrite active-host Tess settings with untouched browser defaults", () => {
-    const customized = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
-      ttsRate: 1.4,
-      tessWakeWordEnabled: true,
-    });
-    const patch = tessOwnerSettingsMigrationPatch(customized, {
-      tessVoiceHudEnabled: DEFAULT_CLIENT_SETTINGS.tessVoiceHudEnabled,
-      tessWakeWordEnabled: DEFAULT_CLIENT_SETTINGS.tessWakeWordEnabled,
-      tessWakeWordSensitivity: DEFAULT_CLIENT_SETTINGS.tessWakeWordSensitivity,
-      tessAutoSpeakResponses: DEFAULT_CLIENT_SETTINGS.tessAutoSpeakResponses,
-      tessFastRuntimeEnabled: DEFAULT_CLIENT_SETTINGS.tessFastRuntimeEnabled,
-      tessVoiceProfile: DEFAULT_CLIENT_SETTINGS.tessVoiceProfile,
-      tessModelSelection: DEFAULT_CLIENT_SETTINGS.tessModelSelection,
-      ttsRate: DEFAULT_CLIENT_SETTINGS.ttsRate,
-    });
-    expect(patch).toEqual({ tessOwnerSettingsMigrationRevision: 1 });
-    expect(applyServerSettingsPatch(customized, patch!).ttsRate).toBe(1.4);
-    expect(applyServerSettingsPatch(customized, patch!).tessWakeWordEnabled).toBe(true);
   });
 
   it("migrates saved lists independently without claiming empty legacy lists", () => {
@@ -869,5 +760,67 @@ describe("resolveSpeechPostProcessingModelSelection", () => {
       applyServerSettingsPatch(pinned, { speechPostProcessingModelSelection: null })
         .speechPostProcessingModelSelection,
     ).toBeNull();
+  });
+});
+
+describe("resolveReviewGuideModelSelection", () => {
+  it("falls back when the saved review guide provider cannot investigate a checkout", () => {
+    const writer = createModelSelection(ProviderInstanceId.make("codex"), "gpt-6-luna");
+    const openCode = createModelSelection(ProviderInstanceId.make("opencode"), "gpt-5");
+    const settings = {
+      ...DEFAULT_SERVER_SETTINGS,
+      sourceControlWriterModelSelection: writer,
+      reviewGuideModelSelection: openCode,
+      providerInstances: {
+        [writer.instanceId]: {
+          driver: ProviderDriverKind.make("codex"),
+          enabled: true,
+          config: {},
+        },
+        [openCode.instanceId]: {
+          driver: ProviderDriverKind.make("opencode"),
+          enabled: true,
+          config: {},
+        },
+      },
+    };
+    const codexSnapshot = {
+      instanceId: writer.instanceId,
+      enabled: true,
+      installed: true,
+      investigatesCheckout: true,
+    };
+
+    expect(
+      resolveReviewGuideModelSelection(
+        settings,
+        [
+          codexSnapshot,
+          {
+            instanceId: openCode.instanceId,
+            enabled: true,
+            installed: true,
+            investigatesCheckout: false,
+          },
+        ] as never,
+        null,
+      ),
+    ).toBe(writer);
+
+    // Legacy servers omit investigatesCheckout; keep the saved selection until reported.
+    expect(
+      resolveReviewGuideModelSelection(
+        settings,
+        [
+          codexSnapshot,
+          {
+            instanceId: openCode.instanceId,
+            enabled: true,
+            installed: true,
+          },
+        ] as never,
+        null,
+      ),
+    ).toBe(openCode);
   });
 });

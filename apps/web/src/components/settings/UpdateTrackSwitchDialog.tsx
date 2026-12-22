@@ -1,5 +1,5 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import { m as resolveMessage } from "~/i18n/messages";
+
 import { useAtomValue } from "@effect/atom-react";
 import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import type { DesktopUpdateChannel } from "@t3tools/contracts";
@@ -49,6 +49,7 @@ export function UpdateTrackSwitchDialog({
 }) {
   const gt = useGT();
   const m = useMessages();
+  // npm dist-tags match the desktop channel names.
   const release = useAtomValue(npmReleaseAtom(channel));
   if (AsyncResult.isSuccess(release) && release.value !== null) {
     return <SwitchPlan release={{ channel, ...release.value }} onClose={onClose} />;
@@ -67,7 +68,7 @@ export function UpdateTrackSwitchDialog({
             {AsyncResult.isFailure(release)
               ? npmReleaseFailureMessage(release.cause, m)
               : AsyncResult.isSuccess(release)
-                ? gt`Could not find the latest ${{ label }} release for Tess.`
+                ? gt`Could not find the latest ${{ label }} release in this environment's npm registry.`
                 : gt`Checking releases…`}
           </AlertDialogDescription>
         </AlertDialogHeader>
@@ -159,8 +160,8 @@ function SwitchPlan({
                       downloadLocalUpdate(bridge, { notifyDownloaded: false, reportError }),
                   }
                 : {}),
-              // Install only a build the database check covers, pinned so nothing replaces it.
-              installLocal: async (reportError) => {
+              // A newer build can finish downloading while the other machines switch tracks.
+              resolveInstallVersion: async (reportError) => {
                 const { downloadedVersion } = await bridge.getUpdateState();
                 if (
                   downloadedVersion === null ||
@@ -172,10 +173,12 @@ function SwitchPlan({
                       ? gt`This app downloaded nothing, not ${{ version: release.version }} or newer.`
                       : gt`This app downloaded ${{ downloaded: downloadedVersion }}, not ${{ version: release.version }} or newer.`,
                   );
-                  return false;
+                  return null;
                 }
-                return installLocalUpdate(bridge, reportError, downloadedVersion);
+                return downloadedVersion;
               },
+              installLocal: (reportError, version) =>
+                installLocalUpdate(bridge, version, reportError),
             },
       ),
     );
@@ -183,7 +186,7 @@ function SwitchPlan({
       const error = squashAtomCommandFailure(result);
       fail(
         error instanceof Error
-          ? (thrownErrorMessage(error, resolveMessage) ?? error.message)
+          ? (thrownErrorMessage(error, m) ?? error.message)
           : gt`An unexpected error occurred.`,
       );
     }
@@ -203,7 +206,7 @@ function SwitchPlan({
           ? [gt`This app's updates are off here, so reinstall it yourself to switch.`]
           : []),
         ...(switchesLocal && isMacPlatform(navigator.platform)
-          ? [gt`If Tess does not reopen after it restarts, open it again.`]
+          ? [gt`If T3 Code does not reopen after it restarts, open it again.`]
           : []),
       ]}
       restarts={everything.restarts}

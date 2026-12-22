@@ -10,12 +10,15 @@ import {
   AuthOrchestrationReadScope,
   AuthPreviewOperateScope,
   AuthProvidersManageScope,
+  AuthRelayReadScope,
+  AuthRelayConfigureScope,
+  AuthRelayWriteScope,
   AuthSettingsWriteScope,
   AuthSourceControlWriteScope,
   AuthTerminalOperateScope,
   AuthTerminalReadScope,
 } from "@t3tools/contracts";
-import { mFallback, msg } from "gt-i18n";
+import { mSource, msg } from "gt-i18n";
 import type { M } from "gt-i18n";
 
 export const AUTH_SCOPE_OPTIONS: ReadonlyArray<{
@@ -93,6 +96,23 @@ export const AUTH_SCOPE_OPTIONS: ReadonlyArray<{
     title: msg("Manage access"),
     description: msg("Issue and revoke credentials for other clients."),
   },
+  {
+    scope: AuthRelayReadScope,
+    title: msg("View relay"),
+    description: msg("Inspect managed relay connectivity."),
+  },
+  {
+    scope: AuthRelayWriteScope,
+    title: msg("Manage relay"),
+    description: msg("Update relay preferences or unlink T3 Connect."),
+  },
+  {
+    scope: AuthRelayConfigureScope,
+    title: msg("Configure relay (admin)"),
+    description: msg(
+      "Set up or replace T3 Connect, including its trusted pairing credential issuer.",
+    ),
+  },
 ];
 
 /** Shown instead of the granted scopes while they are unknown, so every surface says the same thing. */
@@ -104,7 +124,7 @@ export function sessionPermissionsUnavailableMessage(
     /** The environment answered that this session is not signed in; retrying will not change that. */
     readonly rejected: boolean;
   },
-  resolve: M = mFallback,
+  resolve: M = mSource,
 ): string {
   if (!input.connected)
     return resolve(msg("Connect to this environment to view this session’s permissions."));

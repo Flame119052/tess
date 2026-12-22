@@ -62,10 +62,10 @@ export const reconcileV2PreviewMigration = Effect.fn("reconcileV2PreviewMigratio
       }
       const executed: Array<readonly [number, string]> = [];
       if (previewId === 53) {
-        const migration = yield* Effect.promise(
+        const pullRequestFilesViewed = yield* Effect.promise(
           () => import("./Migrations/053_PullRequestFilesViewed.ts"),
         );
-        yield* migration.default;
+        yield* pullRequestFilesViewed.default;
         executed.push([53, "PullRequestFilesViewed"]);
       }
       const autoSettleDisabledAt = yield* Effect.promise(

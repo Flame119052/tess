@@ -1,11 +1,9 @@
 import { ProviderDriverKind, type ServerProvider } from "@t3tools/contracts";
 import { MuseSettings } from "../settings.ts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
-import * as Stream from "effect/Stream";
-import * as SubscriptionRef from "effect/SubscriptionRef";
+import * as Ref from "effect/Ref";
 import * as Semaphore from "effect/Semaphore";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
@@ -15,22 +13,23 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as ProviderLatestVersions from "@t3tools/provider-core/server/ProviderLatestVersions";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
+import {
+  makeLazyProviderAdapter,
+  makeLazyProviderTextGeneration,
+} from "@t3tools/provider-core/server/lazyAdapter";
+import { turnScopedSelectionTransition } from "@t3tools/provider-core/server/selectionTransition";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
-import { makeMuseTextGeneration } from "./textGeneration.ts";
 import { ProviderDriverError } from "@t3tools/provider-core/server/errors";
-import { makeMuseAdapterV2 } from "./adapter.ts";
+import { makeMuseEnvironment, MuseProviderCapabilities } from "./capabilities.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderContinuationRequests from "@t3tools/provider-core/server/ProviderContinuationRequests";
-import { checkMuseProviderStatus, makePendingMuseProvider, museCatalogStatus } from "./status.ts";
+import { checkMuseProviderStatus, makePendingMuseProvider } from "./status.ts";
 import * as ProviderEventLoggers from "@t3tools/provider-core/server/ProviderEventLoggers";
 import { makeManagedServerProvider } from "@t3tools/provider-core/server/managedProvider";
 import type { ProviderUsageLimitsReport } from "@t3tools/provider-core/server/snapshot";
 import { makeUsageLimits } from "@t3tools/provider-core/server/usageLimits";
 import { enrichMuseSnapshot, latestMuseVersion, museMaintenance } from "./maintenance.ts";
-import { makeMuseEnvironment } from "./sdk.ts";
 import { museUsageReader } from "./usage.ts";
-import { museCurrentUsageWindows, museUsageRefreshDue, museWaitUntil } from "./usageLimits.ts";
-import { resolveMuseBinary } from "./managedBinary.ts";
 import type * as MuseUsageHome from "./MuseUsageHome.ts";
 import {
   defaultProviderContinuationIdentity,
@@ -66,7 +65,7 @@ export type MuseDriverEnv =
 export const MuseDriver: ProviderDriver<
   MuseSettings,
   MuseDriverEnv,
-  Path.Path | MuseUsageHome.MuseUsageHome | FileSystem.FileSystem
+  Path.Path | MuseUsageHome.MuseUsageHome
 > = {
   driverKind: DRIVER_KIND,
   metadata: { displayName: "Muse Code", supportsMultipleInstances: true },
@@ -78,7 +77,6 @@ export const MuseDriver: ProviderDriver<
     displayName,
     accentColor,
     environment,
-    usageAccess = Effect.succeed(false),
     enabled,
     config,
   }) {
@@ -97,15 +95,10 @@ export const MuseDriver: ProviderDriver<
       environment,
       makeMuseEnvironment(hostEnvironment),
     );
-    const binaryPath = yield* resolveMuseBinary(
-      expandHomePath(config.binaryPath, yield* HostProcess.HomeDirectory),
-      processEnvironment,
-      host.paths.baseDir,
-    );
     const effectiveConfig = {
       ...config,
       enabled,
-      binaryPath,
+      binaryPath: expandHomePath(config.binaryPath, yield* HostProcess.HomeDirectory),
     } satisfies MuseSettings;
     const continuationIdentity = defaultProviderContinuationIdentity({
       driverKind: DRIVER_KIND,
@@ -118,76 +111,25 @@ export const MuseDriver: ProviderDriver<
       accentColor,
       continuationGroupKey: continuationIdentity.continuationKey,
     });
-    const latestUsage = yield* SubscriptionRef.make<
-      (ProviderUsageLimitsReport & { readonly passive?: true }) | undefined
-    >(undefined);
+    // Only a running CLI reports usage; status probes cannot fetch it.
+    const latestUsage = yield* Ref.make<ProviderUsageLimitsReport | undefined>(undefined);
     const usagePermit = yield* Semaphore.make(1);
-    const usageRefreshPermit = yield* Semaphore.make(1);
-    const withLatestUsage = (checked: ServerProvider) =>
-      usagePermit.withPermits(1)(
-        Effect.gen(function* () {
-          const report = yield* SubscriptionRef.get(latestUsage);
-          const signedOut = checked.auth.status === "unauthenticated";
-          const revoked =
-            (report?.passive ||
-              checked.usageLimits !== undefined ||
-              checked.auth.status !== "unknown") &&
-            !(yield* usageAccess);
-          const provider = revoked
+    const withLatestUsage = (provider: ServerProvider) =>
+      Ref.get(latestUsage).pipe(
+        Effect.map((report): ServerProvider =>
+          report
             ? {
-                ...checked,
-                ...(signedOut
-                  ? { message: undefined, ...museCatalogStatus(checked.models.length) }
+                ...provider,
+                ...(report.authLabel
+                  ? { auth: { ...provider.auth, label: report.authLabel } }
                   : {}),
-                auth: { status: "unknown" as const },
-                usageLimits: undefined,
+                usageLimits: makeUsageLimits({
+                  checkedAt: report.checkedAt,
+                  windows: report.windows,
+                }),
               }
-            : checked;
-          if (signedOut || (revoked && report?.passive)) {
-            yield* SubscriptionRef.set(latestUsage, undefined);
-            return provider;
-          }
-          const reading = provider.usageLimits;
-          // A launcher reread cannot supersede a turn report from the same instant.
-          const newest =
-            reading !== undefined &&
-            reading.windows.length > 0 &&
-            (!report ||
-              Date.parse(reading.checkedAt) > Date.parse(report.checkedAt) ||
-              (report.passive && reading.checkedAt === report.checkedAt))
-              ? {
-                  checkedAt: reading.checkedAt,
-                  windows: reading.windows,
-                  ...(provider.auth.label ? { authLabel: provider.auth.label } : {}),
-                }
-              : report;
-          // A reading from before its window reset no longer describes the current allowance.
-          // Drop the ended windows before they reach the snapshot or the passive cache.
-          const windows =
-            newest === undefined
-              ? undefined
-              : museCurrentUsageWindows(newest.windows, yield* Clock.currentTimeMillis);
-          if (newest === undefined || windows === undefined) {
-            yield* SubscriptionRef.set(latestUsage, undefined);
-            return reading === undefined ? provider : { ...provider, usageLimits: undefined };
-          }
-          // Keep a turn report's origin: only launcher-file reads become the passive reading
-          // that usage access can drop. Trimming an ended window must not change that.
-          const passive = newest === report ? report?.passive === true : true;
-          yield* SubscriptionRef.set(latestUsage, {
-            ...(passive ? { passive: true as const } : {}),
-            checkedAt: newest.checkedAt,
-            windows,
-            ...(newest.authLabel ? { authLabel: newest.authLabel } : {}),
-          });
-          // A cached plan label cannot dress up an unverified sign-in.
-          const authLabel = provider.auth.status === "authenticated" ? newest.authLabel : undefined;
-          return {
-            ...provider,
-            ...(authLabel ? { auth: { ...provider.auth, label: authLabel } } : {}),
-            usageLimits: makeUsageLimits({ checkedAt: newest.checkedAt, windows }),
-          };
-        }),
+            : provider,
+        ),
       );
     const snapshotSettings = yield* makeProviderSnapshotSettingsSource(effectiveConfig);
     const resolveInstallation = yield* makeCachedProviderMaintenanceResolution(
@@ -232,13 +174,7 @@ export const MuseDriver: ProviderDriver<
       haveSettingsChanged: haveProviderSnapshotSettingsChanged,
       initialSnapshot: (settings) =>
         makePendingMuseProvider(settings.provider).pipe(Effect.map(stampIdentity)),
-      checkProvider: checkMuseProviderStatus(
-        effectiveConfig,
-        processEnvironment,
-        cwd,
-        undefined,
-        usageAccess,
-      ).pipe(
+      checkProvider: checkMuseProviderStatus(effectiveConfig, processEnvironment, cwd).pipe(
         Effect.map(stampIdentity),
         Effect.flatMap(withLatestUsage),
         Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
@@ -272,47 +208,42 @@ export const MuseDriver: ProviderDriver<
       ),
     );
     const modelCatalog = snapshot.getSnapshot.pipe(Effect.map((current) => current.models));
-    const orchestrationAdapter = yield* makeMuseAdapterV2({
+    const orchestrationAdapter = yield* makeLazyProviderAdapter({
       instanceId,
-      settings: effectiveConfig,
-      environment: processEnvironment,
-      modelCatalog,
-      ...(eventLoggers.native ? { nativeEventLogger: eventLoggers.native } : {}),
-      continuationRequests,
-      onUsageLimits: (report) =>
-        usagePermit.withPermits(1)(
-          Effect.gen(function* () {
-            if ((yield* snapshot.getSnapshot).auth.status === "unauthenticated") return;
-            const previous = yield* SubscriptionRef.get(latestUsage);
-            if (previous && Date.parse(report.checkedAt) < Date.parse(previous.checkedAt)) return;
-            yield* SubscriptionRef.set(latestUsage, report);
-            yield* snapshot.applyUsageLimits({ ...report, complete: true });
+      driver: DRIVER_KIND,
+      getCapabilities: () => Effect.succeed(MuseProviderCapabilities),
+      planSelectionTransition: () => Effect.succeed(turnScopedSelectionTransition()),
+      loadModule: () => import("./adapter.ts"),
+      create: ({ makeMuseAdapter }) =>
+        makeMuseAdapter({
+          instanceId,
+          settings: effectiveConfig,
+          environment: processEnvironment,
+          modelCatalog,
+          ...(eventLoggers.native ? { nativeEventLogger: eventLoggers.native } : {}),
+          continuationRequests,
+          onUsageLimits: (report) =>
+            usagePermit.withPermits(1)(
+              Effect.gen(function* () {
+                const previous = yield* Ref.get(latestUsage);
+                if (previous && Date.parse(report.checkedAt) < Date.parse(previous.checkedAt))
+                  return;
+                yield* Ref.set(latestUsage, report);
+                yield* snapshot.applyUsageLimits({ ...report, complete: true });
+              }),
+            ),
+        }),
+    });
+    const textGeneration = yield* makeLazyProviderTextGeneration({
+      driver: DRIVER_KIND,
+      load: Effect.promise(() => import("./textGeneration.ts")).pipe(
+        Effect.flatMap(({ makeMuseTextGeneration }) =>
+          makeMuseTextGeneration(effectiveConfig, {
+            environment: processEnvironment,
+            modelCatalog,
           }),
         ),
-    });
-    // Keep the original reset times for the next on-demand refresh. An open Usage
-    // page can drop an ended window without waking the launcher or guessing a refill.
-    const getSnapshot = Effect.gen(function* () {
-      const current = yield* snapshot.getSnapshot;
-      const usage = current.usageLimits;
-      if (!usage) return current;
-      const now = yield* Clock.currentTimeMillis;
-      if (!museUsageRefreshDue(usage, now)) return current;
-      const windows = museCurrentUsageWindows(usage.windows, now);
-      return { ...current, usageLimits: windows ? { ...usage, windows } : undefined };
-    });
-    const resets = SubscriptionRef.changes(latestUsage).pipe(
-      Stream.switchMap((report) => {
-        const times = report?.windows
-          .map((window) => Date.parse(window.resetsAt ?? ""))
-          .filter(Number.isFinite)
-          .sort((a, b) => a - b);
-        return Stream.fromIterable(new Set(times)).pipe(Stream.mapEffect(museWaitUntil));
-      }),
-    );
-    const textGeneration = yield* makeMuseTextGeneration(effectiveConfig, {
-      environment: processEnvironment,
-      modelCatalog,
+      ),
     });
     return {
       instanceId,
@@ -321,27 +252,7 @@ export const MuseDriver: ProviderDriver<
       displayName,
       accentColor,
       enabled,
-      snapshot: {
-        ...snapshot,
-        getSnapshot,
-        streamChanges: Stream.merge(snapshot.streamChanges, resets).pipe(
-          Stream.mapEffect(() => getSnapshot),
-        ),
-        resolveMaintenance,
-        refreshUsage: ({ fresh = false } = {}) =>
-          fresh
-            ? Effect.asVoid(snapshot.refresh)
-            : // Automatic refreshes read only when the last reading has a window that reset.
-              // Concurrent callers share one read because each rechecks after the first ends.
-              usageRefreshPermit.withPermits(1)(
-                Effect.gen(function* () {
-                  const current = yield* snapshot.getSnapshot;
-                  if (!museUsageRefreshDue(current.usageLimits, yield* Clock.currentTimeMillis))
-                    return;
-                  yield* snapshot.refresh;
-                }),
-              ),
-      },
+      snapshot: { ...snapshot, resolveMaintenance, refreshUsage: () => Effect.void },
       orchestrationAdapter,
       textGeneration,
     } satisfies ProviderInstance;

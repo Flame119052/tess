@@ -1,18 +1,14 @@
 import { SpeechSynthesisError } from "@t3tools/contracts";
-import { decodeSpeechPcmRequest } from "@t3tools/shared/speech";
+import { hasM4aHeader } from "@t3tools/shared/m4a";
+import { decodeSpeechUpload } from "@t3tools/shared/speech";
 import {
   AuthFilesystemReadScope,
   AuthOrchestrationOperateScope,
-  AuthTessVoiceScope,
   AuthSettingsWriteScope,
   type AuthEnvironmentScope,
   EnvironmentAuthenticatedPrincipal,
   EnvironmentHttpApi,
   type EnvironmentSpeechModels,
-  EnvironmentTtsModelDownload,
-  EnvironmentTtsModels,
-  EnvironmentTtsStatus,
-  VoiceMemoryTelemetry,
   type SpeechSynthesisCatalog,
   EnvironmentVoiceBodyLimit,
   requiredScopesForServerSettingsPatch,
@@ -24,7 +20,6 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
-import * as Base64 from "effect/encoding/Base64";
 import * as HttpServerRequest from "effect/http/HttpServerRequest";
 import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
@@ -40,18 +35,13 @@ import * as CloudSpeech from "./CloudSpeech.ts";
 import * as OpenRouterSignIn from "./OpenRouterSignIn.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as LocalSpeechSynthesis from "./LocalSpeechSynthesis.ts";
+import * as SpeechModelStore from "./SpeechModelStore.ts";
 import * as SpeechService from "./SpeechService.ts";
-import * as TessVoiceSidecar from "./TessVoiceSidecar.ts";
-import * as TtsService from "./TtsService.ts";
-import * as VoiceMemoryCoordinator from "./VoiceMemoryCoordinator.ts";
-import * as VoiceModulesService from "./VoiceModulesService.ts";
-import * as VoiceProfileService from "./VoiceProfileService.ts";
-import * as WakeWordService from "./WakeWordService.ts";
-import { TessActiveHostProxy } from "../tess/activeHostProxy.ts";
 import * as MathSpeech from "./MathSpeech.ts";
 import * as SpeechSynthesisStreams from "./synthesisStreams.ts";
+import { rawAsset } from "../rawAsset.ts";
 
-const parseAudio = Option.liftThrowable(decodeSpeechPcmRequest);
+const parseAudio = Option.liftThrowable(decodeSpeechUpload);
 const isTextGenerationError = Schema.is(TextGenerationError);
 
 // The body is buffered in memory, so it keeps a bound: about 4.6 hours of 16 kHz Float32 PCM,
@@ -72,48 +62,6 @@ const bodyLimit = Layer.succeed(EnvironmentVoiceBodyLimit, (effect) =>
   }),
 );
 
-const mapTtsError = <A, R>(effect: Effect.Effect<A, TtsService.TtsError, R>) =>
-  effect.pipe(
-    Effect.catchTags({
-      TtsBusyError: () => failEnvironmentInvalidRequest("speech_busy"),
-      TtsDownloadCancelledError: () => failEnvironmentInvalidRequest("speech_busy"),
-      TtsModelNotFoundError: () => failEnvironmentInvalidRequest("invalid_command"),
-      TtsOperationError: (error) => failEnvironmentInternal("internal_error", error),
-    }),
-  );
-
-type ForwardedTtsOperation = Parameters<TessActiveHostProxy["Service"]["postIfInactive"]>[0];
-
-const forwardedProxyError = (body: unknown) => {
-  if (typeof body !== "object" || body === null) return undefined;
-  const error = Reflect.get(body, "error");
-  return typeof error === "string" ? error : undefined;
-};
-
-const failForwardedTts = (status: number, body: unknown) => {
-  const error = forwardedProxyError(body);
-  if (error === "speech_busy") return failEnvironmentInvalidRequest("speech_busy");
-  if (error === "invalid_command" || error === "invalid_request") {
-    return failEnvironmentInvalidRequest("invalid_command");
-  }
-  return failEnvironmentInternal(
-    "internal_error",
-    new Error(`Tess's active host voice operation failed with HTTP ${status}.`),
-  );
-};
-
-const decodeForwardedResult = <A>(
-  schema: Schema.ConstraintDecoder<A>,
-  body: unknown,
-): Effect.Effect<A, Schema.SchemaError> =>
-  // eslint-disable-next-line t3code/no-inline-schema-compile -- the result schema is a parameter to this generic helper.
-  Schema.decodeUnknownEffect(Schema.Struct({ result: schema }))(body).pipe(
-    Effect.map((decoded) => decoded.result),
-  );
-
-const mapForwardedDecodeError = (error: Schema.SchemaError) =>
-  failEnvironmentInternal("internal_error", error);
-
 const mapSpeechError = <A, R>(effect: Effect.Effect<A, SpeechService.SpeechError, R>) =>
   effect.pipe(
     Effect.catchTags({
@@ -122,7 +70,14 @@ const mapSpeechError = <A, R>(effect: Effect.Effect<A, SpeechService.SpeechError
       SpeechBusyError: () => failEnvironmentInvalidRequest("speech_busy"),
       SpeechDownloadCancelledError: () => failEnvironmentInvalidRequest("speech_busy"),
       SpeechModelNotFoundError: () => failEnvironmentInvalidRequest("invalid_command"),
-      SpeechOperationError: (error) => failEnvironmentInternal("internal_error", error),
+      SpeechOperationError: (error) =>
+        failEnvironmentInternal(
+          "internal_error",
+          error,
+          error.operation === "model download"
+            ? SpeechModelStore.describeSpeechModelDownloadFailure(error.cause)
+            : undefined,
+        ),
     }),
   );
 
@@ -183,8 +138,12 @@ const SIGN_IN_PAGE_HEADERS = {
 const escapeHtml = (text: string) =>
   text.replace(/[&<>"']/g, (character) => `&#${character.charCodeAt(0)};`);
 
+const signInTemplate = rawAsset("speech/signIn.raw.html");
+
 function signInPage(title: string, detail: string) {
-  return `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark"><title>Tess</title><style>body{font-family:system-ui;display:grid;place-items:center;min-height:90vh;margin:0}main{max-width:360px;padding:32px}h1{font-size:24px}p{line-height:1.6;opacity:.7}</style></head><body><main><h1>${escapeHtml(title)}</h1><p>${escapeHtml(detail)}</p></main></body></html>`;
+  return signInTemplate.replace(/__(title|detail)__/g, (_, key) =>
+    escapeHtml(key === "title" ? title : detail),
+  );
 }
 
 export const speechHttpApiLayer = HttpApiBuilder.group(
@@ -204,62 +163,27 @@ export const speechHttpApiLayer = HttpApiBuilder.group(
     });
     const synthesisStreams = yield* SpeechSynthesisStreams.SpeechSynthesisStreams;
     const mathSpeech = yield* MathSpeech.MathSpeech;
-    const mapInstallError = <A, R>(
-      effect: Effect.Effect<A, LocalSpeechSynthesis.LocalSynthesisInstallError, R>,
-    ) =>
-      effect.pipe(
-        Effect.catchTags({
-          LocalSynthesisUnknownModel: () => failEnvironmentInvalidRequest("invalid_command"),
-          LocalSynthesisModelNotFound: () => failEnvironmentInvalidRequest("invalid_command"),
-          LocalSynthesisBusy: () => failEnvironmentInvalidRequest("speech_busy"),
-          LocalSynthesisUnsupportedPlatform: () =>
-            failEnvironmentInvalidRequest("speech_unavailable"),
-          LocalSynthesisInstallFailed: (error) => failEnvironmentInternal("internal_error", error),
-        }),
-      );
+    const mapInstallError =
+      (includeDownloadDetail = false) =>
+      <A, R>(effect: Effect.Effect<A, LocalSpeechSynthesis.LocalSynthesisInstallError, R>) =>
+        effect.pipe(
+          Effect.catchTags({
+            LocalSynthesisUnknownModel: () => failEnvironmentInvalidRequest("invalid_command"),
+            LocalSynthesisModelNotFound: () => failEnvironmentInvalidRequest("invalid_command"),
+            LocalSynthesisBusy: () => failEnvironmentInvalidRequest("speech_busy"),
+            LocalSynthesisUnsupportedPlatform: () =>
+              failEnvironmentInvalidRequest("speech_unavailable"),
+            LocalSynthesisInstallFailed: (error) =>
+              failEnvironmentInternal(
+                "internal_error",
+                error,
+                includeDownloadDetail
+                  ? SpeechModelStore.describeSpeechModelDownloadFailure(error.cause)
+                  : undefined,
+              ),
+          }),
+        );
     const postProcessing = yield* SpeechPostProcessing.SpeechPostProcessing;
-    const tts = yield* TtsService.TtsService;
-    const memory = yield* VoiceMemoryCoordinator.VoiceMemoryCoordinator;
-    const voiceModules = yield* VoiceModulesService.VoiceModulesService;
-    const voiceProfiles = yield* VoiceProfileService.VoiceProfileService;
-    const wake = yield* WakeWordService.WakeWordService;
-    const engine = yield* TessVoiceSidecar.TessVoiceSidecar;
-    const tessActiveHost = yield* TessActiveHostProxy;
-    const forwardTts = Effect.fnUntraced(function* <A, LR>(
-      operation: ForwardedTtsOperation,
-      payload: unknown,
-      schema: Schema.ConstraintDecoder<A>,
-      local: () => Effect.Effect<A, TtsService.TtsError, LR>,
-    ) {
-      const forwarded = yield* tessActiveHost
-        .postIfInactive(operation, payload)
-        .pipe(Effect.catch((error) => failEnvironmentInternal("internal_error", error)));
-      if (forwarded === null) return yield* local().pipe(mapTtsError);
-      if (forwarded.status !== 200) {
-        return yield* failForwardedTts(forwarded.status, forwarded.body);
-      }
-      return yield* decodeForwardedResult(schema, forwarded.body).pipe(
-        Effect.catch((error) => mapForwardedDecodeError(error)),
-      );
-    });
-    const forwardTtsSynthesize = Effect.fnUntraced(function* (
-      payload: Parameters<TtsService.TtsService["Service"]["synthesize"]>[0],
-    ) {
-      const forwarded = yield* tessActiveHost
-        .postIfInactive("ttsSynthesize", payload)
-        .pipe(Effect.catch((error) => failEnvironmentInternal("internal_error", error)));
-      if (forwarded === null) return yield* tts.synthesize(payload).pipe(mapTtsError);
-      if (forwarded.status !== 200) {
-        return yield* failForwardedTts(forwarded.status, forwarded.body);
-      }
-      const decoded = yield* decodeForwardedResult(
-        Schema.Struct({ audioBase64: Schema.String }),
-        forwarded.body,
-      ).pipe(Effect.catch((error) => mapForwardedDecodeError(error)));
-      return yield* Effect.fromResult(Base64.decode(decoded.audioBase64)).pipe(
-        Effect.catch((error) => failEnvironmentInternal("internal_error", error)),
-      );
-    });
     const guard = Effect.fnUntraced(function* (
       endpoint: string,
       scope: AuthEnvironmentScope = AuthOrchestrationOperateScope,
@@ -267,27 +191,7 @@ export const speechHttpApiLayer = HttpApiBuilder.group(
       yield* annotateEnvironmentRequest(endpoint);
       yield* requireEnvironmentScope(scope);
     });
-    const guardVoice = Effect.fnUntraced(function* (endpoint: string) {
-      const session = yield* EnvironmentAuthenticatedPrincipal;
-      if (session.scopes.has(AuthTessVoiceScope)) yield* annotateEnvironmentRequest(endpoint);
-      else yield* guard(endpoint);
-    });
     return handlers
-      .handle(
-        "voiceEngineStatus",
-        Effect.fn("environment.voice.engineStatus")(function* (args) {
-          yield* guard(args.endpoint.identifier);
-          return yield* engine.status;
-        }),
-      )
-      .handle(
-        "restartVoiceEngine",
-        Effect.fn("environment.voice.restartEngine")(function* (args) {
-          yield* guard(args.endpoint.identifier, AuthSettingsWriteScope);
-          yield* requireEnvironmentScope(AuthOrchestrationOperateScope);
-          return yield* engine.restart;
-        }),
-      )
       .handle(
         "synthesisModels",
         Effect.fn("environment.voice.synthesisModels")(function* (args) {
@@ -361,7 +265,7 @@ export const speechHttpApiLayer = HttpApiBuilder.group(
           return yield* local
             .download(args.payload.modelId)
             .pipe(
-              mapInstallError,
+              mapInstallError(true),
               Effect.flatMap(withoutCatalogHostPaths),
               Effect.flatMap(withWordTiming),
             );
@@ -383,7 +287,7 @@ export const speechHttpApiLayer = HttpApiBuilder.group(
           return yield* local
             .remove(args.payload.modelId)
             .pipe(
-              mapInstallError,
+              mapInstallError(),
               Effect.flatMap(withoutCatalogHostPaths),
               Effect.flatMap(withWordTiming),
             );
@@ -395,16 +299,16 @@ export const speechHttpApiLayer = HttpApiBuilder.group(
           yield* guard(args.endpoint.identifier, AuthSettingsWriteScope);
           // The request names a path on this machine and the result reveals what is there.
           yield* requireEnvironmentScope(AuthFilesystemReadScope);
-          return yield* local.link(args.payload.path).pipe(mapInstallError);
+          return yield* local.link(args.payload.path).pipe(mapInstallError(true));
         }),
       )
       .handle(
         "cloudKeys",
         Effect.fn("environment.voice.cloudKeys")(function* (args) {
           yield* guard(args.endpoint.identifier);
-          return yield* cloud.configured.pipe(
-            Effect.catch((error) => failEnvironmentInternal("internal_error", error)),
-          );
+          return yield* cloud
+            .configured(args.query.warm)
+            .pipe(Effect.catch((error) => failEnvironmentInternal("internal_error", error)));
         }),
       )
       .handle(
@@ -437,7 +341,7 @@ export const speechHttpApiLayer = HttpApiBuilder.group(
           if (callbackUrl !== null && !isOpenRouterCallback(callbackUrl))
             return yield* failEnvironmentInvalidRequest("invalid_command");
           const { label } = yield* environment.getDescriptor;
-          return yield* openRouter.start({ callbackUrl, label: `Tess (${label})` });
+          return yield* openRouter.start({ callbackUrl, label: `T3 Code (${label})` });
         }),
       )
       .handle(
@@ -467,10 +371,10 @@ export const speechHttpApiLayer = HttpApiBuilder.group(
             signInPage(
               signedIn ? "Signed in to OpenRouter" : "OpenRouter sign-in didn’t finish",
               signedIn
-                ? "Return to Tess. You can close this tab."
+                ? "Return to T3 Code. You can close this tab."
                 : outcome?._tag === "Failure"
                   ? outcome.failure.message
-                  : "OpenRouter didn’t send a sign-in. Return to Tess and sign in again.",
+                  : "OpenRouter didn’t send a sign-in. Return to T3 Code and sign in again.",
             ),
             {
               status: signedIn ? 200 : 400,
@@ -493,12 +397,15 @@ export const speechHttpApiLayer = HttpApiBuilder.group(
           yield* guard(args.endpoint.identifier);
           const decoded = parseAudio(args.payload);
           if (Option.isNone(decoded)) return yield* failEnvironmentInvalidRequest("invalid_audio");
+          if (decoded.value.encoding === "m4a" && !hasM4aHeader(decoded.value.audio))
+            return yield* failEnvironmentInvalidRequest("invalid_audio");
           const text = yield* cloud
             .transcribe(
               args.params.provider,
-              decoded.value.pcm,
+              decoded.value.audio,
               decoded.value.options,
               args.query.model,
+              decoded.value.encoding,
             )
             .pipe(
               Effect.catchTags({
@@ -512,7 +419,7 @@ export const speechHttpApiLayer = HttpApiBuilder.group(
       .handle(
         "status",
         Effect.fn("environment.voice.status")(function* (args) {
-          yield* guardVoice(args.endpoint.identifier);
+          yield* guard(args.endpoint.identifier);
           return yield* speech.status.pipe(mapSpeechError);
         }),
       )
@@ -601,12 +508,11 @@ export const speechHttpApiLayer = HttpApiBuilder.group(
       .handle(
         "transcribe",
         Effect.fn("environment.voice.transcribe")(function* (args) {
-          yield* guardVoice(args.endpoint.identifier);
+          yield* guard(args.endpoint.identifier);
           const decoded = parseAudio(args.payload);
           if (Option.isNone(decoded)) return yield* failEnvironmentInvalidRequest("invalid_audio");
-          const text = yield* speech
-            .transcribe(decoded.value.pcm, decoded.value.options)
-            .pipe(mapSpeechError);
+          const { audio, encoding, options } = decoded.value;
+          const text = yield* speech.transcribe(audio, options, encoding).pipe(mapSpeechError);
           return { text };
         }),
       )
@@ -625,237 +531,6 @@ export const speechHttpApiLayer = HttpApiBuilder.group(
                 ),
               ),
             );
-        }),
-      )
-      .handle(
-        "detectSpeech",
-        Effect.fn("environment.voice.detectSpeech")(function* (args) {
-          yield* guardVoice(args.endpoint.identifier);
-          return yield* speech.detectSpeech(args.payload).pipe(mapSpeechError);
-        }),
-      )
-      .handle(
-        "ttsStatus",
-        Effect.fn("environment.voice.ttsStatus")(function* (args) {
-          yield* guardVoice(args.endpoint.identifier);
-          return yield* forwardTts("ttsStatus", undefined, EnvironmentTtsStatus, () => tts.status);
-        }),
-      )
-      .handle(
-        "ttsModels",
-        Effect.fn("environment.voice.ttsModels")(function* (args) {
-          yield* guard(args.endpoint.identifier);
-          return yield* forwardTts("ttsModels", undefined, EnvironmentTtsModels, () => tts.models);
-        }),
-      )
-      .handle(
-        "downloadTtsModel",
-        Effect.fn("environment.voice.downloadTtsModel")(function* (args) {
-          yield* guard(args.endpoint.identifier, AuthSettingsWriteScope);
-          return yield* forwardTts(
-            "ttsDownloadModel",
-            args.payload,
-            EnvironmentTtsModelDownload,
-            () => tts.downloadModel(args.payload.modelId),
-          );
-        }),
-      )
-      .handle(
-        "selectTtsModel",
-        Effect.fn("environment.voice.selectTtsModel")(function* (args) {
-          yield* guard(args.endpoint.identifier, AuthSettingsWriteScope);
-          return yield* forwardTts("ttsSelectModel", args.payload, EnvironmentTtsModels, () =>
-            tts.selectModel(args.payload.modelId),
-          );
-        }),
-      )
-      .handle(
-        "cancelTtsModelDownload",
-        Effect.fn("environment.voice.cancelTtsModelDownload")(function* (args) {
-          yield* guard(args.endpoint.identifier, AuthSettingsWriteScope);
-          return yield* forwardTts(
-            "ttsCancelModelDownload",
-            args.payload,
-            EnvironmentTtsModels,
-            () => tts.cancelDownload(args.payload.modelId),
-          );
-        }),
-      )
-      .handle(
-        "removeTtsModel",
-        Effect.fn("environment.voice.removeTtsModel")(function* (args) {
-          yield* guard(args.endpoint.identifier, AuthSettingsWriteScope);
-          return yield* forwardTts("ttsRemoveModel", args.payload, EnvironmentTtsModels, () =>
-            tts.removeModel(args.payload.modelId),
-          );
-        }),
-      )
-      .handle(
-        "updateTtsSettings",
-        Effect.fn("environment.voice.updateTtsSettings")(function* (args) {
-          yield* guard(args.endpoint.identifier, AuthSettingsWriteScope);
-          return yield* forwardTts("ttsUpdateSettings", args.payload, EnvironmentTtsStatus, () =>
-            tts.updateSettings(args.payload),
-          );
-        }),
-      )
-      .handle(
-        "unloadVoiceModels",
-        Effect.fn("environment.voice.unloadVoiceModels")(function* (args) {
-          yield* guard(args.endpoint.identifier);
-          return yield* forwardTts(
-            "ttsUnload",
-            undefined,
-            VoiceMemoryTelemetry,
-            () => memory.unloadAll,
-          );
-        }),
-      )
-      .handle(
-        "synthesizeTts",
-        Effect.fn("environment.voice.synthesizeTts")(function* (args) {
-          yield* guardVoice(args.endpoint.identifier);
-          return yield* forwardTtsSynthesize(args.payload);
-        }),
-      )
-      .handle(
-        "streamTts",
-        Effect.fn("environment.voice.streamTts")(function* (args) {
-          yield* guardVoice(args.endpoint.identifier);
-          return yield* tts.stream(args.payload).pipe(mapTtsError);
-        }),
-      )
-      .handle(
-        "wakeStatus",
-        Effect.fn("environment.voice.wakeStatus")(function* (args) {
-          yield* guard(args.endpoint.identifier);
-          return yield* wake.status;
-        }),
-      )
-      .handle(
-        "updateWakeSettings",
-        Effect.fn("environment.voice.updateWakeSettings")(function* (args) {
-          yield* guard(args.endpoint.identifier, AuthSettingsWriteScope);
-          return yield* wake.updateSettings(args.payload);
-        }),
-      )
-      .handle(
-        "saveWakeRecording",
-        Effect.fn("environment.voice.saveWakeRecording")(function* (args) {
-          yield* guard(args.endpoint.identifier);
-          return yield* wake.saveRecording(args.payload);
-        }),
-      )
-      .handle(
-        "clearWakeRecordings",
-        Effect.fn("environment.voice.clearWakeRecordings")(function* (args) {
-          yield* guard(args.endpoint.identifier);
-          return yield* wake.clearRecordings();
-        }),
-      )
-      .handle(
-        "selectPersonalSpeechModel",
-        Effect.fn("environment.voice.selectPersonalSpeechModel")(function* (args) {
-          yield* guard(args.endpoint.identifier, AuthSettingsWriteScope);
-          return yield* speech.selectPersonalModel(args.payload).pipe(mapSpeechError);
-        }),
-      )
-      .handle(
-        "analyzeProsody",
-        Effect.fn("environment.voice.analyzeProsody")(function* (args) {
-          yield* guard(args.endpoint.identifier);
-          return yield* voiceModules.analyzeProsody(args.payload);
-        }),
-      )
-      .handle(
-        "parseExpressiveSpeech",
-        Effect.fn("environment.voice.parseExpressiveSpeech")(function* (args) {
-          yield* guard(args.endpoint.identifier);
-          return yield* voiceModules.parseExpressive(args.payload);
-        }),
-      )
-      .handle(
-        "verifySpeaker",
-        Effect.fn("environment.voice.verifySpeaker")(function* (args) {
-          yield* guard(args.endpoint.identifier);
-          return yield* voiceModules.verifySpeaker(args.payload, args.query);
-        }),
-      )
-      .handle(
-        "voiceProfileState",
-        Effect.fn("environment.voice.voiceProfileState")(function* (args) {
-          yield* guard(args.endpoint.identifier);
-          return yield* voiceProfiles.state;
-        }),
-      )
-      .handle(
-        "updateVoiceProfileSettings",
-        Effect.fn("environment.voice.updateVoiceProfileSettings")(function* (args) {
-          yield* guard(args.endpoint.identifier, AuthSettingsWriteScope);
-          return yield* voiceProfiles.updateSettings(args.payload);
-        }),
-      )
-      .handle(
-        "observeVoiceProfile",
-        Effect.fn("environment.voice.observeVoiceProfile")(function* (args) {
-          yield* guard(args.endpoint.identifier);
-          return yield* voiceProfiles.observe(args.payload, args.query.source);
-        }),
-      )
-      .handle(
-        "matchVoiceSpeaker",
-        Effect.fn("environment.voice.matchVoiceSpeaker")(function* (args) {
-          yield* guard(args.endpoint.identifier);
-          return yield* voiceProfiles.matchSpeaker(args.payload);
-        }),
-      )
-      .handle(
-        "listVoiceProfileClips",
-        Effect.fn("environment.voice.listVoiceProfileClips")(function* (args) {
-          yield* guard(args.endpoint.identifier);
-          return yield* voiceProfiles.listClips(args.query);
-        }),
-      )
-      .handle(
-        "renameVoiceProfile",
-        Effect.fn("environment.voice.renameVoiceProfile")(function* (args) {
-          yield* guard(args.endpoint.identifier, AuthSettingsWriteScope);
-          return yield* voiceProfiles.renameProfile(args.params.profileId, args.payload);
-        }),
-      )
-      .handle(
-        "setVoiceProfileOwner",
-        Effect.fn("environment.voice.setVoiceProfileOwner")(function* (args) {
-          yield* guard(args.endpoint.identifier, AuthSettingsWriteScope);
-          return yield* voiceProfiles.setOwner(args.params.profileId);
-        }),
-      )
-      .handle(
-        "mergeVoiceProfiles",
-        Effect.fn("environment.voice.mergeVoiceProfiles")(function* (args) {
-          yield* guard(args.endpoint.identifier, AuthSettingsWriteScope);
-          return yield* voiceProfiles.mergeProfiles(args.payload);
-        }),
-      )
-      .handle(
-        "splitVoiceProfile",
-        Effect.fn("environment.voice.splitVoiceProfile")(function* (args) {
-          yield* guard(args.endpoint.identifier, AuthSettingsWriteScope);
-          return yield* voiceProfiles.splitProfile(args.params.profileId, args.payload);
-        }),
-      )
-      .handle(
-        "deleteVoiceProfile",
-        Effect.fn("environment.voice.deleteVoiceProfile")(function* (args) {
-          yield* guard(args.endpoint.identifier, AuthSettingsWriteScope);
-          return yield* voiceProfiles.deleteProfile(args.params.profileId);
-        }),
-      )
-      .handle(
-        "clearVoiceProfiles",
-        Effect.fn("environment.voice.clearVoiceProfiles")(function* (args) {
-          yield* guard(args.endpoint.identifier, AuthSettingsWriteScope);
-          return yield* voiceProfiles.clearAll;
         }),
       );
   }),

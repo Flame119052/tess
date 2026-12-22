@@ -11,12 +11,9 @@ import {
 } from "@t3tools/contracts";
 import {
   appendTerminalOutput,
-  appendTerminalOutputScreen,
   EMPTY_TERMINAL_OUTPUT,
-  EMPTY_TERMINAL_OUTPUT_SCREEN,
   normalizeTerminalOutput,
   TERMINAL_OUTPUT_TAIL_CHARS,
-  terminalOutputResumeText,
   type TerminalOutputState,
 } from "@t3tools/shared/terminalOutput";
 import * as DateTime from "effect/DateTime";
@@ -155,6 +152,7 @@ const writeCommandItem = (
         },
       ],
     });
+    return item;
   });
 
 const subscribeFrames = (threadId: ThreadId) =>
@@ -231,33 +229,6 @@ layer("CommandOutputHub", (it) => {
       }),
   );
 
-  it.effect("defers ANSI folding until a subscriber without changing split or burst output", () =>
-    Effect.gen(function* () {
-      const hub = yield* CommandOutputHub.CommandOutputHub;
-      const threadId = yield* seedThread;
-      yield* writeCommandItem(threadId, { status: "running" });
-      const burst = `${"x".repeat(33_000)}\r100%\n`;
-      const chunks = [
-        "\u001b[32mbuilding\u001b[0m\n10%\r55%\u001b[3",
-        "1m",
-        burst.slice(0, 17_000),
-        burst.slice(17_000),
-      ];
-      let expectedScreen = EMPTY_TERMINAL_OUTPUT_SCREEN;
-      for (const chunk of chunks) {
-        expectedScreen = appendTerminalOutputScreen(expectedScreen, chunk);
-        yield* hub.append({ threadId, itemId: ITEM_ID, chunk });
-      }
-
-      const frames = yield* subscribeFrames(threadId);
-      const first = yield* takeFrame(frames);
-      assert.equal(first.kind, "replace");
-      assert.isTrue(first.running);
-      assert.equal(first.text, terminalOutputResumeText(expectedScreen));
-      assert.equal(first.truncated, expectedScreen.truncated);
-    }),
-  );
-
   it.effect("a finished command sends only its bounded final output", () =>
     Effect.gen(function* () {
       const threadId = yield* seedThread;
@@ -312,6 +283,43 @@ layer("CommandOutputHub", (it) => {
         running: false,
       });
       assert.equal(yield* Queue.take(frames), "ended");
+    }),
+  );
+
+  it.effect("a replacing delta resets a stale live tail without duplicating output", () =>
+    Effect.gen(function* () {
+      const hub = yield* CommandOutputHub.CommandOutputHub;
+      const threadId = yield* seedThread;
+      yield* writeCommandItem(threadId, { status: "running" });
+      yield* hub.append({ threadId, itemId: ITEM_ID, chunk: "retained\n" });
+      const existing = yield* subscribeFrames(threadId);
+      assert.equal((yield* takeFrame(existing)).text, "retained\n");
+      // Queue a throttled append so we verify replace clears pendingAppend before flushing.
+      yield* hub.append({ threadId, itemId: ITEM_ID, chunk: "stale\n" });
+      yield* hub.append({ threadId, itemId: ITEM_ID, chunk: "retained\nmore\n", replace: true });
+      yield* TestClock.adjust("1 second");
+      assert.deepEqual(yield* takeFrame(existing), {
+        kind: "replace",
+        text: "retained\nmore\n",
+        truncated: false,
+        running: true,
+      });
+      const late = yield* subscribeFrames(threadId);
+      assert.equal((yield* takeFrame(late)).text, "retained\nmore\n");
+    }),
+  );
+
+  it.effect("an item read gets a running command's live tail, not a settled one's", () =>
+    Effect.gen(function* () {
+      const hub = yield* CommandOutputHub.CommandOutputHub;
+      const threadId = yield* seedThread;
+      const running = yield* writeCommandItem(threadId, { status: "running", output: "first\n" });
+      yield* hub.append({ threadId, itemId: ITEM_ID, chunk: "first\nready\n" });
+      assert.deepInclude(yield* hub.withLiveOutput(running), { output: "first\nready\n" });
+      yield* hub.finish({ threadId, itemId: ITEM_ID });
+      assert.deepInclude(yield* hub.withLiveOutput(running), { output: "first\nready\n" });
+      const settled = { ...running, status: "completed" as const, output: "done\n" };
+      assert.equal(yield* hub.withLiveOutput(settled), settled);
     }),
   );
 });

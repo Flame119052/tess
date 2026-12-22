@@ -1,16 +1,13 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Electron verifies signed Vite responses with Node's ML-DSA implementation.
 import * as NodeCrypto from "node:crypto";
 
-import { normalizeFullCommitSha, type CheckoutTreeState } from "@t3tools/shared/checkoutCommit";
 import {
-  DESKTOP_FRONTEND_COMMIT,
   DESKTOP_FRONTEND_HEADER,
   DESKTOP_FRONTEND_HEARTBEAT_MS,
   DESKTOP_FRONTEND_KEY,
   DESKTOP_FRONTEND_KEY_TYPE,
   DESKTOP_FRONTEND_MAX_BYTES,
   DESKTOP_FRONTEND_PROOF,
-  DESKTOP_FRONTEND_TREE,
   DESKTOP_FRONTEND_WATCH_PATH,
   desktopViteClient,
   frontendFingerprint,
@@ -23,13 +20,6 @@ import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as Electron from "electron";
-
-import {
-  compareUrl,
-  NIGHTLY_REPOSITORY,
-  resolveContainment,
-  type CommitContainment,
-} from "../app/DesktopCustomFrontendAutoRestore.ts";
 
 type ServerIdentity = { readonly instance: string; readonly key: NodeCrypto.KeyObject };
 
@@ -117,17 +107,7 @@ function verifyServer(headers: Headers, challenge: string) {
         Buffer.from(signature, "base64url"),
       )
     ) {
-      const commitHeader = headers.get(DESKTOP_FRONTEND_COMMIT);
-      const commitSha = commitHeader ? normalizeFullCommitSha(commitHeader) : undefined;
-      const treeHeader = headers.get(DESKTOP_FRONTEND_TREE);
-      const treeState: "clean" | "dirty" | undefined =
-        treeHeader === "clean" || treeHeader === "dirty" ? treeHeader : undefined;
-      return {
-        publicKey,
-        identity: { key, instance },
-        ...(commitSha ? { commitSha } : {}),
-        ...(treeState ? { treeState } : {}),
-      };
+      return { publicKey, identity: { key, instance } };
     }
   } catch {
     return;
@@ -166,13 +146,7 @@ export const openDevFrontend = Effect.fn("desktop.protocol.openDevFrontend")(fun
   }
   return {
     source: { targetOrigin, identity: verified.identity },
-    servedState: (verified.treeState ?? "unknown") as CheckoutTreeState,
-    selection: {
-      server: targetOrigin.origin,
-      publicKey: verified.publicKey,
-      checkout: targetOrigin.origin,
-      ...(verified.commitSha ? { commitSha: verified.commitSha } : {}),
-    },
+    selection: { server: targetOrigin.origin, publicKey: verified.publicKey },
     cancel,
     watch: Stream.fromReadableStream({ evaluate: () => body, onError: () => undefined }).pipe(
       Stream.timeout(DESKTOP_FRONTEND_HEARTBEAT_MS * 3),
@@ -292,35 +266,3 @@ export const proxyRequest = Effect.fn("desktop.protocol.proxyRequest")(function*
     ? yield* fetchWithTransientRetry(targetUrl.toString(), init)
     : yield* netFetch(targetUrl.toString(), init);
 });
-
-/**
- * Whether the nightly repository proves `devCommitSha` is contained in `buildCommitSha`.
- * Any failure (offline, unknown commit, unexpected status) is "unknown": the caller keeps the
- * custom frontend rather than guessing.
- */
-export const fetchCommitContainment = Effect.fn("desktop.protocol.fetchCommitContainment")(
-  function* (devCommitSha: string, buildCommitSha: string): Effect.fn.Return<CommitContainment> {
-    if (resolveContainment({ devCommitSha, buildCommitSha }) === "contains") return "contains";
-    // One deadline covers the response and reading its body: a server that answers headers
-    // and then stalls must not hold the check open.
-    const read = Effect.gen(function* () {
-      const response = yield* netFetch(
-        compareUrl({ repository: NIGHTLY_REPOSITORY, devCommitSha, buildCommitSha }),
-        { headers: { accept: "application/vnd.github+json" } },
-      ).pipe(Effect.orElseSucceed(() => null));
-      if (!response?.ok) return "unknown" as CommitContainment;
-      const payload: unknown = yield* Effect.promise(() => response.json()).pipe(
-        Effect.orElseSucceed(() => undefined),
-      );
-      const status =
-        typeof payload === "object" && payload !== null && "status" in payload
-          ? (payload as { status?: unknown }).status
-          : undefined;
-      return resolveContainment({ devCommitSha, buildCommitSha, compareStatus: status });
-    });
-    return yield* read.pipe(
-      Effect.timeout("4 seconds"),
-      Effect.orElseSucceed(() => "unknown" as CommitContainment),
-    );
-  },
-);

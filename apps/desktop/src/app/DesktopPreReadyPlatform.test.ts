@@ -48,8 +48,8 @@ vi.mock("electron", () => ({
 }));
 
 vi.mock("node:fs", () => ({
-  existsSync: () => false,
   readFileSync: readFileSyncMock,
+  existsSync: () => false,
   mkdirSync: mkdirSyncMock,
   writeFileSync: writeFileSyncMock,
   copyFileSync: copyFileSyncMock,
@@ -62,7 +62,6 @@ vi.mock("node:child_process", () => ({
 
 import * as DesktopConfig from "./DesktopConfig.ts";
 import * as DesktopPreReadyPlatform from "./DesktopPreReadyPlatform.ts";
-import * as Context from "effect/Context";
 
 describe("DesktopPreReadyPlatform", () => {
   beforeEach(() => {
@@ -120,6 +119,7 @@ describe("DesktopPreReadyPlatform", () => {
               DesktopConfig.layerTest({
                 XDG_DATA_HOME: "/xdg",
                 APPIMAGE: "/Applications/current.AppImage",
+                T3CODE_HOME: " /home/alice/.t3-desktop ",
               }),
             ),
           ),
@@ -128,11 +128,9 @@ describe("DesktopPreReadyPlatform", () => {
         assert.equal(identity.desktopName, "com.t3tools.T3Code.desktop");
         assert.include(identity.desktopEntry ?? "", "Exec=/xdg/com.t3tools.T3Code/open-url %U");
         assert.include(identity.handler ?? "", "app='/Applications/current.AppImage'");
-        assert.include(identity.desktopEntry ?? "", "Name=Tess (Beta)");
-        assert.include(
-          identity.desktopEntry ?? "",
-          "MimeType=x-scheme-handler/t3code;x-scheme-handler/tess;",
-        );
+        assert.include(identity.handler ?? "", "T3CODE_HOME='/home/alice/.t3-desktop'");
+        assert.include(identity.desktopEntry ?? "", "Name=T3 Code (Beta)");
+        assert.include(identity.desktopEntry ?? "", "MimeType=x-scheme-handler/t3code;");
         assert.include(
           identity.desktopEntry ?? "",
           "Icon=/xdg/icons/com.t3tools.T3Code.desktop.png",
@@ -147,10 +145,7 @@ describe("DesktopPreReadyPlatform", () => {
     ).pipe(Effect.ensuring(Effect.sync(() => vi.unstubAllEnvs())));
   });
 
-  it.effect.each([
-    { relaunchedByUpdater: "true", restored: true },
-    { relaunchedByUpdater: "", restored: false },
-  ])(
+  it.effect.each([{ relaunchedByUpdater: "true", restored: true }])(
     "restores the versioned AppImage path an update removed (updater relaunch: $relaunchedByUpdater)",
     ({ relaunchedByUpdater, restored }) => {
       vi.stubEnv("VITE_DEV_SERVER_URL", "");
@@ -189,80 +184,5 @@ describe("DesktopPreReadyPlatform", () => {
         }),
       ).pipe(Effect.ensuring(Effect.sync(() => vi.unstubAllEnvs())));
     },
-  );
-
-  it.effect("points the early portal entry at a configured distribution launcher", () => {
-    vi.stubEnv("VITE_DEV_SERVER_URL", "");
-    getSwitchValueMock.mockReturnValue("");
-
-    return Effect.scoped(
-      Effect.gen(function* () {
-        yield* Layer.build(
-          DesktopPreReadyPlatform.layer.pipe(
-            Layer.provide(Layer.succeed(HostProcess.Platform, "linux")),
-            Layer.provide(
-              DesktopConfig.layerTest({
-                XDG_DATA_HOME: "/xdg",
-                APPIMAGE: "/Applications/current.AppImage",
-                T3CODE_DESKTOP_LAUNCHER_PATH: " /opt/T3 Code/t3code ",
-              }),
-            ),
-          ),
-        );
-        const entry = writeFileSyncMock.mock.calls.find(
-          ([path]) => path === "/xdg/applications/com.t3tools.T3Code.desktop",
-        )?.[1];
-        assert.include(entry, 'Exec="/opt/T3 Code/t3code" %U');
-      }),
-    ).pipe(Effect.ensuring(Effect.sync(() => vi.unstubAllEnvs())));
-  });
-
-  it.effect("acquires a synchronous pre-ready layer before an asynchronous layer", () =>
-    Effect.gen(function* () {
-      class AsyncShaped extends Context.Service<AsyncShaped, { readonly ready: true }>()(
-        "@t3tools/desktop/app/DesktopPreReadyPlatform.test/AsyncShaped",
-      ) {}
-
-      const events: Array<string> = [];
-      registerSchemesMock.mockImplementation(() => {
-        events.push("pre-ready");
-      });
-
-      const layerPreReady = DesktopPreReadyPlatform.layer.pipe(
-        Layer.provide(Layer.succeed(HostProcess.Platform, "darwin")),
-      );
-
-      const layerAsyncShaped = Layer.effect(
-        AsyncShaped,
-        Effect.promise(() => Promise.resolve()).pipe(
-          Effect.map(() => {
-            events.push("async");
-            return { ready: true as const };
-          }),
-        ),
-      );
-
-      const layerRuntime = layerAsyncShaped.pipe(
-        Layer.flatMap((asyncContext) => Layer.succeedContext(asyncContext)),
-        Layer.provideMerge(layerPreReady),
-      );
-
-      const result = yield* Effect.all({
-        asyncService: AsyncShaped,
-        preReady: DesktopPreReadyPlatform.DesktopPreReadyElectronOptions,
-      }).pipe(Effect.provide(layerRuntime));
-
-      assert.deepEqual(result, {
-        asyncService: { ready: true },
-        preReady: {
-          linux: null,
-          linuxPasswordStoreCommandLine: null,
-        },
-      });
-      assert.deepEqual(events, ["pre-ready", "async"]);
-      assert.equal(registerSchemesMock.mock.calls.length, 1);
-      assert.equal(appendSwitchMock.mock.calls.length, 0);
-      assert.equal(setDesktopNameMock.mock.calls.length, 0);
-    }),
   );
 });

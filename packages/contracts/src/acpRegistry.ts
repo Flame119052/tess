@@ -297,7 +297,7 @@ export const AcpRegistryProbeResult = Schema.Struct({
   icon: Schema.NullOr(AcpRegistryUrl),
   agentVersion: Schema.optionalKey(AcpRegistryProbeText),
   authMethods: Schema.Array(AcpRegistryProbeAuthMethod).check(Schema.isMaxLength(32)),
-  models: Schema.Array(AcpRegistryProbeModel).check(Schema.isMaxLength(256)),
+  models: Schema.Array(AcpRegistryProbeModel),
   currentModelId: Schema.NullOr(AcpRegistryProbeText),
   configOptions: Schema.Array(ProviderOptionDescriptor).check(Schema.isMaxLength(16)),
   // configOptions ids that describe only the current model (ACP thought_level / model_config).
@@ -354,26 +354,11 @@ export const AcpRegistryOperationErrorReason = Schema.Literals([
 ]);
 export type AcpRegistryOperationErrorReason = typeof AcpRegistryOperationErrorReason.Type;
 
-export const AcpRegistryProbeFailureStage = Schema.Literals([
-  "catalog_resolve",
-  "probe_prepare",
-  "process_start",
-  "initialize",
-  "authenticate",
-  "session/new",
-  "session_configuration",
-  "model_discovery",
-  "timeout",
-]);
-export type AcpRegistryProbeFailureStage = typeof AcpRegistryProbeFailureStage.Type;
-
 export class AcpRegistryOperationError extends Schema.TaggedError<AcpRegistryOperationError>()(
   "AcpRegistryOperationError",
   {
     reason: AcpRegistryOperationErrorReason,
     message: Schema.String,
-    instanceId: Schema.optionalKey(ProviderInstanceId),
-    failureStage: Schema.optionalKey(AcpRegistryProbeFailureStage),
     authMethods: Schema.optionalKey(
       Schema.Array(AcpRegistryProbeAuthMethod).check(Schema.isMaxLength(32)),
     ),

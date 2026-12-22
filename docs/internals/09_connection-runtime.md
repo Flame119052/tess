@@ -10,33 +10,29 @@ consume the runtime. Keeping retry and session ownership here prevents competing
   transport retries. Endpoint resolution and opening an RPC session are single attempts. Transient
   failures use jittered, capped exponential backoff that resets only after a connection stays up;
   offline and auth failures wait for an explicit wakeup.
-- A host that comes back has no close event or network change to announce it, and the ladder's next
-  rung can be minutes away. While backing off, the supervisor asks the saved routes directly (a
-  descriptor read with no session and no credential) at an interval that grows with the rung (the
-  wait divided by eight, clamped to 5–60 s) and retries as soon as one answers as this environment,
-  without resetting the ladder, so a host that answers but still cannot connect keeps backing off.
-  A window focus and an explicit retry also end the wait at once; focus never probes a live socket
-  and does not retry a blocked or offline host.
+- A better route connects beside the live session, which ends only once the new one is ready. That
+  is what makes it safe to reconnect over the last working route first, whatever the saved order:
+  otherwise a LAN address the device has left delays every reconnect.
 - Foregrounding, network changes, explicit retries, offline reports, and a request the socket
   leaves unanswered probe the established session rather than blindly reconnecting (OS offline
   reports are often wrong, especially for loopback). Only a failed probe replaces the socket, with
-  one exception: a socket that died while a phone was suspended gives no close event, so a mobile
-  resume connects a replacement beside a probe that is slow to answer, and whichever answers first
-  wins. On mobile, a passed probe also keeps
-  shell and thread subscriptions as they are: a socket that answers it has delivered every earlier
-  update.
-- How long silence counts as dead depends on the route. A loopback server that is dead closes its
-  socket at once, so silence there means a busy host (a server on a memory-starved Mac stalls for
-  tens of seconds, and its heartbeat stalls with it). Loopback therefore waits minutes before a
-  ping or probe timeout replaces the socket; a remote route, whose silence can be a lost network,
-  keeps the short limits. Reconnecting a slow host only adds sockets and work to a machine that is
-  already struggling.
+  one exception: a socket that died during suspension can give no close event. On mobile resume
+  or desktop system wake, a slow probe races a replacement connection. A successful probe keeps
+  the existing subscriptions because the socket has delivered all earlier updates. Desktop uses
+  Electron's resume event because the window can stay visible across sleep. Ordinary visibility
+  changes still give a busy host time to answer.
 - Android stops JS timers while the app is in the background (iOS runs them only during its short
   background grace). Pings, debounces, and periodic checks go quiet there, so anything that must
   reach a host as the app backgrounds is sent from the AppState event, not behind a timer.
 - The [registry](../../packages/client-runtime/src/connection/registry.ts) scopes connections by
   environment. An involuntary disconnect keeps the registration and cached projections; explicit
-  removal closes the scope and clears credentials, caches, and drafts. Legacy relay registrations are deleted while loading older catalogs and never replace directly paired environments.
+  removal closes the scope and clears credentials, caches, and drafts. Cloud-account changes apply
+  only to relay registrations and must never discard directly paired environments.
+- The [connection layer](../../packages/client-runtime/src/connection/layer.ts) saves every
+  compatible environment the T3 Connect account lists, so clients connect to all of them without
+  a manual step. It never adds a T3 Connect route to an environment saved over another route. The
+  catalog records each removal so a removed environment is not saved again; registering it by hand
+  or the sign-out cleanup forgets the record.
 
 ## HTTP authorization vs. socket lifetime
 
@@ -82,5 +78,17 @@ active connections stay manageable without extending the credential's lifetime.
 - Commit cached state and replay cursor together only after an update completes. Cancellation must
   not advance the cursor past applied data, and an old scope must not overwrite a newer scope's
   cache.
+- Loading a thread nobody is reading must not subscribe to it. The server counts each thread
+  subscriber as a viewer and keeps that thread's provider session loaded for it, so a background
+  load fetches the bounded snapshot over HTTP
+  ([`saveLatestPage`](../../packages/client-runtime/src/state/environmentThreads.ts)).
+- A background load writes the saved copy and nothing else. It never installs its page in memory
+  and skips a thread that has a reader or a resume snapshot: that state, not the saved copy, seeds
+  the next open, and a reader saves it without a sequence check when it leaves, so a page the
+  store refused could be written over a newer copy. The store replaces only an absent or older
+  copy, checked at the write, because another tab can save in between.
+- Attachment bytes travel on their own HTTP request, so a running upload must outlive a lost socket:
+  on a link that drops often, an upload that starts over each time never finishes. Only its start
+  needs the connection.
 - Durable subscriptions follow replacement sessions automatically. Reconnection never auto-replays
   mutations—retry and idempotency belong to each operation.

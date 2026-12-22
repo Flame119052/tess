@@ -1,5 +1,5 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import { m as resolveMessage } from "~/i18n/messages";
+
 import { useEnvironmentScope } from "../../state/session";
 import { useEnvironmentsWithScope, readEnvironmentScope } from "../../state/session";
 import {
@@ -16,6 +16,7 @@ import {
 import { useLocation } from "@tanstack/react-router";
 import {
   type KeyboardEvent,
+  memo,
   type ReactNode,
   type RefObject,
   useDeferredValue,
@@ -105,134 +106,6 @@ import { keybindingSearchAnchorId, useSearchableSetting } from "./settingsSearch
 import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { useAtomCommand } from "../../state/use-atom-command";
-
-type GT = ReturnType<typeof useGT>;
-
-function humanizeWhenIdentifier(identifier: string): string {
-  const words = identifier
-    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
-    .replace(/[_-]+/g, " ")
-    .trim()
-    .toLocaleLowerCase();
-  if (!words) return identifier;
-  return words.charAt(0).toLocaleUpperCase() + words.slice(1);
-}
-
-function whenIdentifierLabel(identifier: string, gt: GT): string {
-  switch (identifier) {
-    case "terminalFocus":
-      return gt`In terminal`;
-    case "terminalOpen":
-      return gt`Terminal open`;
-    case "previewOpen":
-      return gt`Preview open`;
-    case "previewFocus":
-      return gt`In preview`;
-    case "composerFocus":
-      return gt`In chat`;
-    case "composerEmpty":
-      return gt`Chat composer empty`;
-    case "editableFocus":
-      return gt`In a text field`;
-    case "draftThreadRoute":
-      return gt`On a new thread`;
-    case "turnRunning":
-      return gt`Turn running`;
-    case "modelPickerOpen":
-      return gt`Model picker open`;
-    case "rightPanelOpen":
-      return gt`Side panel open`;
-    case "usagePageOpen":
-      return gt`On usage page`;
-    case "isMac":
-      return gt`On a Mac`;
-    case "isWeb":
-      return gt`In browser`;
-    case "isDesktop":
-      return gt`Desktop app`;
-    case "true":
-      return gt`Always`;
-    case "false":
-      return gt`Never`;
-    default:
-      return humanizeWhenIdentifier(identifier);
-  }
-}
-
-function whenNegatedIdentifierLabel(identifier: string, gt: GT): string {
-  switch (identifier) {
-    case "terminalFocus":
-      return gt`Outside terminal`;
-    case "terminalOpen":
-      return gt`Terminal closed`;
-    case "previewOpen":
-      return gt`Preview closed`;
-    case "previewFocus":
-      return gt`Outside preview`;
-    case "composerFocus":
-      return gt`Outside chat`;
-    case "composerEmpty":
-      return gt`Chat composer has text`;
-    case "editableFocus":
-      return gt`Not in a text field`;
-    case "draftThreadRoute":
-      return gt`Not on a new thread`;
-    case "turnRunning":
-      return gt`No turn running`;
-    case "modelPickerOpen":
-      return gt`Model picker closed`;
-    case "rightPanelOpen":
-      return gt`Side panel closed`;
-    case "usagePageOpen":
-      return gt`Not on usage page`;
-    case "isMac":
-      return gt`Not on a Mac`;
-    case "isWeb":
-      return gt`Not in browser`;
-    case "isDesktop":
-      return gt`Not in desktop app`;
-    case "true":
-      return gt`Never`;
-    case "false":
-      return gt`Always`;
-    default:
-      return gt({
-        context: "negated keybinding condition",
-      })`Not ${{ condition: whenIdentifierLabel(identifier, gt) }}`;
-  }
-}
-
-function whenNodeLabel(node: KeybindingWhenNode, gt: GT): string {
-  switch (node.type) {
-    case "identifier":
-      return whenIdentifierLabel(node.name, gt);
-    case "not":
-      return node.node.type === "identifier"
-        ? whenNegatedIdentifierLabel(node.node.name, gt)
-        : gt`Not (${{ condition: whenNodeLabel(node.node, gt) }})`;
-    case "and":
-      return gt`${{ left: whenNodeGroupLabel(node.left, "and", gt) }} and ${{ right: whenNodeGroupLabel(node.right, "and", gt) }}`;
-    case "or":
-      return gt`${{ left: whenNodeGroupLabel(node.left, "or", gt) }} or ${{ right: whenNodeGroupLabel(node.right, "or", gt) }}`;
-  }
-}
-
-function whenNodeGroupLabel(node: KeybindingWhenNode, parent: "and" | "or", gt: GT): string {
-  const label = whenNodeLabel(node, gt);
-  return (node.type === "and" || node.type === "or") && node.type !== parent
-    ? gt`(${{ condition: label }})`
-    : label;
-}
-
-function whenExpressionLabel(
-  expression: string,
-  value: KeybindingWhenNode | undefined,
-  gt: GT,
-): string {
-  if (expression.trim().length === 0) return gt`Always`;
-  if (value === undefined) return expression;
-  return whenNodeLabel(value, gt);
-}
 
 function KeybindingPill({ shortcut }: { shortcut: KeybindingShortcut }) {
   const parts = formatShortcutKeyParts(shortcut);
@@ -395,7 +268,7 @@ function UnknownWhenVariableWarning({
   return (
     <WarningTooltipIcon label={label} focusable={focusable} className="size-4.5">
       <T>
-        Tess does not recognize this condition yet. It can still be saved, but it may not match
+        T3 Code does not recognize this condition yet. It can still be saved, but it may not match
         unless the runtime provides it.
       </T>
     </WarningTooltipIcon>
@@ -438,9 +311,7 @@ function WhenVariableSelect({
   return (
     <Select value={value} onValueChange={(nextValue) => nextValue && onChange(nextValue)}>
       <SelectTrigger size="compact" className="min-w-0 flex-1">
-        <SelectValue placeholder={gt`Condition`}>
-          {value.length > 0 ? whenIdentifierLabel(value, gt) : null}
-        </SelectValue>
+        <SelectValue placeholder={gt`Condition`} />
         {unknownIdentifiers && unknownIdentifiers.length > 0 ? (
           <UnknownWhenVariableWarning identifiers={unknownIdentifiers} focusable={false} />
         ) : null}
@@ -448,7 +319,7 @@ function WhenVariableSelect({
       <SelectContent alignItemWithTrigger={false} matchTriggerWidth={false} className="max-h-72">
         {options.map((option) => (
           <SelectItem key={option} value={option} className="w-full">
-            <span className="truncate">{whenIdentifierLabel(option, gt)}</span>
+            <span className="truncate">{option}</span>
           </SelectItem>
         ))}
       </SelectContent>
@@ -514,7 +385,7 @@ function WhenExpressionNodeEditor({
         <Toggle
           pressed={condition.negated}
           onPressedChange={(pressed) => onChange(setConditionNegated(node, pressed))}
-          aria-label={gt`Negate ${{ condition: whenIdentifierLabel(condition.identifier, gt) }}`}
+          aria-label={gt`Negate ${{ condition: condition.identifier }}`}
           variant="outline"
           size="compact"
           className="min-w-10"
@@ -861,7 +732,7 @@ type KeybindingRowDraftState = {
 function createKeybindingRowDraft(row: KeybindingRow): KeybindingRowDraftState {
   return {
     keyDraft: row.key,
-    whenDraft: row.binding.whenAst,
+    whenDraft: row.binding?.whenAst,
     isRecording: false,
     isWhenDraftValid: true,
   };
@@ -930,7 +801,7 @@ function useKeybindingRowEditor({
       command: row.command,
       key: keyDraft,
       when: whenDraftExpression.trim().length > 0 ? whenDraftExpression : undefined,
-      replace: rowKeybindingTarget(row),
+      ...(row.binding ? { replace: rowKeybindingTarget(row) } : {}),
     });
   };
 
@@ -1019,7 +890,7 @@ function KeybindingKeyControl({
   } = editor;
   const gt = useGT();
   const m = useMessages();
-  const showPill = !isRecording && keyDraft === row.key && row.key.length > 0 && !isDirty;
+  const showPill = !isRecording && !isDirty;
 
   return (
     <>
@@ -1038,16 +909,17 @@ function KeybindingKeyControl({
           type="button"
           onClick={() => setDraft({ isRecording: true })}
           aria-label={gt`Edit shortcut for ${{ command: commandLabel(row.command, m) }}: ${{
-            shortcut: row.isUnassigned
-              ? gt({ context: "keyboard shortcut with no key assigned" })`Unassigned`
-              : formatShortcutLabel(row.binding.shortcut),
+            shortcut:
+              row.isUnassigned || !row.binding
+                ? gt({ context: "keyboard shortcut with no key assigned" })`Unassigned`
+                : formatShortcutLabel(row.binding.shortcut),
           }}`}
           className={cn(
             "inline-flex h-8 cursor-pointer items-center rounded-md border border-transparent px-1.5 sm:h-7 outline-none transition-colors hover:border-border/70 hover:bg-accent focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-inset focus-visible:ring-ring/24",
             pillClassName,
           )}
         >
-          {row.isUnassigned ? (
+          {row.isUnassigned || !row.binding ? (
             <span className="text-sm text-muted-foreground">
               <T context="keyboard shortcut with no key assigned">Unassigned</T>
             </span>
@@ -1109,7 +981,7 @@ function WhenClauseControl({
         }
         aria-label={editLabel}
       >
-        <span className="truncate">{whenExpressionLabel(expression, value, gt)}</span>
+        <span className="truncate font-mono">{expression || gt`Always`}</span>
         <ChevronDownIcon className="size-3.5 shrink-0 opacity-60" />
       </PopoverTrigger>
       <PopoverContent align="start" sideOffset={6}>
@@ -1141,9 +1013,10 @@ function KeybindingRowMenu({
   const gt = useGT();
   const m = useMessages();
   const canReset = row.source === "Custom" && row.defaultKey !== null;
-  const canUnassign = row.source === "Default";
+  const canUnassign = row.source === "Default" && row.binding !== null;
   // Reset to default is the way back; removing would drop the default for good.
   const canRemove = row.source !== "Default" && !row.isUnassigned;
+  if (!canReset && !canUnassign && !canRemove) return null;
 
   return (
     <Menu>
@@ -1243,7 +1116,7 @@ function KeybindingHoverRowMenu(props: {
   );
 }
 
-function KeybindingSettingsRow(props: KeybindingRowProps) {
+const KeybindingSettingsRow = memo(function KeybindingSettingsRow(props: KeybindingRowProps) {
   const { row, isSaving, anchorId, allRows, variables, onSave, onReset, onUnassign, onRemove } =
     props;
   const editor = useKeybindingRowEditor({ row, allRows, onSave });
@@ -1280,7 +1153,7 @@ function KeybindingSettingsRow(props: KeybindingRowProps) {
       }
     />
   );
-}
+});
 
 function useNewKeybindingDraft({
   allRows,
@@ -1565,13 +1438,13 @@ function NewKeybindingSettingsRow(props: NewKeybindingProps) {
 
 interface KeybindingsGroupsProps extends KeybindingRowActions {
   groups: ReadonlyArray<KeybindingGroup>;
-  anchorIds: ReadonlyMap<string, string>;
   savingCommand: KeybindingCommand | null;
 }
 
 function KeybindingsGroups(props: KeybindingsGroupsProps) {
-  const { groups, anchorIds, savingCommand, ...rowActions } = props;
+  const { groups, savingCommand, ...rowActions } = props;
   const m = useMessages();
+  const anchorIds = keybindingAnchorIds(groups.flatMap((group) => group.rows));
   return groups.map((group) => (
     <SettingsSection key={group.id} id={`keybindings-${group.id}`} title={m(group.title)}>
       {group.rows.map((row) => (
@@ -1637,8 +1510,8 @@ function keybindingAnchorIds(rows: ReturnType<typeof buildKeybindingRows>) {
 function useKeybindingCatalog() {
   const sendShortcut = useClientSettings((settings) => settings.sendShortcut);
   const serverKeybindings = useSettingsScope().environment?.serverConfig?.keybindings;
-  const merged = mergeWithDefaultKeybindings(serverKeybindings ?? []);
   const m = useMessages();
+  const merged = mergeWithDefaultKeybindings(serverKeybindings ?? []);
   return {
     commandOptions: buildKeybindingCommandOptions(merged, m),
     allRows: buildKeybindingRows(merged, navigator.platform, sendShortcut, m),
@@ -1649,13 +1522,20 @@ export function KeybindingsSettingsPanel() {
   const searchableSetting = useSearchableSetting();
   const gt = useGT();
   const m = useMessages();
-  const { environment: primaryEnvironment, connectedEnvironments } = useSettingsScope();
+  const {
+    scope,
+    environment: primaryEnvironment,
+    connectedEnvironments,
+    configPending,
+  } = useSettingsScope();
   const canOpenKeybindingsFile = useEnvironmentScope(
     primaryEnvironment?.environmentId ?? null,
     AuthOrchestrationOperateScope,
   );
   const writableIds = useEnvironmentsWithScope(connectedEnvironments, AuthSettingsWriteScope);
+  const projectScoped = scope.kind === "project" || scope.kind === "checkout";
   const canWriteSettings =
+    !projectScoped &&
     connectedEnvironments.length > 0 &&
     connectedEnvironments.every((target) => writableIds.has(target.environmentId));
   const keybindingsConfigPath = primaryEnvironment?.serverConfig?.keybindingsConfigPath ?? null;
@@ -1688,7 +1568,6 @@ export function KeybindingsSettingsPanel() {
   // Building every row takes a long frame, so the page opens at once and the list fills in
   // without blocking input. A search the user types renders the same way.
   const shownGroups = useDeferredValue(groups, null);
-  const anchorIds = keybindingAnchorIds(rows);
 
   const openKeybindingsFile = () => {
     if (
@@ -1707,7 +1586,7 @@ export function KeybindingsSettingsPanel() {
         title: gt`Unable to open keybindings file`,
         description:
           error instanceof Error
-            ? (thrownErrorMessage(error, resolveMessage) ?? error.message)
+            ? (thrownErrorMessage(error, m) ?? error.message)
             : gt`The keybindings file was not opened.`,
         type: "error",
       });
@@ -1748,7 +1627,7 @@ export function KeybindingsSettingsPanel() {
           title: gt`Unable to save keybinding`,
           description:
             error instanceof Error
-              ? (thrownErrorMessage(error, resolveMessage) ?? error.message)
+              ? (thrownErrorMessage(error, m) ?? error.message)
               : gt`The keybinding was not saved.`,
           type: "error",
         });
@@ -1782,7 +1661,7 @@ export function KeybindingsSettingsPanel() {
           title: gt`Unable to remove keybinding`,
           description:
             error instanceof Error
-              ? (thrownErrorMessage(error, resolveMessage) ?? error.message)
+              ? (thrownErrorMessage(error, m) ?? error.message)
               : gt`The keybinding was not removed.`,
           type: "error",
         });
@@ -1836,6 +1715,8 @@ export function KeybindingsSettingsPanel() {
           <Button
             type="button"
             variant="outline"
+            size="multiline"
+            className="max-w-full"
             disabled={isAddingBinding || !canWriteSettings}
             onClick={() => setIsAddingBinding(true)}
           >
@@ -1866,9 +1747,13 @@ export function KeybindingsSettingsPanel() {
 
       {!canWriteSettings ? (
         <p className="text-xs text-muted-foreground">
-          {connectedEnvironments.length === 0
-            ? gt`Connect an environment to change keybindings.`
-            : gt`This connection can view keybindings but cannot change them.`}
+          {projectScoped
+            ? gt`Environment-wide setting. Select All projects to change it.`
+            : configPending
+              ? gt`Loading…`
+              : connectedEnvironments.length === 0
+                ? gt`Connect an environment to change keybindings.`
+                : gt`This connection can view keybindings but cannot change them.`}
         </p>
       ) : null}
       <div inert={!canWriteSettings} className="flex flex-col gap-8">
@@ -1888,12 +1773,7 @@ export function KeybindingsSettingsPanel() {
         {shownGroups === null ? (
           <KeybindingsGroupsSkeleton />
         ) : shownGroups.length > 0 ? (
-          <KeybindingsGroups
-            groups={shownGroups}
-            anchorIds={anchorIds}
-            savingCommand={savingCommand}
-            {...rowActions}
-          />
+          <KeybindingsGroups groups={shownGroups} savingCommand={savingCommand} {...rowActions} />
         ) : (
           <SettingsGroup>
             <div className="px-4 py-12 text-center text-sm text-muted-foreground">
