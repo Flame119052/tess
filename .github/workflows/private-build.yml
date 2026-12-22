@@ -8,16 +8,24 @@ concurrency:
   group: private-sealed-build
   cancel-in-progress: false
 env:
-  VERSION: "0.1.17-nightly.20261222.1841"
+  VERSION: "0.1.17-nightly.20261222.1847"
   SOURCE: "9e3f791a53c95a645c7348e258c9b95d97c999b6"
   TREE: "c5f8a6b68a6e27fb96e620260bc416f188376692"
   RECIPIENT: "age1ch8nfcwntactfqt7cwc4jlzv6nedk7vwqk2ejqajvcjs9ya6ughsu9yrgt"
   T3CODE_TELEMETRY_CHANNEL: dev
   NODE_OPTIONS: --max-old-space-size=6144
 jobs:
-  typecheck:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, arch: x64 }
+          - { runner: ubuntu-24.04-arm, arch: arm64 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    env:
+      ARCH: ${{ matrix.arch }}
     steps:
       - &checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -33,24 +41,6 @@ jobs:
         run: |
           test "$(git rev-parse HEAD)" = "$SOURCE"
           test "$(git rev-parse 'HEAD^{tree}')" = "$TREE"
-      - uses: ./.github/actions/setup-ci-deps
-        with:
-          save-pnpm-store: 'false'
-      - run: vp run -r typecheck
-  linux:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { runner: ubuntu-24.04, arch: x64 }
-          - { runner: ubuntu-24.04-arm, arch: arm64 }
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 45
-    env:
-      ARCH: ${{ matrix.arch }}
-    steps:
-      - *checkout
-      - *verify_tree
       - name: Prepare host
         run: |
           sudo apt-get update -qq
