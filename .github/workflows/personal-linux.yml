@@ -11,7 +11,6 @@ jobs:
       matrix:
         include:
           - { runner: ubuntu-24.04, arch: x64 }
-          - { runner: ubuntu-24.04-arm, arch: arm64 }
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
     env:
@@ -37,23 +36,21 @@ jobs:
         with:
           install-args: --filter=t3... --filter=@t3tools/web... --filter=@t3tools/scripts... --filter=@t3tools/desktop...
           save-pnpm-store: 'false'
-      - name: Compile
+      - name: Package desktop
+        env:
+          T3CODE_DESKTOP_UPDATE_REPOSITORY: Flame119052/tess
         run: |
-          node scripts/update-release-package-versions.ts "$VERSION"
-          vp run --filter t3 build
-          node apps/server/scripts/cli.ts build-exe --verbose
-          cargo build --locked --release --manifest-path native/resource-monitor/Cargo.toml
-          mkdir -p "$RUNNER_TEMP/monitor/linux-$ARCH"
-          cp native/resource-monitor/target/release/t3-resource-monitor "$RUNNER_TEMP/monitor/linux-$ARCH/"
-      - name: Test and seal
+          node scripts/build-desktop-artifact.ts --platform linux --arch x64 --target dir --build-version "$VERSION" --output-dir "$RUNNER_TEMP/out" --verbose
+          cd "$RUNNER_TEMP/out"
+          test -s linux-unpacked/resources/app.asar
+          tar czf "$GITHUB_WORKSPACE/desktop.tar.gz" linux-unpacked
+      - name: Seal desktop
         run: |
-          node scripts/build-cli-archive.ts --platform linux --arch "$ARCH" --version "$VERSION" --resource-monitor-dir "$RUNNER_TEMP/monitor" --output-dir release-cli
-          node scripts/smoke-cli-archive.ts --archive release-cli/*.tar.gz --expect-version "$VERSION"
-          sha256sum release-cli/*.tar.gz > digest.txt
-          age -r age1ch8nfcwntactfqt7cwc4jlzv6nedk7vwqk2ejqajvcjs9ya6ughsu9yrgt -o linux.tar.gz.age release-cli/*.tar.gz
+          sha256sum desktop.tar.gz > digest.txt
+          age -r age1ch8nfcwntactfqt7cwc4jlzv6nedk7vwqk2ejqajvcjs9ya6ughsu9yrgt -o linux.tar.gz.age desktop.tar.gz
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: linux-${{ matrix.arch }}
+          name: desktop-x64
           path: |
             linux.tar.gz.age
             digest.txt
