@@ -1,0 +1,60 @@
+name: Personal Linux build
+on:
+  push:
+    branches: [build/linux-20261222]
+permissions:
+  contents: read
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, arch: x64 }
+          - { runner: ubuntu-24.04-arm, arch: arm64 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    env:
+      VERSION: 0.1.17-nightly.20261222.934
+      ARCH: ${{ matrix.arch }}
+      T3CODE_TELEMETRY_CHANNEL: dev
+      NODE_OPTIONS: --max-old-space-size=6144
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: 9e3f791a53c95a645c7348e258c9b95d97c999b6
+          persist-credentials: false
+          sparse-checkout: |
+            /*
+            !/.repos/
+          sparse-checkout-cone-mode: false
+      - name: Prepare host
+        run: |
+          test "$(git rev-parse HEAD^{tree})" = c5f8a6b68a6e27fb96e620260bc416f188376692
+          sudo apt-get update -qq
+          sudo apt-get install -y age patchelf libatomic1 libsecret-1-dev
+      - uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: --filter=t3... --filter=@t3tools/web... --filter=@t3tools/scripts... --filter=@t3tools/desktop...
+          save-pnpm-store: 'false'
+      - name: Compile
+        run: |
+          node scripts/update-release-package-versions.ts "$VERSION"
+          vp run --filter t3 build
+          node apps/server/scripts/cli.ts build-exe --verbose
+          cargo build --locked --release --manifest-path native/resource-monitor/Cargo.toml
+          mkdir -p "$RUNNER_TEMP/monitor/linux-$ARCH"
+          cp native/resource-monitor/target/release/t3-resource-monitor "$RUNNER_TEMP/monitor/linux-$ARCH/"
+      - name: Test and seal
+        run: |
+          node scripts/build-cli-archive.ts --platform linux --arch "$ARCH" --version "$VERSION" --resource-monitor-dir "$RUNNER_TEMP/monitor" --output-dir release-cli
+          node scripts/smoke-cli-archive.ts --archive release-cli/*.tar.gz --expect-version "$VERSION"
+          sha256sum release-cli/*.tar.gz > digest.txt
+          age -r age1ch8nfcwntactfqt7cwc4jlzv6nedk7vwqk2ejqajvcjs9ya6ughsu9yrgt -o linux.tar.gz.age release-cli/*.tar.gz
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: linux-${{ matrix.arch }}
+          path: |
+            linux.tar.gz.age
+            digest.txt
+          retention-days: 1
