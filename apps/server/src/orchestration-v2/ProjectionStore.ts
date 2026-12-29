@@ -12760,20 +12760,22 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
             });
             const { page, totalItems, hasMore, hasEarlier } =
               local === null ? yield* whole : yield* readLocalTimelinePage(local, options);
-            const sources = yield* encodeTimelineSources(
-              page
-                .filter((row) => row.synthetic === undefined)
-                .map((row) => ({ threadId: row.sourceThreadId, id: row.sourceItemId })),
-            );
-            const payloads = yield* sql<{
-              thread_id: string;
-              turn_item_id: string;
-              payload_json: string;
-            }>`
-          SELECT item.thread_id, item.turn_item_id, item.payload_json
-          FROM orchestration_v2_projection_turn_items item JOIN json_each(${sources}) wanted
-          ON item.thread_id = json_extract(wanted.value, '$.threadId')
-            AND item.turn_item_id = json_extract(wanted.value, '$.id')`;
+            const sources = page
+              .filter((row) => row.synthetic === undefined)
+              .map((row) => ({ threadId: row.sourceThreadId, id: row.sourceItemId }));
+            const payloads =
+              sources.length === 0
+                ? []
+                : yield* sql<{
+                    thread_id: string;
+                    turn_item_id: string;
+                    payload_json: string;
+                  }>`
+                    SELECT item.thread_id, item.turn_item_id, item.payload_json
+                    FROM orchestration_v2_projection_turn_items item
+                    JOIN json_each(${yield* encodeTimelineSources(sources)}) wanted
+                    ON item.thread_id = json_extract(wanted.value, '$.threadId')
+                      AND item.turn_item_id = json_extract(wanted.value, '$.id')`;
             const byIdentity = new Map(
               payloads.map((row) => [`${row.thread_id}:${row.turn_item_id}`, row.payload_json]),
             );
