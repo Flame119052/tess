@@ -1114,6 +1114,16 @@ it.effect("implements a proposed plan that the command projection leaves out", (
     });
 
     assert.equal((yield* projections.getPlan(threadId, planId))?.status, "completed");
+    assert.isUndefined(yield* projections.getPlan(threadId, PlanId.make("missing-plan")));
+    const otherId = ThreadId.make("thread:other-plan-owner");
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`UPDATE orchestration_v2_projection_plans SET thread_id = ${otherId}
+      WHERE plan_id = ${planId}`;
+    assert.isUndefined(yield* projections.getPlan(threadId, planId));
+    assert.instanceOf(
+      yield* projections.getPlan(otherId, planId).pipe(Effect.flip),
+      ProjectionStore.ProjectionStoreThreadNotFoundError,
+    );
   }).pipe(Effect.provide(layerTest)),
 );
 
