@@ -2426,7 +2426,30 @@ const threadWorktreePathsIncludeArchivedOnRequest = Effect.gen(function* () {
       [ThreadId.make("thread:archived")]: "Title for thread:archived",
     },
   );
+
+  const batch = traceSqlStatements();
+  assert.deepEqual(yield* store.findThreads([]).pipe(Effect.withTracer(batch.tracer)), []);
+  assert.lengthOf(batch.statements, 0);
+  const archived = ThreadId.make("thread:archived");
+  const active = ThreadId.make("thread:active");
+  const ids = [deleted.id, ThreadId.make("thread:unknown"), archived, active, archived];
+  const expected = yield* Effect.forEach(ids, store.findThread);
+  assert.deepEqual(yield* store.findThreads(ids).pipe(Effect.withTracer(batch.tracer)), expected);
+  assert.lengthOf(batch.statements, 1);
 });
+
+it.effect("a batch read reports the ID of the unreadable thread", () =>
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    const id = ThreadId.make("thread:unreadable");
+    yield* store.apply(threadCreatedEvent("unreadable", makeThread(id, yield* DateTime.now)));
+    yield* sql`UPDATE orchestration_v2_projection_threads SET payload_json = '{' WHERE thread_id = ${id}`;
+    const error = yield* store.findThreads([ThreadId.make("missing"), id]).pipe(Effect.flip);
+    assert.equal(error._tag, "ProjectionStoreReadError");
+    if (error._tag === "ProjectionStoreReadError") assert.equal(error.threadId, id);
+  }).pipe(Effect.provide(layerTest)),
+);
 
 const commandReadsSkipSettledLeafNodes = Effect.gen(function* () {
   const store = yield* ProjectionStore.ProjectionStoreV2;
