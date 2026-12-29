@@ -196,8 +196,10 @@ const TARGET = { cwd: "/w", host: "forgejo.test:3000", scope: "acme/web", key: "
  */
 function forge(rows: Array<ReturnType<typeof forgejoComment>>) {
   const reactionIds: string[] = [];
+  const calls: string[] = [];
   let reads = 0;
   return tracker((input) => {
+    calls.push(input.path);
     const [route = ""] = input.path.split("?");
     if (route === "repos/acme/web") {
       return {
@@ -228,6 +230,7 @@ function forge(rows: Array<ReturnType<typeof forgejoComment>>) {
       /** The comments whose reactions were read since the last call, in id order. */
       takeReactionIds: () =>
         reactionIds.splice(0).sort((left, right) => Number(left) - Number(right)),
+      takeCalls: () => calls.splice(0),
       commentReads: () => reads,
     })),
   );
@@ -480,6 +483,31 @@ describe("ForgejoIssueTracker", () => {
         }
         expect(pages.map((page) => page.length)).toEqual(sizes);
         expect(pages.flat()).toEqual(range(1, count));
+      }
+    }),
+  );
+
+  it.effect("skips issue and comment reactions on brief reads without changing the page", () =>
+    Effect.gen(function* () {
+      for (const [count, fullCalls] of [
+        [1, 11],
+        [70, 60],
+      ] as const) {
+        const fullRun = yield* forge(forgejoComments(count));
+        const full = yield* fullRun.api.getIssue(TARGET);
+        expect(fullRun.takeCalls()).toHaveLength(fullCalls);
+
+        const briefRun = yield* forge(forgejoComments(count));
+        const brief = yield* briefRun.api.getIssue({ ...TARGET, brief: true });
+        const briefCalls = briefRun.takeCalls();
+        expect(briefCalls).toHaveLength(9);
+        expect(briefCalls.some((path) => path.split("?")[0]?.endsWith("/reactions"))).toBe(false);
+
+        const { reactions: _fullReactions, ...fullFields } = full;
+        const comments = full.comments.map(
+          ({ reactions: _commentReactions, ...comment }) => comment,
+        );
+        expect(brief).toEqual({ ...fullFields, comments });
       }
     }),
   );
