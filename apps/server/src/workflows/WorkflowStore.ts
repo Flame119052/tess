@@ -422,9 +422,11 @@ export class WorkflowStore extends Context.Service<
       >
     >;
     /** Cancelled runs whose steps, apart from `except`, still need to be stopped or closed. */
-    readonly cancelsCutShort: (except: string) => Effect.Effect<ReadonlyArray<RunRow>>;
+    readonly cancelsCutShort: (
+      except: string,
+    ) => Effect.Effect<ReadonlyArray<Pick<RunRow, "run_id" | "engine_tag" | "ended_at">>>;
     /** Ended runs whose parent still waits to hear of it. */
-    readonly untold: Effect.Effect<ReadonlyArray<RunRow>>;
+    readonly untold: Effect.Effect<ReadonlyArray<Pick<RunRow, "run_id">>>;
     readonly stepThread: (
       runId: string,
       name: string,
@@ -1524,8 +1526,8 @@ export const make = Effect.gen(function* () {
     }),
     // CROSS JOIN starts from the few running steps: SQLite would otherwise read every cancelled run.
     cancelsCutShort: Effect.fn("WorkflowStore.cancelsCutShort")(function* (except) {
-      return yield* sql<RunRow>`
-        SELECT r.* FROM (
+      return yield* sql<Pick<RunRow, "run_id" | "engine_tag" | "ended_at">>`
+        SELECT r.run_id, r.engine_tag, r.ended_at FROM (
           SELECT DISTINCT run_id FROM workflow_steps
           WHERE status = 'running' AND name != ${except}
         ) s
@@ -1534,8 +1536,8 @@ export const make = Effect.gen(function* () {
       `.pipe(Effect.orDie);
     }),
     // CROSS JOIN keeps the few open waits outside: SQLite would otherwise read every run.
-    untold: sql<RunRow>`
-      SELECT c.* FROM workflow_waits w
+    untold: sql<Pick<RunRow, "run_id">>`
+      SELECT c.run_id FROM workflow_waits w
       CROSS JOIN workflow_runs c ON c.parent_run_id = w.run_id AND c.parent_wait = w.name
       WHERE w.signalled_at IS NULL AND c.ended_at IS NOT NULL
     `.pipe(Effect.orDie),
