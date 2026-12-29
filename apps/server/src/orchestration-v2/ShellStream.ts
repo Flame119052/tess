@@ -77,11 +77,15 @@ export const planShellResume = Effect.fnUntraced(function* (
   }
   const replayGap = headSequence - afterSequence;
   if (replayGap < 0) return { kind: "snapshot" } satisfies ShellResumePlan;
-  // The log already coalesced one batch. Across batches a parent may appear both before and
-  // after a waking child. Keeping only its last update would force a snapshot in guardShellChains.
-  if (replayGap <= SHELL_EVENT_BATCH_SIZE) {
+  // Across batches, coalescing a parent updated before and after a waking child would put
+  // the child first and force a snapshot in guardShellChains. A lone thread has no such ordering.
+  if (replayGap <= SHELL_RESUME_MAX_GAP) {
     const changes = yield* events.shellChangesAfter(afterSequence);
-    if (changes?.throughSequence === headSequence) {
+    if (
+      changes?.throughSequence === headSequence &&
+      (replayGap <= SHELL_EVENT_BATCH_SIZE ||
+        (changes.changes.length === 1 && "threadId" in changes.changes[0]!))
+    ) {
       return { kind: "changes", ...changes } satisfies ShellResumePlan;
     }
   }
