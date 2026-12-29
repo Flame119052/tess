@@ -570,8 +570,9 @@ export const make: Effect.Effect<IssueTrackerApi, never, GitLabCli.GitLabCli> = 
         return items;
       }),
 
-      getIssue: (input) =>
-        issuePath(input, "getIssue").pipe(
+      getIssue: (input) => {
+        const brief = input.brief === true;
+        return issuePath(input, "getIssue").pipe(
           Effect.flatMap(({ number, path }) =>
             Effect.all(
               [
@@ -599,19 +600,25 @@ export const make: Effect.Effect<IssueTrackerApi, never, GitLabCli.GitLabCli> = 
                   page: 1,
                   operation: "getIssue",
                 }),
-                activity({ cwd: input.cwd, host: input.host, path }),
-                pagedEvents({
-                  cwd: input.cwd,
-                  host: input.host,
-                  path: `${path}/resource_label_events`,
-                  decode: decodeLabelEventsJson,
-                }),
-                pagedEvents({
-                  cwd: input.cwd,
-                  host: input.host,
-                  path: `${path}/resource_state_events`,
-                  decode: decodeStateEventsJson,
-                }),
+                brief
+                  ? Effect.succeed<IssueEvent[]>([])
+                  : activity({ cwd: input.cwd, host: input.host, path }),
+                brief
+                  ? Effect.succeed<IssueEvent[]>([])
+                  : pagedEvents({
+                      cwd: input.cwd,
+                      host: input.host,
+                      path: `${path}/resource_label_events`,
+                      decode: decodeLabelEventsJson,
+                    }),
+                brief
+                  ? Effect.succeed<IssueEvent[]>([])
+                  : pagedEvents({
+                      cwd: input.cwd,
+                      host: input.host,
+                      path: `${path}/resource_state_events`,
+                      decode: decodeStateEventsJson,
+                    }),
                 linked({ cwd: input.cwd, host: input.host, path, endpoint: "closed_by" }),
                 linked({
                   cwd: input.cwd,
@@ -619,20 +626,24 @@ export const make: Effect.Effect<IssueTrackerApi, never, GitLabCli.GitLabCli> = 
                   path,
                   endpoint: "related_merge_requests",
                 }),
-                awards({
-                  cwd: input.cwd,
-                  host: input.host,
-                  scope: input.scope,
-                  number,
-                  operation: "getIssue",
-                }),
-                read({
-                  cwd: input.cwd,
-                  host: input.host,
-                  operation: "getIssue",
-                  path: paged(`${path}/award_emoji`, 1),
-                  decode: decodeAwardListJson,
-                }),
+                brief
+                  ? Effect.succeed(null)
+                  : awards({
+                      cwd: input.cwd,
+                      host: input.host,
+                      scope: input.scope,
+                      number,
+                      operation: "getIssue",
+                    }),
+                brief
+                  ? Effect.succeed(null)
+                  : read({
+                      cwd: input.cwd,
+                      host: input.host,
+                      operation: "getIssue",
+                      path: paged(`${path}/award_emoji`, 1),
+                      decode: decodeAwardListJson,
+                    }),
               ],
               { concurrency: 4 },
             ),
@@ -658,7 +669,7 @@ export const make: Effect.Effect<IssueTrackerApi, never, GitLabCli.GitLabCli> = 
                 viewer: viewerLogin,
                 viewerPermissions: VIEWER_PERMISSIONS,
                 states: ISSUE_STATES,
-                reactions: awardReactions(issueAwards, viewerLogin),
+                reactions: awardReactions(issueAwards ?? [], viewerLogin),
                 comments: notes.comments.map((comment) => ({
                   ...comment,
                   reactions: awardPage?.reactionsByNoteId.get(comment.id) ?? [],
@@ -681,7 +692,8 @@ export const make: Effect.Effect<IssueTrackerApi, never, GitLabCli.GitLabCli> = 
               };
             },
           ),
-        ),
+        );
+      },
 
       getComments: (input) => {
         const cursor = parseCommentsCursor(input.cursor);
