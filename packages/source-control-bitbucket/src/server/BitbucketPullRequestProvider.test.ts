@@ -134,6 +134,49 @@ for (const operation of [
   );
 }
 
+it.effect("fetches commits for full and cursor reads but not for conversations", () =>
+  Effect.gen(function* () {
+    const pullRequest = Result.getOrThrow(
+      decodePullRequestJson(`{
+        "id": 1, "title": "Conversation", "state": "OPEN",
+        "source": { "branch": { "name": "feature" } },
+        "destination": { "branch": { "name": "main" } },
+        "created_on": "2026-09-16T00:00:00Z",
+        "updated_on": "2026-09-16T00:00:00Z",
+        "links": { "html": { "href": "https://bitbucket.org/acme/web/pull-requests/1" } }
+      }`),
+    );
+    let commitReads = 0;
+    const commit = {
+      oid: "2222222",
+      messageHeadline: "Fix",
+      committedDate: "2026-09-16T00:00:00Z",
+    };
+    const provider = yield* make.pipe(
+      Effect.provide(
+        Layer.mock(BitbucketPullRequestApi.BitbucketPullRequestApi)({
+          getPullRequest: () => Effect.succeed(pullRequest),
+          listComments: () => Effect.succeed({ comments: [], threads: [], truncated: true }),
+          listCommits: () =>
+            Effect.sync(() => {
+              commitReads++;
+              return [commit];
+            }),
+        }),
+      ),
+    );
+    const reference = { cwd: "/repo", repository: "acme/web", host: "bitbucket.org", number: 1 };
+    const conversation = yield* provider.getChangeRequestActivity(reference, "conversation");
+    expect(commitReads).toBe(0);
+    expect(conversation).toMatchObject({ commentsTruncated: true, commits: [] });
+    for (const mode of [undefined, { commentsAfter: null, reviewsAfter: null }] as const) {
+      const activity = yield* provider.getChangeRequestActivity(reference, mode);
+      expect(activity).toEqual({ ...conversation, commits: [commit] });
+    }
+    expect(commitReads).toBe(2);
+  }),
+);
+
 it.effect("reads checks and PR state without diff, mergeability, or permission requests", () =>
   Effect.gen(function* () {
     const pullRequest = Result.getOrThrow(
