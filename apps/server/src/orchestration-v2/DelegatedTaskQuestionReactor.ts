@@ -5,6 +5,7 @@ import {
   type ThreadId,
 } from "@t3tools/contracts/baseSchemas";
 import type {
+  OrchestrationV2AppThread,
   OrchestrationV2DomainEvent,
   OrchestrationV2RuntimeRequest,
   OrchestrationV2Subagent,
@@ -96,9 +97,15 @@ const make = Effect.gen(function* () {
     }
   });
 
+  // The parent and fork origin are fixed at creation. Re-read all mutable state after taking the lock.
+  const originOf = (child: OrchestrationV2AppThread) => ({
+    parentThreadId: child.lineage.parentThreadId,
+    forkedNodeId: child.forkedFrom?.type === "node" ? child.forkedFrom.nodeId : undefined,
+  });
+
   // Runs for every domain event; most events return before any work is needed.
-  const handle: DelegatedTaskQuestionReactor["Service"]["handle"] = Effect.fnUntraced(
-    function* (event) {
+  const handleEvent = Effect.fnUntraced(
+    function* (event: OrchestrationV2DomainEvent, origin: ReturnType<typeof originOf> | undefined) {
       if (event.type === "run.updated") {
         if (!["completed", "failed", "waiting"].includes(event.payload.status)) return;
         const parent = yield* projections.getThreadRecords(event.threadId, ["subagents"], {
@@ -188,8 +195,8 @@ const make = Effect.gen(function* () {
       if (event.type !== "runtime-request.updated" || event.payload.kind !== "user_input") {
         return;
       }
-      const child = yield* projections.getThread(event.threadId);
-      const parentThreadId = child.lineage.parentThreadId;
+      const { parentThreadId, forkedNodeId } =
+        origin ?? originOf(yield* projections.getThread(event.threadId));
       if (parentThreadId === null) return;
       const request = yield* projections.getRuntimeRequest(event.threadId, event.payload.id);
       if (event.payload.status !== "pending" || request?.status !== "pending") {
@@ -198,15 +205,14 @@ const make = Effect.gen(function* () {
       }
       const {
         runs: [askingRun],
-      } = yield* projections.getThreadRecords(child.id, ["runs"], {
+      } = yield* projections.getThreadRecords(event.threadId, ["runs"], {
         runIds: event.runId === undefined ? [] : [event.runId],
       });
       const run =
         askingRun ??
-        (yield* projections.getThreadRecords(child.id, ["runs"], { latestRunLimit: 1 })).runs[0];
-      const taskId =
-        run?.delegatedTaskId ??
-        (child.forkedFrom?.type === "node" ? child.forkedFrom.nodeId : undefined);
+        (yield* projections.getThreadRecords(event.threadId, ["runs"], { latestRunLimit: 1 }))
+          .runs[0];
+      const taskId = run?.delegatedTaskId ?? forkedNodeId;
       if (taskId === undefined) return;
       const parent = yield* projections.getThreadRecords(parentThreadId, ["subagents", "runs"], {
         subagentIds: [taskId],
@@ -230,7 +236,7 @@ const make = Effect.gen(function* () {
       }
       yield* wakeParent(task, request);
     },
-    (effect, event) =>
+    (effect, event, _origin) =>
       effect.pipe(
         Effect.catchCause((cause) =>
           Effect.logWarning("waking the parent of a delegated task question failed", {
@@ -241,19 +247,22 @@ const make = Effect.gen(function* () {
       ),
   );
 
+  const handle: DelegatedTaskQuestionReactor["Service"]["handle"] = (event) =>
+    handleEvent(event, undefined);
+
   // Every wake and cancel goes to the parent, so keying by it keeps a question's wake ahead of
   // its task's cancel while a busy parent's lock delays only that parent's reactions.
-  const parentOf = (event: OrchestrationV2DomainEvent) => {
+  const parentOf = (
+    event: OrchestrationV2DomainEvent,
+  ): Effect.Effect<ReturnType<typeof originOf> | null, ProjectionStore.ProjectionStoreV2Error> => {
     switch (event.type) {
       case "run.updated":
-        return Effect.succeed(event.threadId);
+        return Effect.succeed({ parentThreadId: event.threadId, forkedNodeId: undefined });
       case "subagent.updated":
-        return Effect.succeed(event.payload.threadId);
+        return Effect.succeed({ parentThreadId: event.payload.threadId, forkedNodeId: undefined });
       case "runtime-request.updated":
         return event.payload.kind === "user_input"
-          ? projections
-              .getThread(event.threadId)
-              .pipe(Effect.map((child) => child.lineage.parentThreadId))
+          ? projections.getThread(event.threadId).pipe(Effect.map(originOf))
           : Effect.succeed(null);
       default:
         return Effect.succeed(null);
@@ -267,10 +276,10 @@ const make = Effect.gen(function* () {
     yield* forkParked(
       Stream.runForEach(engine.streamReactorEvents("lifecycle"), (event) =>
         parentOf(event).pipe(
-          Effect.flatMap((parentThreadId) =>
-            parentThreadId === null
+          Effect.flatMap((origin) =>
+            origin === null || origin.parentThreadId === null
               ? Effect.void
-              : parentReactions.run(parentThreadId, handle(event)),
+              : parentReactions.run(origin.parentThreadId, handleEvent(event, origin)),
           ),
           Effect.catchCause((cause) =>
             Effect.logWarning("finding the parent of a delegated task question failed", {
