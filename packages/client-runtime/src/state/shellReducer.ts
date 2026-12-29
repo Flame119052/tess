@@ -60,6 +60,19 @@ export function getShellArrayReplacementIndex<T>(
   return shellArrayReplacements.get(previous)?.get(next);
 }
 
+function recordShellArrayReplacement<T>(
+  previous: ReadonlyArray<T>,
+  next: ReadonlyArray<T>,
+  index: number,
+) {
+  let transitions = shellArrayReplacements.get(previous);
+  if (transitions === undefined) {
+    transitions = new WeakMap();
+    shellArrayReplacements.set(previous, transitions);
+  }
+  transitions.set(next, index);
+}
+
 function findIndexById<T extends { readonly id: unknown }>(
   items: ReadonlyArray<T>,
   id: unknown,
@@ -78,12 +91,7 @@ export function replaceShellArrayAt<T>(
 ): ReadonlyArray<T> {
   const next = items.slice();
   next[index] = item;
-  let transitions = shellArrayReplacements.get(items);
-  if (transitions === undefined) {
-    transitions = new WeakMap();
-    shellArrayReplacements.set(items, transitions);
-  }
-  transitions.set(next, index);
+  recordShellArrayReplacement(items, next, index);
   return next;
 }
 
@@ -325,6 +333,12 @@ function hasSingleRowEvent(events: ReadonlyArray<ShellStreamEvent>) {
   return first !== -1 && first === events.findLastIndex(changesRow);
 }
 
+function isActiveThreadPatch(
+  event: ShellStreamEvent,
+): event is Extract<ShellStreamEvent, { readonly kind: "thread.patched" }> {
+  return event.kind === "thread.patched" && event.location === "active";
+}
+
 const maxSequentialActivePatches = 4;
 
 function applySmallActivePatchBatch(
@@ -338,17 +352,31 @@ function applySmallActivePatchBatch(
   const targetIds: Array<OrchestrationV2ThreadShell["id"]> = [];
   const targetIndices: Array<number> = [];
   let patches = 0;
+  let plannedSequence = snapshot.snapshotSequence;
   for (const event of events) {
-    if (event.kind === "cursor") continue;
-    if (event.kind !== "thread.patched" || event.location !== "active") return null;
+    if (event.kind === "cursor") {
+      if (event.sequence > plannedSequence) plannedSequence = event.sequence;
+      continue;
+    }
+    if (!isActiveThreadPatch(event)) return null;
     patches += 1;
     if (patches > maxSequentialActivePatches) return null;
+    if (event.sequence <= plannedSequence) continue;
     if (!targetIds.includes(event.threadId)) {
       targetIds.push(event.threadId);
       targetIndices.push(-1);
     }
+    plannedSequence = event.sequence;
   }
   if (patches === 0) return null;
+  if (targetIds.length === 0) {
+    return plannedSequence === snapshot.snapshotSequence
+      ? { snapshot, missingPatchTarget: false }
+      : {
+          snapshot: { ...snapshot, snapshotSequence: plannedSequence },
+          missingPatchTarget: false,
+        };
+  }
   const targetIdSet = new Set(targetIds);
   let remaining = targetIds.length;
   for (let i = 0; i < snapshot.threads.length && remaining > 0; i += 1) {
@@ -365,14 +393,8 @@ function applySmallActivePatchBatch(
   let changedPatches = 0;
   let lastChangedIndex = -1;
   const finish = () => {
-    // Match the single-event path's replacement record when exactly one patch changed rows.
     if (nextThreads !== undefined && changedPatches === 1) {
-      let transitions = shellArrayReplacements.get(snapshot.threads);
-      if (transitions === undefined) {
-        transitions = new WeakMap();
-        shellArrayReplacements.set(snapshot.threads, transitions);
-      }
-      transitions.set(nextThreads, lastChangedIndex);
+      recordShellArrayReplacement(snapshot.threads, nextThreads, lastChangedIndex);
     }
     return sequence === snapshot.snapshotSequence && nextThreads === undefined
       ? snapshot
@@ -388,8 +410,10 @@ function applySmallActivePatchBatch(
       sequence = event.sequence;
       continue;
     }
-    if (event.kind !== "thread.patched" || event.location !== "active") return null;
-    const index = targetIndices[targetIds.indexOf(event.threadId)]!;
+    if (!isActiveThreadPatch(event)) return null;
+    const targetIndex = targetIds.indexOf(event.threadId);
+    if (targetIndex === -1) return null;
+    const index = targetIndices[targetIndex]!;
     if (index === -1) return { snapshot: finish(), missingPatchTarget: true };
     const existing = nextThreads?.[index] ?? snapshot.threads[index]!;
     const patched = applyShellStreamThreadPatch(existing, event.patch);
@@ -415,11 +439,7 @@ export function applyShellStreamEventsWithStatus(
   if (events.length === 1 || hasSingleRowEvent(events)) {
     let current = snapshot;
     for (const event of events) {
-      if (
-        event.kind === "thread.patched" &&
-        event.location === "active" &&
-        event.sequence > current.snapshotSequence
-      ) {
+      if (isActiveThreadPatch(event) && event.sequence > current.snapshotSequence) {
         const next = applyActiveThreadPatch(current, event);
         if (next === null) return { snapshot: current, missingPatchTarget: true };
         current = next;
