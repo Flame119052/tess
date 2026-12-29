@@ -78,6 +78,7 @@ export class PeerForwarding extends Context.Service<
     /** The environments this one links to, as an agent sees them. */
     readonly links: (
       scope: Scope,
+      probe?: boolean | undefined,
     ) => Effect.Effect<OrchestratorMcpEnvironmentLinksResult, OrchestratorMcpFailure>;
   }
 >()("t3/peer/PeerForwarding") {}
@@ -302,11 +303,24 @@ const make = Effect.gen(function* () {
   const NOT_LISTED =
     "Not listed: not linked yet. Call t3_environment_link with a hint from the user's words.";
 
+  const storedLinks = Effect.gen(function* () {
+    const stored = yield* links.stored;
+    const now = yield* DateTime.now;
+    return stored.map((link) => ({
+      ...link,
+      status: DateTime.isLessThanOrEqualTo(link.expiresAt, now)
+        ? ("expired" as const)
+        : ("unchecked" as const),
+    }));
+  });
+
   const listLinks: PeerForwarding["Service"]["links"] = Effect.fn("PeerForwarding.listLinks")(
-    function* (scope) {
+    function* (scope, probe = true) {
       yield* forwardingCaller(scope);
       yield* requireEnabled;
-      const listed = yield* links.list.pipe(Effect.mapError(linkStorageFailure));
+      const listed = probe
+        ? yield* links.list.pipe(Effect.mapError(linkStorageFailure))
+        : yield* storedLinks.pipe(Effect.mapError(linkStorageFailure));
       return {
         environmentId: scope.environmentId,
         links: listed.map((link) => ({
