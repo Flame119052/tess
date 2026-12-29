@@ -79,6 +79,7 @@ import {
   type OrchestrationV2IdleCompaction,
   type OrchestrationV2ThreadReference,
   type OrchestrationV2ProjectedTurnItem,
+  type OrchestrationV2TurnItem,
 } from "@t3tools/contracts/orchestrationV2";
 import type { WorktreeSetupSnapshot } from "@t3tools/contracts/worktreeSetup";
 import type { ThreadRunSummary } from "@t3tools/client-runtime/state/shell";
@@ -1063,6 +1064,18 @@ function timelineEntryIsSteer(entry: TimelineEntry): boolean {
   );
 }
 
+function isPendingSteerEntry(
+  entry: TimelineEntry,
+  unsettledRunId: RunId | null,
+): entry is Extract<TimelineEntry, { kind: "message" }> {
+  return (
+    entry.kind === "message" &&
+    (entry.optimistic === true ||
+      (entry.projectedItem?.item.status === "pending" && entry.message.runId === unsettledRunId)) &&
+    timelineEntryIsSteer(entry)
+  );
+}
+
 export function timelineEntryStartsResponse(entry: TimelineEntry): boolean {
   return (
     (entry.kind === "message" && entry.message.role === "user" && !timelineEntryIsSteer(entry)) ||
@@ -1950,7 +1963,7 @@ function deriveTimelineTurnFolds(
   });
 }
 
-export function deriveMessagesTimelineRows(
+function deriveMessagesTimelineRowsCore(
   input: {
     locale?: string;
     timelineEntries: ReadonlyArray<TimelineEntry>;
@@ -1974,7 +1987,8 @@ export function deriveMessagesTimelineRows(
     toolCallVisibility?: ToolCallVisibility;
     revealedMessageId?: MessageId | null;
   },
-  resolve: MessageResolver = mSource,
+  resolve: MessageResolver,
+  revertTurnCountByUserMessageIdOverride?: ReturnType<typeof deriveRevertTurnCountByUserMessageId>,
 ): MessagesTimelineRow[] {
   // A pending steer hasn't started a reply yet. Keep the current tools and live
   // thinking row together until the provider places the steer in the transcript.
@@ -1982,10 +1996,7 @@ export function deriveMessagesTimelineRows(
   const isPendingSteer = (
     entry: TimelineEntry,
   ): entry is Extract<TimelineEntry, { kind: "message" }> =>
-    entry.kind === "message" &&
-    (entry.optimistic === true ||
-      (entry.projectedItem?.item.status === "pending" && entry.message.runId === unsettledRunId)) &&
-    timelineEntryIsSteer(entry);
+    isPendingSteerEntry(entry, unsettledRunId);
   const pendingSteers = input.timelineEntries.filter(isPendingSteer);
   if (pendingSteers.length) {
     input = {
@@ -2007,16 +2018,18 @@ export function deriveMessagesTimelineRows(
       input.pendingApprovalRequestIds?.has(item.requestId) === true
     );
   };
-  const revertTurnCountByUserMessageId = input.supportsConversationRollback
-    ? deriveRevertTurnCountByUserMessageId({
-        timelineEntries: input.timelineEntries,
-        checkpoints: input.turnDiffSummaries,
-        historyGaps: input.historyGaps,
-        threadStartCheckpointAvailable: input.threadStartCheckpointAvailable === true,
-        unsettledRunId,
-        availableRevertTurnCounts: input.availableRevertTurnCounts,
-      })
-    : new Map<MessageId, number>();
+  const revertTurnCountByUserMessageId =
+    revertTurnCountByUserMessageIdOverride ??
+    (input.supportsConversationRollback
+      ? deriveRevertTurnCountByUserMessageId({
+          timelineEntries: input.timelineEntries,
+          checkpoints: input.turnDiffSummaries,
+          historyGaps: input.historyGaps,
+          threadStartCheckpointAvailable: input.threadStartCheckpointAvailable === true,
+          unsettledRunId,
+          availableRevertTurnCounts: input.availableRevertTurnCounts,
+        })
+      : new Map<MessageId, number>());
   const nextRows: MessagesTimelineRow[] = [];
   const pendingSecrets: MessagesTimelineRow[] = [];
   const terminalAssistantMessageIds = deriveTerminalAssistantMessageIds(timelineEntries);
@@ -3100,11 +3113,19 @@ function attachCreatedThreadSummaries(
 
 const WORKTREE_SETUP_ROW_ID = "worktree-setup-row";
 
-export type MessagesTimelineRowsInput = Parameters<typeof deriveMessagesTimelineRows>[0];
+export type MessagesTimelineRowsInput = Parameters<typeof deriveMessagesTimelineRowsCore>[0];
+
+export function deriveMessagesTimelineRows(
+  input: MessagesTimelineRowsInput,
+  resolve: MessageResolver = mSource,
+): MessagesTimelineRow[] {
+  return deriveMessagesTimelineRowsCore(input, resolve);
+}
 
 interface MessagesTimelineRowsProjection {
   readonly input: MessagesTimelineRowsInput;
   readonly rows: MessagesTimelineRow[];
+  readonly resolve: MessageResolver;
 }
 
 /**
@@ -3141,6 +3162,409 @@ function sameCheckpointSummaries(
     if (!shallow(summary, next[index])) return false;
   }
   return true;
+}
+
+const TOOL_STATUS_UPDATE_ITEM_TYPES = new Set<OrchestrationV2ProjectedTurnItem["item"]["type"]>([
+  "command_execution",
+  "file_change",
+  "file_search",
+  "web_search",
+  "dynamic_tool",
+]);
+
+function isPendingSecretRequestEvent(entry: TimelineEntry): boolean {
+  return (
+    entry.kind === "event" &&
+    entry.projectedItem.visibility === "local" &&
+    entry.projectedItem.item.type === "secret_request" &&
+    entry.projectedItem.item.secretStatus === "pending"
+  );
+}
+
+function addTimelineEntryRunIds(entry: TimelineEntry, ids: Set<RunId>): void {
+  if (entry.attempt?.runId != null) ids.add(entry.attempt.runId);
+  if (entry.kind === "message") {
+    if (entry.message.runId != null) ids.add(entry.message.runId);
+    if (entry.projectedItem?.item.runId != null) ids.add(entry.projectedItem.item.runId);
+  } else if (entry.kind === "work") {
+    if (entry.entry.runId != null) ids.add(entry.entry.runId);
+    if (entry.entry.projectedItem?.item.runId != null) {
+      ids.add(entry.entry.projectedItem.item.runId);
+    }
+  } else if (entry.kind === "event") {
+    if (entry.projectedItem.item.runId != null) ids.add(entry.projectedItem.item.runId);
+    if (
+      entry.projectedItem.item.type === "notification" &&
+      entry.projectedItem.item.sourceRunId != null
+    ) {
+      ids.add(entry.projectedItem.item.sourceRunId);
+    }
+  } else if (entry.kind === "proposed-plan") {
+    if (entry.proposedPlan.runId != null) ids.add(entry.proposedPlan.runId);
+  } else if (entry.runId != null) {
+    ids.add(entry.runId);
+  }
+}
+
+function timelineEntrySharesRunId(entry: TimelineEntry, ids: ReadonlySet<RunId>): boolean {
+  if (ids.size === 0) return false;
+  if (entry.attempt?.runId != null && ids.has(entry.attempt.runId)) return true;
+  if (entry.kind === "message") {
+    if (entry.message.runId != null && ids.has(entry.message.runId)) return true;
+    const itemRunId = entry.projectedItem?.item.runId;
+    return itemRunId != null && ids.has(itemRunId);
+  }
+  if (entry.kind === "work") {
+    if (entry.entry.runId != null && ids.has(entry.entry.runId)) return true;
+    const itemRunId = entry.entry.projectedItem?.item.runId;
+    return itemRunId != null && ids.has(itemRunId);
+  }
+  if (entry.kind === "event") {
+    const item = entry.projectedItem.item;
+    if (item.runId != null && ids.has(item.runId)) return true;
+    return item.type === "notification" && item.sourceRunId != null && ids.has(item.sourceRunId);
+  }
+  if (entry.kind === "proposed-plan") {
+    return entry.proposedPlan.runId != null && ids.has(entry.proposedPlan.runId);
+  }
+  return entry.runId != null && ids.has(entry.runId);
+}
+
+function addTurnItemIdentityIds(item: OrchestrationV2TurnItem, ids: Set<string>): void {
+  if (item.type === "subagent") {
+    ids.add(`subagent:${item.subagentId}`);
+    if (item.childThreadId !== null) ids.add(`thread:${item.childThreadId}`);
+    if (item.remoteChild !== undefined) {
+      ids.add(`thread:${item.remoteChild.threadId}`);
+    }
+  } else if (item.type === "notification") {
+    const source = item.source;
+    if (source.kind === "delegated_task") {
+      for (const taskId of source.taskIds) ids.add(`subagent:${taskId}`);
+    }
+    if (source.kind === "delegated_task" || source.kind === "subagent") {
+      const childThreadId = source.childThreadId;
+      if (childThreadId !== undefined) ids.add(`thread:${childThreadId}`);
+    }
+  }
+}
+
+function addTimelineEntryIdentityIds(entry: TimelineEntry, ids: Set<string>): void {
+  ids.add(entry.id);
+  if (entry.kind === "message") {
+    ids.add(entry.message.id);
+    if (entry.projectedItem !== undefined) {
+      ids.add(entry.projectedItem.item.id);
+      ids.add(entry.projectedItem.sourceItemId);
+      addTurnItemIdentityIds(entry.projectedItem.item, ids);
+    }
+  } else if (entry.kind === "work") {
+    ids.add(entry.entry.id);
+    const projectedItem = entry.entry.projectedItem;
+    if (projectedItem !== undefined) {
+      ids.add(projectedItem.item.id);
+      ids.add(projectedItem.sourceItemId);
+      addTurnItemIdentityIds(projectedItem.item, ids);
+    }
+  } else if (entry.kind === "event") {
+    ids.add(entry.projectedItem.item.id);
+    ids.add(entry.projectedItem.sourceItemId);
+    addTurnItemIdentityIds(entry.projectedItem.item, ids);
+  } else if (entry.kind === "proposed-plan") {
+    ids.add(entry.proposedPlan.id);
+  }
+}
+
+function timelineEntrySharesIdentityId(entry: TimelineEntry, ids: ReadonlySet<string>): boolean {
+  const matchesTurnItem = (item: OrchestrationV2TurnItem): boolean => {
+    if (item.type === "subagent") {
+      if (ids.has(`subagent:${item.subagentId}`)) return true;
+      if (item.childThreadId !== null && ids.has(`thread:${item.childThreadId}`)) return true;
+      if (item.remoteChild !== undefined && ids.has(`thread:${item.remoteChild.threadId}`)) {
+        return true;
+      }
+    } else if (item.type === "notification") {
+      const source = item.source;
+      if (source.kind === "delegated_task") {
+        if (source.taskIds.some((taskId) => ids.has(`subagent:${taskId}`))) return true;
+      }
+      if (
+        (source.kind === "delegated_task" || source.kind === "subagent") &&
+        source.childThreadId !== undefined &&
+        ids.has(`thread:${source.childThreadId}`)
+      ) {
+        return true;
+      }
+    }
+    return false;
+  };
+  if (ids.has(entry.id)) return true;
+  if (entry.kind === "message") {
+    if (ids.has(entry.message.id)) return true;
+    return (
+      entry.projectedItem !== undefined &&
+      (ids.has(entry.projectedItem.item.id) ||
+        ids.has(entry.projectedItem.sourceItemId) ||
+        matchesTurnItem(entry.projectedItem.item))
+    );
+  }
+  if (entry.kind === "work") {
+    if (ids.has(entry.entry.id)) return true;
+    const projectedItem = entry.entry.projectedItem;
+    return (
+      projectedItem !== undefined &&
+      (ids.has(projectedItem.item.id) ||
+        ids.has(projectedItem.sourceItemId) ||
+        matchesTurnItem(projectedItem.item))
+    );
+  }
+  if (entry.kind === "event") {
+    return (
+      ids.has(entry.projectedItem.item.id) ||
+      ids.has(entry.projectedItem.sourceItemId) ||
+      matchesTurnItem(entry.projectedItem.item)
+    );
+  }
+  if (entry.kind === "proposed-plan") return ids.has(entry.proposedPlan.id);
+  return false;
+}
+
+function isToolStatusWorkEntryUpdate(previousEntry: TimelineEntry, entry: TimelineEntry): boolean {
+  if (previousEntry.kind !== "work" || entry.kind !== "work") return false;
+  if (
+    previousEntry.id !== entry.id ||
+    previousEntry.createdAt !== entry.createdAt ||
+    previousEntry.historyOrdinal !== entry.historyOrdinal ||
+    !shallow(previousEntry.attempt, entry.attempt)
+  ) {
+    return false;
+  }
+  const before = previousEntry.entry;
+  const after = entry.entry;
+  if (
+    before.id !== after.id ||
+    before.createdAt !== after.createdAt ||
+    before.runId !== after.runId ||
+    before.itemType !== after.itemType ||
+    before.tone !== after.tone ||
+    before.sourceItemType !== after.sourceItemType ||
+    before.sourceActivityKind !== after.sourceActivityKind
+  ) {
+    return false;
+  }
+  const beforeRow = before.projectedItem;
+  const afterRow = after.projectedItem;
+  if (beforeRow === undefined || afterRow === undefined) return false;
+  if (
+    beforeRow.position !== afterRow.position ||
+    beforeRow.sourceThreadId !== afterRow.sourceThreadId ||
+    beforeRow.sourceItemId !== afterRow.sourceItemId ||
+    beforeRow.visibility !== afterRow.visibility
+  ) {
+    return false;
+  }
+  const beforeItem = beforeRow.item;
+  const afterItem = afterRow.item;
+  if (
+    !TOOL_STATUS_UPDATE_ITEM_TYPES.has(afterItem.type) ||
+    beforeItem.id !== afterItem.id ||
+    beforeItem.type !== afterItem.type ||
+    beforeItem.threadId !== afterItem.threadId ||
+    beforeItem.runId !== afterItem.runId ||
+    beforeItem.nodeId !== afterItem.nodeId ||
+    beforeItem.providerThreadId !== afterItem.providerThreadId ||
+    beforeItem.providerTurnId !== afterItem.providerTurnId ||
+    !shallow(beforeItem.nativeItemRef, afterItem.nativeItemRef) ||
+    beforeItem.ordinal !== afterItem.ordinal ||
+    beforeItem.parentItemId !== afterItem.parentItemId ||
+    beforeItem.startedAt !== afterItem.startedAt ||
+    !shallow(beforeItem.deferredWork, afterItem.deferredWork)
+  ) {
+    return false;
+  }
+  return true;
+}
+
+function sameSuffixRowsContext(
+  previous: MessagesTimelineRowsInput,
+  next: MessagesTimelineRowsInput,
+): boolean {
+  const {
+    timelineEntries: _previousEntries,
+    latestRun: previousLatestRun,
+    turnDiffSummaries: previousCheckpoints,
+    expandedRunIds: previousExpandedRuns,
+    expandedAttemptIds: previousExpandedAttempts,
+    expandedWorkGroupIds: previousExpandedGroups,
+    pendingApprovalRequestIds: previousPendingApprovalRequestIds,
+    availableRevertTurnCounts: previousAvailableRevertTurnCounts,
+    ...previousContext
+  } = previous;
+  const {
+    timelineEntries: _nextEntries,
+    latestRun: nextLatestRun,
+    turnDiffSummaries: nextCheckpoints,
+    expandedRunIds: nextExpandedRuns,
+    expandedAttemptIds: nextExpandedAttempts,
+    expandedWorkGroupIds: nextExpandedGroups,
+    pendingApprovalRequestIds: nextPendingApprovalRequestIds,
+    availableRevertTurnCounts: nextAvailableRevertTurnCounts,
+    ...nextContext
+  } = next;
+  return (
+    shallow(previousContext, nextContext) &&
+    shallow(previousLatestRun, nextLatestRun) &&
+    shallow(previousExpandedRuns, nextExpandedRuns) &&
+    shallow(previousExpandedAttempts, nextExpandedAttempts) &&
+    shallow(previousExpandedGroups, nextExpandedGroups) &&
+    shallow(previousPendingApprovalRequestIds, nextPendingApprovalRequestIds) &&
+    shallow(previousAvailableRevertTurnCounts, nextAvailableRevertTurnCounts) &&
+    sameCheckpointSummaries(previousCheckpoints, nextCheckpoints)
+  );
+}
+
+/**
+ * Tool status updates happen inside the active turn. Re-derive rows from the
+ * last prompt instead of the whole conversation when every earlier turn stays
+ * untouched; any cross-turn coupling rebuilds from scratch.
+ */
+function replaceSuffixWorkRows(
+  input: MessagesTimelineRowsInput,
+  previous: MessagesTimelineRowsProjection,
+  resolve: MessageResolver,
+): MessagesTimelineRow[] | null {
+  const entries = input.timelineEntries;
+  const previousEntries = previous.input.timelineEntries;
+  if (entries.length === 0 || entries.length !== previousEntries.length) return null;
+  if (previous.resolve !== resolve) return null;
+  if (input.worktreeSetup != null) return null;
+  if (!sameSuffixRowsContext(previous.input, input)) return null;
+
+  const unsettledRunId = deriveUnsettledRunId(input.latestRun ?? null, input.runningRunId ?? null);
+  const minBoundary = Math.ceil(entries.length / 2);
+  let boundary = -1;
+  for (let index = entries.length - 1; index >= minBoundary; index -= 1) {
+    const entry = entries[index]!;
+    if (entry.kind === "message" && entry.message.role === "user" && !timelineEntryIsSteer(entry)) {
+      boundary = index;
+      break;
+    }
+  }
+  if (boundary < 0) return null;
+  const boundaryEntry = entries[boundary]!;
+  if (
+    boundaryEntry.kind !== "message" ||
+    boundaryEntry.message.runId == null ||
+    boundaryEntry.optimistic === true ||
+    isCompactionCommandMessage(boundaryEntry.message)
+  ) {
+    return null;
+  }
+
+  const suffixIds = new Set<string>();
+  const suffixRunIds = new Set<RunId>();
+  const suffixAttemptIds = new Set<RunAttemptId>();
+  let changed = false;
+  for (let index = boundary; index < entries.length; index += 1) {
+    const entry = entries[index]!;
+    if (isPendingSecretRequestEvent(entry)) return null;
+    addTimelineEntryIdentityIds(entry, suffixIds);
+    addTimelineEntryRunIds(entry, suffixRunIds);
+    if (entry.attempt !== undefined) suffixAttemptIds.add(entry.attempt.id);
+    const previousEntry = previousEntries[index]!;
+    if (entry === previousEntry) continue;
+    if (!isToolStatusWorkEntryUpdate(previousEntry, entry)) return null;
+    changed = true;
+  }
+  for (let index = 0; index < boundary; index += 1) {
+    const entry = entries[index]!;
+    if (entry !== previousEntries[index]) return null;
+    if (entry.kind === "message") {
+      if (entry.message.role === "user" && isPendingSteerEntry(entry, unsettledRunId)) {
+        return null;
+      }
+      if (
+        unsettledRunId !== null &&
+        entry.message.runId === unsettledRunId &&
+        isCompactionCommandMessage(entry.message)
+      ) {
+        return null;
+      }
+    } else if (entry.kind === "event") {
+      if (isPendingSecretRequestEvent(entry)) return null;
+    } else if (entry.kind === "work") {
+      if (
+        timelineEntryIsCompaction(entry) &&
+        input.isWorking &&
+        entry.entry.toolLifecycleStatus === "inProgress" &&
+        (entry.entry.runId == null
+          ? input.runlessWorkActive === true
+          : entry.entry.runId === unsettledRunId)
+      ) {
+        return null;
+      }
+    }
+    if (timelineEntrySharesIdentityId(entry, suffixIds)) return null;
+    if (timelineEntrySharesRunId(entry, suffixRunIds)) return null;
+    if (
+      suffixAttemptIds.size > 0 &&
+      entry.attempt !== undefined &&
+      suffixAttemptIds.has(entry.attempt.id)
+    ) {
+      return null;
+    }
+  }
+  if (!changed) return previous.rows;
+
+  const boundaryRowIndex = previous.rows.findIndex((row) => row.id === boundaryEntry.id);
+  if (boundaryRowIndex < 0) return null;
+  const boundaryRow = previous.rows[boundaryRowIndex];
+  if (
+    boundaryRow?.kind !== "message" ||
+    boundaryRow.message.role !== "user" ||
+    boundaryRow.message.id !== boundaryEntry.message.id
+  ) {
+    return null;
+  }
+  if (
+    timelineRowIsOwnUserMessage(boundaryRow) &&
+    timelineRowIsOwnUserMessage(previous.rows[boundaryRowIndex - 1])
+  ) {
+    return null;
+  }
+
+  let revertTurnCountByUserMessageId:
+    | ReturnType<typeof deriveRevertTurnCountByUserMessageId>
+    | undefined;
+  if (input.supportsConversationRollback) {
+    const hasPendingSteers = entries.some((entry) => isPendingSteerEntry(entry, unsettledRunId));
+    const revertEntries = hasPendingSteers
+      ? entries.filter((entry) => !isPendingSteerEntry(entry, unsettledRunId))
+      : entries;
+    revertTurnCountByUserMessageId = deriveRevertTurnCountByUserMessageId({
+      timelineEntries: revertEntries,
+      checkpoints: input.turnDiffSummaries,
+      historyGaps: input.historyGaps,
+      threadStartCheckpointAvailable: input.threadStartCheckpointAvailable === true,
+      unsettledRunId,
+      availableRevertTurnCounts: input.availableRevertTurnCounts,
+    });
+  }
+
+  const suffixRows = deriveMessagesTimelineRowsCore(
+    { ...input, timelineEntries: entries.slice(boundary) },
+    resolve,
+    revertTurnCountByUserMessageId,
+  );
+  const firstSuffixRow = suffixRows[0];
+  if (
+    firstSuffixRow?.kind !== "message" ||
+    firstSuffixRow.id !== boundaryRow.id ||
+    firstSuffixRow.message !== boundaryRow.message
+  ) {
+    return null;
+  }
+  return [...previous.rows.slice(0, boundaryRowIndex), ...suffixRows];
 }
 
 function replaceStreamingMessageRows(
@@ -3325,12 +3749,11 @@ export function deriveMessagesTimelineRowsWithState(
   previous: MessagesTimelineRowsProjection | null = null,
   resolve: MessageResolver = mSource,
 ): MessagesTimelineRowsProjection {
-  return {
-    input,
-    rows:
-      (previous === null ? null : replaceStreamingMessageRows(input, previous)) ??
-      deriveMessagesTimelineRows(input, resolve),
-  };
+  const rows =
+    (previous === null ? null : replaceStreamingMessageRows(input, previous)) ??
+    (previous === null ? null : replaceSuffixWorkRows(input, previous, resolve)) ??
+    deriveMessagesTimelineRowsCore(input, resolve);
+  return { input, rows, resolve };
 }
 
 export function computeStableMessagesTimelineRows(

@@ -2596,6 +2596,87 @@ describe("streaming v2 row projection", () => {
     },
   );
 
+  it("reuses history rows when an active-turn tool status updates", () => {
+    const initial = fixture("Partial");
+    const previous = deriveMessagesTimelineRowsWithState(initial.input);
+    const timelineInput = {
+      ...initial.timelineInput,
+      visibleTurnItems: initial.visibleTurnItems.map((row) =>
+        row.item.type === "dynamic_tool" && row.item.id === "live-work"
+          ? {
+              ...row,
+              item: {
+                ...row.item,
+                status: "failed" as const,
+                output: "failed",
+                updatedAt: DateTime.makeUnsafe(initial.time(8)),
+              },
+            }
+          : row,
+      ),
+    };
+    const timeline = deriveTimelineEntriesFromVisibleTurnItemsWithState(
+      timelineInput,
+      initial.timeline,
+    );
+    const input = {
+      ...initial.input,
+      timelineEntries: timeline.entries,
+      latestRun: { ...initial.input.latestRun },
+      turnDiffSummaries: initial.input.turnDiffSummaries.map((summary) => ({ ...summary })),
+    };
+    const next = deriveMessagesTimelineRowsWithState(input, previous);
+    expect(next.rows).toEqual(
+      deriveMessagesTimelineRows({
+        ...input,
+        timelineEntries: deriveTimelineEntriesFromVisibleTurnItems(timelineInput),
+      }),
+    );
+    const boundaryIndex = next.rows.findIndex(
+      (row) => row.kind === "message" && row.message.id === "live-user",
+    );
+    expect(boundaryIndex).toBeGreaterThan(0);
+    for (let index = 0; index < boundaryIndex; index += 1) {
+      expect(next.rows[index]).toBe(previous.rows[index]);
+    }
+    expect(next.rows[boundaryIndex]).not.toBe(previous.rows[boundaryIndex]);
+  });
+
+  it("falls back to a full derivation when an earlier entry changes", () => {
+    const initial = fixture("Partial");
+    const previous = deriveMessagesTimelineRowsWithState(initial.input);
+    const timelineInput = {
+      ...initial.timelineInput,
+      visibleTurnItems: initial.visibleTurnItems.map((row) =>
+        row.item.type === "command_execution" && row.item.id === "history-work"
+          ? {
+              ...row,
+              item: {
+                ...row.item,
+                status: "completed" as const,
+                output: "passed",
+                exitCode: 0,
+                updatedAt: DateTime.makeUnsafe(initial.time(9)),
+              },
+            }
+          : row,
+      ),
+    };
+    const timeline = deriveTimelineEntriesFromVisibleTurnItemsWithState(
+      timelineInput,
+      initial.timeline,
+    );
+    const input = { ...initial.input, timelineEntries: timeline.entries };
+    const next = deriveMessagesTimelineRowsWithState(input, previous);
+    expect(next.rows).toEqual(
+      deriveMessagesTimelineRows({
+        ...input,
+        timelineEntries: deriveTimelineEntriesFromVisibleTurnItems(timelineInput),
+      }),
+    );
+    expect(next.rows[0]).not.toBe(previous.rows[0]);
+  });
+
   it.each(["reasoning"] as const)(
     "matches a full derivation when streaming %s text turns blank or completes",
     (kind) => {
