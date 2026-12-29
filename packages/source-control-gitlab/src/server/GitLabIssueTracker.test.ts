@@ -173,8 +173,10 @@ describe("GitLabIssueTracker", () => {
     Effect.gen(function* () {
       const hosts = new Set<string | undefined>();
       const awardCursors: unknown[] = [];
+      const calls: Array<string> = [];
       const api = yield* tracker((args, input) => {
         hosts.add(input.host);
+        calls.push(args[1]!);
         if (args[1] === "graphql") {
           const request = JSON.parse(input.stdin!);
           // gitlab.com's schema has no `Issue.awardEmoji`; glab exits 1 on such a query.
@@ -188,6 +190,7 @@ describe("GitLabIssueTracker", () => {
       });
       const target = { cwd: "/w", host: "gitlab.example.com", scope: "acme/web", key: "42" };
       const issue = yield* api.getIssue(target);
+      expect(calls).toHaveLength(10);
       // A later page of comments carries its own awards, found by the cursor's second half.
       const later = yield* api.getComments({ ...target, cursor: "2:after-100" });
       expect(later.comments.map((comment) => comment.reactions?.[0]?.count)).toEqual([2]);
@@ -243,6 +246,15 @@ describe("GitLabIssueTracker", () => {
         [50, true, false],
         [51, false, true],
       ]);
+      calls.length = 0;
+      const brief = yield* api.getIssue({ ...target, brief: true });
+      expect(calls).toHaveLength(5);
+      expect(brief).toEqual({
+        ...issue,
+        events: [],
+        reactions: [],
+        comments: issue.comments.map((comment) => ({ ...comment, reactions: [] })),
+      });
     }),
   );
 
@@ -354,12 +366,26 @@ describe("GitLabIssueTracker", () => {
           created_at: `2026-01-02T00:${String(Math.floor(index / 60)).padStart(2, "0")}:${String(index % 60).padStart(2, "0")}Z`,
         })),
       ];
-      const api = yield* tracker((args) => {
+      const graphqlCursors: Array<unknown> = [];
+      const api = yield* tracker((args, input) => {
         const path = args[1]!;
         if (!path.startsWith("projects/acme%2Fweb/issues/42/notes")) {
-          return path === "graphql"
-            ? encode({ data: { currentUser: { username: "julius" }, project: null } })
-            : answer(path);
+          if (path !== "graphql") return answer(path);
+          const request = JSON.parse(input.stdin!);
+          graphqlCursors.push(request.variables.cursor);
+          return encode({
+            data: {
+              currentUser: { username: "julius" },
+              project: {
+                mergeRequest: {
+                  notes: {
+                    pageInfo: { hasNextPage: true, endCursor: "older-awards" },
+                    nodes: [],
+                  },
+                },
+              },
+            },
+          });
         }
         const params = new URLSearchParams(path.split("?")[1]);
         const filter = params.get("activity_filter");
@@ -381,6 +407,7 @@ describe("GitLabIssueTracker", () => {
       expect(issue.comments.at(-1)?.body).toBe("Comment 105");
       expect(issue.comments).toHaveLength(100);
       expect(issue.comments[0]?.body).toBe("Comment 6");
+      expect(issue.commentsCursor).toBe("2:older-awards");
       const older = yield* api.getComments({ ...target, cursor: issue.commentsCursor! });
       expect(older.comments.map((comment) => comment.body)).toEqual([
         "Comment 1",
@@ -389,6 +416,14 @@ describe("GitLabIssueTracker", () => {
         "Comment 4",
         "Comment 5",
       ]);
+      expect(graphqlCursors).toEqual([null, "older-awards"]);
+      const brief = yield* api.getIssue({ ...target, brief: true });
+      expect(brief.commentsCursor).toBe("2");
+      expect(graphqlCursors).toEqual([null, "older-awards"]);
+      const olderBrief = yield* api.getComments({ ...target, cursor: brief.commentsCursor! });
+      expect(olderBrief.comments.map((comment) => comment.body)).toEqual(
+        older.comments.map((comment) => comment.body),
+      );
     }),
   );
 
