@@ -463,14 +463,14 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
 
   // Output is piped, so keep the colors a terminal would get.
   const env = process.stdout.isTTY ? { FORCE_COLOR: "1" } : {};
-  const vp = (args: ReadonlyArray<string>, cwd = root) =>
+  const vp = (args: ReadonlyArray<string>, cwd = root, extraEnv: Record<string, string> = {}) =>
     Effect.scoped(
       Effect.gen(function* () {
         const [command, commandArgs] = vitePlusCommand(args, platform);
         const handle = yield* spawner.spawn(
           ChildProcess.make(command, commandArgs, {
             cwd,
-            env,
+            env: { ...env, ...extraEnv },
             extendEnv: true,
             forceKillAfter: "5 seconds",
           }),
@@ -668,6 +668,30 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
         ];
   const compilerFiles = compilerApps.reduce((count, app) => count + app.names.length, 0);
 
+  // A single test step can otherwise spawn a worker per core, even with --concurrency 1.
+  // Never raise Node's default or the eight-worker ceiling in testing/workerLimit.ts.
+  const workerBudget = Math.min(concurrency, Math.max(1, NodeOS.availableParallelism() - 1));
+  const configuredWorkers = Number.parseInt(
+    Option.getOrElse(yield* Config.option(Config.String("VITEST_MAX_WORKERS")), () => ""),
+    10,
+  );
+  const vitestStep = (name: string, paths: ReadonlyArray<string>, flags: ReadonlyArray<string>) => {
+    const weight = Math.min(
+      paths.length,
+      workerBudget,
+      8,
+      configuredWorkers > 0 ? configuredWorkers : Infinity,
+    );
+    // Vitest gives this variable precedence over --maxWorkers. Scope it to the test process.
+    return {
+      name,
+      weight,
+      serial: true,
+      run: vp(["test", "run", ...flags, ...paths], root, { VITEST_MAX_WORKERS: String(weight) }),
+    };
+  };
+  const nodeWorkers = Math.min(nodeTests.length, workerBudget);
+
   const steps: Array<Step<never>> = [
     ...(runPatchCheck ? [{ name: "unused patches", run: checkPatches }] : []),
     ...(preResults.length === 0 && present.length > 0
@@ -703,40 +727,29 @@ const checkChanged = Effect.fn("checkChanged")(function* (input: {
       : []),
     // From the repo root, the root vite.config.ts hands each file to its package's config.
     ...(vitestTests.length > 0
-      ? [
-          {
-            ...command(`test (${vitestTests.length} files)`, [
-              "test",
-              "run",
-              "--passWithNoTests",
-              ...vitestTests,
-            ]),
-            serial: true,
-          },
-        ]
+      ? [vitestStep(`test (${vitestTests.length} files)`, vitestTests, ["--passWithNoTests"])]
       : []),
     ...(nodeTests.length > 0
       ? [
-          command(`node --test (${nodeTests.length} files)`, [
-            "exec",
-            "node",
-            "--test",
-            ...nodeTests,
-          ]),
+          {
+            ...command(`node --test (${nodeTests.length} files)`, [
+              "exec",
+              "node",
+              "--test",
+              `--test-concurrency=${nodeWorkers}`,
+              ...nodeTests,
+            ]),
+            weight: nodeWorkers,
+          },
         ]
       : []),
     ...(compilerApps.length > 0
       ? [
-          {
-            ...command(`react compiler (${compilerFiles} files)`, [
-              "test",
-              "run",
-              ...compilerApps.map((app) => app.test),
-              "-t",
-              compilerApps.flatMap((app) => app.pattern).join("|"),
-            ]),
-            serial: true,
-          },
+          vitestStep(
+            `react compiler (${compilerFiles} files)`,
+            compilerApps.map((app) => app.test),
+            ["-t", compilerApps.flatMap((app) => app.pattern).join("|")],
+          ),
         ]
       : []),
   ];
@@ -801,7 +814,7 @@ export const checkChangedCommand = Command.make(
     ),
     concurrency: Flag.Int("concurrency").pipe(
       Flag.withDescription(
-        "Budget of parallel steps and typecheck workers; also CHECK_CHANGED_CONCURRENCY. Defaults to one per two cores and per 6 GiB of available memory.",
+        "Budget of parallel steps and test workers; also CHECK_CHANGED_CONCURRENCY. Defaults to one per two cores and per 6 GiB of available memory.",
       ),
       Flag.optional,
     ),
