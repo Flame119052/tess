@@ -151,6 +151,28 @@ describe("planShellResume", () => {
     }),
   );
 
+  it.effect("resumes one thread across batches only when the log matches the head", () =>
+    Effect.gen(function* () {
+      const log = makeShellChangeLog();
+      const head = SHELL_EVENT_BATCH_SIZE + 1;
+      log.record([
+        threadEvent(1, "thread", "thread.pinned"),
+        ...Array.from({ length: SHELL_EVENT_BATCH_SIZE }, (_, index) =>
+          threadEvent(index + 2, "thread", "message.updated"),
+        ),
+      ]);
+      const resume = yield* plan(log, 0, head);
+      expect(resume.kind).toBe("changes");
+      if (resume.kind !== "changes") return;
+      expect(shellReplayFromChanges(resume.changes, 0, new Set())).toEqual([
+        { sequence: head, event: { threadId: "thread" }, acknowledgesCommand: true },
+      ]);
+      expect((yield* plan(log, 0, head + 1)).kind).toBe("events");
+      log.record([threadEvent(head + 1, "thread", "message.updated")]);
+      expect((yield* plan(log, 0, head)).kind).toBe("events");
+    }),
+  );
+
   it.effect("takes a snapshot when the log cannot vouch for the cursor", () =>
     Effect.gen(function* () {
       const log = makeShellChangeLog(1_000);
