@@ -353,6 +353,57 @@ describe("applyShellStreamEvents", () => {
     expect(multi.snapshot.snapshotSequence).toBe(5);
     expect(multi.snapshot.threads[0]?.title).toBe("Applied before gap");
   });
+
+  it("keeps small active patch batches equivalent to sequential updates", () => {
+    const seed = { ...v2ShellSnapshot, snapshotSequence: 4, threads: [a, b, unchanged] };
+    const patch = (
+      sequence: number,
+      threadId: typeof a.id,
+      fields: Extract<ShellStreamEvent, { readonly kind: "thread.patched" }>["patch"],
+    ): ShellStreamEvent => ({
+      kind: "thread.patched",
+      sequence,
+      location: "active",
+      threadId,
+      patch: fields,
+    });
+    const events: Array<ShellStreamEvent> = [
+      { kind: "cursor", sequence: 5 },
+      patch(6, a.id, { title: "Patched once" }),
+      patch(6, a.id, { title: "Duplicate sequence" }),
+      patch(7, b.id, { itemCount: 7 }),
+      patch(8, unchanged.id, { title: unchanged.title }),
+    ];
+    const batched = applyShellStreamEventsWithStatus(seed, events);
+    const sequential = events.reduce(applyShellStreamEvent, seed);
+    expect(batched.missingPatchTarget).toBe(false);
+    expect(batched.snapshot).toEqual(sequential);
+    expect(batched.snapshot.snapshotSequence).toBe(8);
+    expect(batched.snapshot.threads.map((thread) => thread.id)).toEqual([a.id, b.id, unchanged.id]);
+    expect(batched.snapshot.threads[0]?.title).toBe("Patched once");
+    expect(batched.snapshot.threads[1]?.itemCount).toBe(7);
+    expect(batched.snapshot.threads[2]).toBe(unchanged);
+    expect(batched.snapshot.projects).toBe(seed.projects);
+    expect(batched.snapshot.archivedThreads).toBe(seed.archivedThreads);
+
+    const noops = applyShellStreamEventsWithStatus(seed, [
+      patch(5, a.id, { title: a.title }),
+      patch(6, b.id, { title: b.title }),
+    ]);
+    expect(noops.missingPatchTarget).toBe(false);
+    expect(noops.snapshot.snapshotSequence).toBe(6);
+    expect(noops.snapshot.threads).toBe(seed.threads);
+
+    const missing = applyShellStreamEventsWithStatus(seed, [
+      patch(5, a.id, { title: "Applied before gap" }),
+      patch(6, ThreadId.make("missing-thread"), { title: "Ghost" }),
+      { kind: "cursor", sequence: 7 },
+    ]);
+    expect(missing.missingPatchTarget).toBe(true);
+    expect(missing.snapshot.snapshotSequence).toBe(5);
+    expect(missing.snapshot.threads[0]?.title).toBe("Applied before gap");
+    expect(missing.snapshot.threads[1]).toBe(b);
+  });
 });
 
 describe("decodeShellSnapshotDeferringPullRequests with compact wire", () => {

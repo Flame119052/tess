@@ -325,6 +325,85 @@ function hasSingleRowEvent(events: ReadonlyArray<ShellStreamEvent>) {
   return first !== -1 && first === events.findLastIndex(changesRow);
 }
 
+const maxSequentialActivePatches = 4;
+
+function applySmallActivePatchBatch(
+  snapshot: OrchestrationV2ShellSnapshot,
+  events: ReadonlyArray<ShellStreamEvent>,
+): {
+  readonly snapshot: OrchestrationV2ShellSnapshot;
+  readonly missingPatchTarget: boolean;
+} | null {
+  if (snapshot.archivedThreads.length !== 0) return null;
+  const targetIds: Array<OrchestrationV2ThreadShell["id"]> = [];
+  const targetIndices: Array<number> = [];
+  let patches = 0;
+  for (const event of events) {
+    if (event.kind === "cursor") continue;
+    if (event.kind !== "thread.patched" || event.location !== "active") return null;
+    patches += 1;
+    if (patches > maxSequentialActivePatches) return null;
+    if (!targetIds.includes(event.threadId)) {
+      targetIds.push(event.threadId);
+      targetIndices.push(-1);
+    }
+  }
+  if (patches === 0) return null;
+  const targetIdSet = new Set(targetIds);
+  let remaining = targetIds.length;
+  for (let i = 0; i < snapshot.threads.length && remaining > 0; i += 1) {
+    const id = snapshot.threads[i]!.id;
+    if (!targetIdSet.has(id)) continue;
+    const targetIndex = targetIds.indexOf(id);
+    if (targetIndices[targetIndex] === -1) {
+      targetIndices[targetIndex] = i;
+      remaining -= 1;
+    }
+  }
+  let sequence = snapshot.snapshotSequence;
+  let nextThreads: Array<OrchestrationV2ThreadShell> | undefined;
+  let changedPatches = 0;
+  let lastChangedIndex = -1;
+  const finish = () => {
+    // Match the single-event path's replacement record when exactly one patch changed rows.
+    if (nextThreads !== undefined && changedPatches === 1) {
+      let transitions = shellArrayReplacements.get(snapshot.threads);
+      if (transitions === undefined) {
+        transitions = new WeakMap();
+        shellArrayReplacements.set(snapshot.threads, transitions);
+      }
+      transitions.set(nextThreads, lastChangedIndex);
+    }
+    return sequence === snapshot.snapshotSequence && nextThreads === undefined
+      ? snapshot
+      : {
+          ...snapshot,
+          snapshotSequence: sequence,
+          threads: nextThreads ?? snapshot.threads,
+        };
+  };
+  for (const event of events) {
+    if (event.sequence <= sequence) continue;
+    if (event.kind === "cursor") {
+      sequence = event.sequence;
+      continue;
+    }
+    if (event.kind !== "thread.patched" || event.location !== "active") return null;
+    const index = targetIndices[targetIds.indexOf(event.threadId)]!;
+    if (index === -1) return { snapshot: finish(), missingPatchTarget: true };
+    const existing = nextThreads?.[index] ?? snapshot.threads[index]!;
+    const patched = applyShellStreamThreadPatch(existing, event.patch);
+    if (patched !== existing) {
+      nextThreads ??= snapshot.threads.slice();
+      nextThreads[index] = patched;
+      changedPatches += 1;
+      lastChangedIndex = index;
+    }
+    sequence = event.sequence;
+  }
+  return { snapshot: finish(), missingPatchTarget: false };
+}
+
 /** Apply ordered deltas and report if a patch arrived for a thread absent from the local snapshot. */
 export function applyShellStreamEventsWithStatus(
   snapshot: OrchestrationV2ShellSnapshot,
@@ -350,6 +429,8 @@ export function applyShellStreamEventsWithStatus(
     }
     return { snapshot: current, missingPatchTarget: false };
   }
+  const smallPatchBatch = applySmallActivePatchBatch(snapshot, events);
+  if (smallPatchBatch !== null) return smallPatchBatch;
   const projects = batchRows(snapshot.projects);
   const threads = batchRows(snapshot.threads);
   const archivedThreads = batchRows(snapshot.archivedThreads);
