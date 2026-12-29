@@ -517,6 +517,112 @@ export const messageHitsQuery = (
       ${projectIds === null ? sql`` : sql`AND threads.project_id IN (SELECT value FROM json_each(${projectIds}))`}
       AND threads.thread_id NOT IN (SELECT value FROM json_each(${excludedThreadIds}))
   `;
+  const messageFilters = sql`
+    -- Answers to an agent's question show inside its question card, where
+    -- neither find nor a jump can reach them.
+    messages.message_id NOT LIKE 'async-answer:%'
+    -- Nor can they reach a rolled-back turn, or a message of a stopped turn
+    -- that no shown item carries, such as a queued prompt that never ran.
+    AND NOT EXISTS (
+      SELECT 1 FROM orchestration_v2_projection_runs AS runs
+      WHERE runs.run_id = messages.run_id
+        AND (
+          runs.status = 'rolled_back'
+          OR (
+            runs.status = 'cancelled'
+            AND NOT EXISTS (
+              SELECT 1 FROM orchestration_v2_projection_turn_items AS items
+              -- Seeks migration 94's message index rather than reading every item of
+              -- the run; + drops the column's affinity, which would stop the seek.
+              WHERE items.thread_id = messages.thread_id
+                AND items.type IN ('user_message', 'assistant_message')
+                AND json_valid(items.payload_json)
+                AND json_extract(items.payload_json, '$.messageId') = +messages.message_id
+                AND items.run_id = runs.run_id
+                AND (
+                  json_extract(items.payload_json, '$.inputIntent') IS NOT 'queued_turn'
+                  OR json_extract(runs.payload_json, '$.startedAt') IS NOT NULL
+                )
+            )
+          )
+        )
+    )
+    -- SQLite normalizes each message once per filter, even when json_each has no rows.
+    ${
+      substrings === "[]"
+        ? sql``
+        : sql`
+          AND NOT EXISTS (
+            SELECT 1 FROM (SELECT ${unaccentedMessageSearchText(sql)} AS text) AS message,
+              json_each(${substrings}) AS substring
+            WHERE ${substringMiss}
+          )
+        `
+    }
+    ${
+      shortSpellings === "[]"
+        ? sql``
+        : sql`
+          AND NOT EXISTS (
+            SELECT 1 FROM (SELECT ${unaccentedMessageSearchText(sql)} AS text) AS message,
+              json_each(${shortSpellings}) AS token
+            WHERE NOT EXISTS (
+              SELECT 1 FROM json_each(token.value) AS spelling
+              WHERE instr(message.text, spelling.value) > 0
+            )
+          )
+        `
+    }
+  `;
+  if (indexMatch !== null && projectIds === null) {
+    // Unscoped indexed searches read each hit's message, thread, and project by key, then
+    // filter. The materialized eligible-thread plan scans every visible thread past 200 hits;
+    // scoped searches keep it because keyed project checks regressed common scoped terms.
+    return sql`
+      WITH fts_hits AS (
+        SELECT ${index}.rowid AS rowid
+        FROM ${index}
+        WHERE ${index} MATCH ${indexMatch}
+        ORDER BY ${index}.rowid DESC
+        -- A CJK pair is common, and the words beside it are only checked below: a limit
+        -- here would drop an older message holding all of them behind newer ones holding
+        -- only the pair. Pair hits are read until enough pass, at most every message
+        -- holding the pair.
+        ${cjkMatch === null ? sql`LIMIT ${MESSAGE_CANDIDATE_LIMIT}` : sql``}
+      )
+      SELECT
+        messages.message_id AS "messageId",
+        messages.thread_id AS "threadId",
+        threads.project_id AS "projectId",
+        messages.role AS source,
+        COALESCE(messages.search_text, json_extract(messages.payload_json, '$.text')) AS text,
+        messages.search_text IS NOT NULL AS "hasSearchText",
+        messages.created_at AS "messageCreatedAt"
+      FROM fts_hits
+      CROSS JOIN orchestration_v2_projection_messages AS messages
+        ON messages.rowid = fts_hits.rowid
+      CROSS JOIN orchestration_v2_projection_threads AS threads
+        ON threads.thread_id = messages.thread_id
+      CROSS JOIN projection_projects AS projects
+        ON projects.project_id = threads.project_id
+      -- Keep the run lookup and text filters behind the keyed thread, project, and
+      -- exclusion checks, so hidden or excluded hits leave before those lookups.
+      -- FTS triggers keep hidden threads out of the index, so the keyed path skips
+      -- re-parsing lineage JSON on every hit. It still checks thread columns,
+      -- deleted projects, and caller exclusions before the run and text filters.
+      WHERE CASE WHEN projects.deleted_at IS NULL
+          AND threads.deleted_at IS NULL
+          AND threads.archived_at IS NULL
+          AND threads.thread_id NOT IN (SELECT value FROM json_each(${excludedThreadIds}))
+          AND ${nonPlaceholderMessageCondition(sql)}
+          AND ${messageFilters}
+          THEN 1 ELSE 0 END
+      -- The index's own rowid, so FTS5 returns hits newest first and stops at
+      -- the limit; ordering by the messages table's rowid sorts every hit.
+      ORDER BY fts_hits.rowid DESC
+      LIMIT ${hitLimit}
+    `;
+  }
   // SQLite checks the join to eligible after every WHERE term, so with a project scope most
   // hits would pay for the run lookups and text checks below before eligible drops them.
   // Wrapped in a CASE on eligible's row, they run only after that probe; AND still short-circuits.
@@ -601,61 +707,7 @@ export const messageHitsQuery = (
             ${nonPlaceholderMessageCondition(sql)}
         `
     }
-      -- Answers to an agent's question show inside its question card, where
-      -- neither find nor a jump can reach them.
-      AND messages.message_id NOT LIKE 'async-answer:%'
-      -- Nor can they reach a rolled-back turn, or a message of a stopped turn
-      -- that no shown item carries, such as a queued prompt that never ran.
-      AND NOT EXISTS (
-        SELECT 1 FROM orchestration_v2_projection_runs AS runs
-        WHERE runs.run_id = messages.run_id
-          AND (
-            runs.status = 'rolled_back'
-            OR (
-              runs.status = 'cancelled'
-              AND NOT EXISTS (
-                SELECT 1 FROM orchestration_v2_projection_turn_items AS items
-                -- Seeks migration 94's message index rather than reading every item of
-                -- the run; + drops the column's affinity, which would stop the seek.
-                WHERE items.thread_id = messages.thread_id
-                  AND items.type IN ('user_message', 'assistant_message')
-                  AND json_valid(items.payload_json)
-                  AND json_extract(items.payload_json, '$.messageId') = +messages.message_id
-                  AND items.run_id = runs.run_id
-                  AND (
-                    json_extract(items.payload_json, '$.inputIntent') IS NOT 'queued_turn'
-                    OR json_extract(runs.payload_json, '$.startedAt') IS NOT NULL
-                  )
-              )
-            )
-          )
-      )
-      -- SQLite normalizes each message once per filter, even when json_each has no rows.
-      ${
-        substrings === "[]"
-          ? sql``
-          : sql`
-            AND NOT EXISTS (
-              SELECT 1 FROM (SELECT ${unaccentedMessageSearchText(sql)} AS text) AS message,
-                json_each(${substrings}) AS substring
-              WHERE ${substringMiss}
-            )
-          `
-      }
-      ${
-        shortSpellings === "[]"
-          ? sql``
-          : sql`
-            AND NOT EXISTS (
-              SELECT 1 FROM (SELECT ${unaccentedMessageSearchText(sql)} AS text) AS message,
-                json_each(${shortSpellings}) AS token
-              WHERE NOT EXISTS (
-                SELECT 1 FROM json_each(token.value) AS spelling
-                WHERE instr(message.text, spelling.value) > 0
-              )
-            )
-          `
-      }
+      AND ${messageFilters}
     ${deferToEligible ? sql`THEN 1 ELSE 0 END` : sql``}
     -- The index's own rowid, so FTS5 returns hits newest first and stops at
     -- the limit; ordering by the messages table's rowid sorts every hit.
