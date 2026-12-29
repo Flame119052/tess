@@ -164,6 +164,20 @@ it.effect.each(["sqlite"] as const)(
       );
       if (storage === "sqlite") {
         const sql = yield* SqlClient.SqlClient;
+        assert.isFalse(yield* store.hasRunInterruptRequest(threadId, runId));
+        yield* sql`INSERT INTO orchestration_v2_projection_turn_items
+          (turn_item_id, thread_id, run_id, ordinal, type, status, updated_at, payload_json)
+          VALUES ('stop', ${threadId}, ${runId}, 1, 'run_interrupt_request', 'completed', ${DateTime.formatIso(now)}, '{}')`;
+        assert.isTrue(yield* store.hasRunInterruptRequest(threadId, runId));
+        assert.isFalse(yield* store.hasRunInterruptRequest(otherId, runId));
+        assert.isFalse(yield* store.hasRunInterruptRequest(threadId, blocker.id));
+        yield* sql`UPDATE orchestration_v2_projection_turn_items SET status = 'cancelled'
+          WHERE turn_item_id = 'stop'`;
+        assert.isFalse(yield* store.hasRunInterruptRequest(threadId, runId));
+        assert.instanceOf(
+          yield* store.hasRunInterruptRequest(missing, runId).pipe(Effect.flip),
+          ProjectionStore.ProjectionStoreThreadNotFoundError,
+        );
         yield* sql`UPDATE orchestration_v2_projection_messages SET thread_id = ${otherId}
           WHERE message_id = ${messageId}`;
         assert.isUndefined(yield* store.getRunMessage(threadId, runId));
