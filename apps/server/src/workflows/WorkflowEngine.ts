@@ -918,13 +918,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
       // A step still running would race the cleanup: a machine deleted before it is made.
       yield* link.inFlight.settled(row.run_id);
       // The body may have run its own `onEnd` just as the run was cancelled: once is enough.
-      const steps = yield* store.steps(row.run_id);
-      if (
-        steps.some((step) => step.name === END_STEP && step.status === "completed") ||
-        !(yield* store.cancelStopReady(row.run_id))
-      ) {
-        return;
-      }
+      if (!(yield* store.cancelCleanupReady(row.run_id, END_STEP))) return;
       // The cancel's own try counts as the first. Tries the body made at its `onEnd`, before it
       // paused or while the cancel waited, are not this cleanup's.
       if (first) yield* store.stepTriesReset(row.run_id, END_STEP);
