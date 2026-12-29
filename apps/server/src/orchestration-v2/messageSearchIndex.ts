@@ -373,6 +373,7 @@ const dropMessageSearchTriggers = Effect.fn("MessageSearchIndex.dropTriggers")(f
   yield* sql`DROP TRIGGER IF EXISTS orchestration_v2_message_search_delete`;
   yield* sql`DROP TRIGGER IF EXISTS orchestration_v2_message_search_thread_exclude`;
   yield* sql`DROP TRIGGER IF EXISTS orchestration_v2_message_search_thread_include`;
+  yield* sql`DROP TRIGGER IF EXISTS orchestration_v2_message_search_thread_insert`;
 });
 
 export const createMessageSearchTriggers = Effect.fn("MessageSearchIndex.createTriggers")(
@@ -400,6 +401,7 @@ export const createMessageSearchTriggers = Effect.fn("MessageSearchIndex.createT
         AND (
           old.streaming IS NOT new.streaming
           OR old.role IS NOT new.role
+          OR old.thread_id IS NOT new.thread_id
           OR NOT (json_valid(old.payload_json) AND json_valid(new.payload_json))
           OR ${text("old")} IS NOT ${text("new")}
           OR json_extract(old.payload_json, '$.createdBy')
@@ -458,6 +460,27 @@ export const createMessageSearchTriggers = Effect.fn("MessageSearchIndex.createT
           AND json_extract(messages.payload_json, '$.text') IS NOT NULL;
       END
     `;
+    // A message can be written before its thread row exists; re-sync the thread's messages
+    // when the row arrives so hidden lineage cannot leave stale index entries behind.
+    yield* sql`
+      CREATE TRIGGER orchestration_v2_message_search_thread_insert
+      AFTER INSERT ON orchestration_v2_projection_threads
+      BEGIN
+        DELETE FROM orchestration_v2_message_search
+        WHERE rowid IN (
+          SELECT messages.rowid
+          FROM orchestration_v2_projection_messages AS messages
+          WHERE messages.thread_id = new.thread_id
+            AND messages.streaming = 0
+        );
+        INSERT INTO orchestration_v2_message_search (rowid, text)
+        SELECT messages.rowid, ${text("messages")}
+        FROM orchestration_v2_projection_messages AS messages
+        WHERE messages.thread_id = new.thread_id
+          AND ${indexedMessageCondition(sql, "messages")}
+          AND json_extract(messages.payload_json, '$.text') IS NOT NULL;
+      END
+    `;
   },
 );
 
@@ -475,6 +498,7 @@ export const createMessageCjkSearchTriggers = Effect.fn("MessageSearchIndex.crea
     yield* sql`DROP TRIGGER IF EXISTS orchestration_v2_message_cjk_search_delete`;
     yield* sql`DROP TRIGGER IF EXISTS orchestration_v2_message_cjk_search_thread_exclude`;
     yield* sql`DROP TRIGGER IF EXISTS orchestration_v2_message_cjk_search_thread_include`;
+    yield* sql`DROP TRIGGER IF EXISTS orchestration_v2_message_cjk_search_thread_insert`;
     yield* sql`
       CREATE TRIGGER orchestration_v2_message_cjk_search_insert
       AFTER INSERT ON orchestration_v2_projection_messages
@@ -492,6 +516,7 @@ export const createMessageCjkSearchTriggers = Effect.fn("MessageSearchIndex.crea
           old.cjk_bigrams IS NOT new.cjk_bigrams
           OR old.streaming IS NOT new.streaming
           OR old.role IS NOT new.role
+          OR old.thread_id IS NOT new.thread_id
           OR NOT (json_valid(old.payload_json) AND json_valid(new.payload_json))
           OR json_extract(old.payload_json, '$.createdBy')
             IS NOT json_extract(new.payload_json, '$.createdBy')
@@ -532,6 +557,25 @@ export const createMessageCjkSearchTriggers = Effect.fn("MessageSearchIndex.crea
       AFTER UPDATE OF deleted_at, archived_at, payload_json ON orchestration_v2_projection_threads
       WHEN (${sql.literal(excludedThreadSql("old"))})
         AND NOT (${sql.literal(excludedThreadSql("new"))})
+      BEGIN
+        DELETE FROM orchestration_v2_message_cjk_search
+        WHERE rowid IN (
+          SELECT messages.rowid
+          FROM orchestration_v2_projection_messages AS messages
+          WHERE messages.thread_id = new.thread_id
+            AND messages.cjk_bigrams IS NOT NULL
+        );
+        INSERT INTO orchestration_v2_message_cjk_search (rowid, text)
+        SELECT messages.rowid, messages.cjk_bigrams
+        FROM orchestration_v2_projection_messages AS messages
+        WHERE messages.thread_id = new.thread_id
+          AND messages.cjk_bigrams IS NOT NULL
+          AND ${indexedMessageCondition(sql, "messages")};
+      END
+    `;
+    yield* sql`
+      CREATE TRIGGER orchestration_v2_message_cjk_search_thread_insert
+      AFTER INSERT ON orchestration_v2_projection_threads
       BEGIN
         DELETE FROM orchestration_v2_message_cjk_search
         WHERE rowid IN (

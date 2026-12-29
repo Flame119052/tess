@@ -191,6 +191,58 @@ const message = (
   },
 });
 
+type HiddenLineageKind = "subagent" | "sideChat" | "workflowStep" | "delegated" | "departed";
+
+const hiddenLineage = (
+  threadId: ThreadId,
+  projectId: ProjectId,
+  parent: ThreadId,
+  kind: HiddenLineageKind,
+): OrchestrationV2DomainEvent => {
+  switch (kind) {
+    case "subagent":
+      return thread(threadId, projectId, { subagentOf: parent });
+    case "sideChat":
+      return thread(threadId, projectId, { sideChatOf: parent });
+    case "workflowStep":
+      return thread(threadId, projectId, { workflowStep: true });
+    case "delegated":
+      return thread(threadId, projectId, {
+        delegatedFrom: {
+          environmentId: EnvironmentId.make("env-origin"),
+          threadId: parent,
+          title: "Parent",
+        },
+      });
+    case "departed":
+      return thread(threadId, projectId, { departed: true });
+  }
+};
+
+const seedStaleMessageIndex = (sql: SqlClient.SqlClient, messageId: string) =>
+  Effect.gen(function* () {
+    const rows = yield* sql<{
+      readonly rowid: number;
+      readonly text: string;
+      readonly cjk: string | null;
+    }>`
+      SELECT rowid,
+        COALESCE(search_text, json_extract(payload_json, '$.text')) AS text,
+        cjk_bigrams AS cjk
+      FROM orchestration_v2_projection_messages
+      WHERE message_id = ${messageId}
+    `;
+    assert.lengthOf(rows, 1, `message ${messageId}`);
+    const row = rows[0];
+    if (row === undefined) return;
+    yield* sql`DELETE FROM orchestration_v2_message_search WHERE rowid = ${row.rowid}`;
+    yield* sql`INSERT INTO orchestration_v2_message_search (rowid, text) VALUES (${row.rowid}, ${row.text})`;
+    if (row.cjk !== null) {
+      yield* sql`DELETE FROM orchestration_v2_message_cjk_search WHERE rowid = ${row.rowid}`;
+      yield* sql`INSERT INTO orchestration_v2_message_cjk_search (rowid, text) VALUES (${row.rowid}, ${row.cjk})`;
+    }
+  });
+
 it.layer(layerTest)("ThreadSearch", (it) => {
   it.effect("reads the newest hits without sorting all of them", () =>
     Effect.gen(function* () {
@@ -519,6 +571,145 @@ it.layer(layerTest)("ThreadSearch", (it) => {
           (yield* search.searchThreads({ query: "pelican" })).matches.map((m) => m.threadId),
           [listed],
         );
+      }),
+  );
+
+  it.effect("keeps orphan messages with hidden lineage out of both message indexes", () =>
+    Effect.gen(function* () {
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const search = yield* ThreadSearch.ThreadSearch;
+      const sql = yield* SqlClient.SqlClient;
+      const project = ProjectId.make("project:orphan-lineage");
+      const parent = ThreadId.make("thread:orphan-lineage-parent");
+      yield* createProject(project);
+      yield* projections.apply(thread(parent, project));
+      const cases = [
+        ["subagent", "orphan-subagent", "orphansubagent", "部署"],
+        ["sideChat", "orphan-side-chat", "orphansidechat", "検索"],
+        ["workflowStep", "orphan-workflow", "orphanworkflow", "服务"],
+        ["delegated", "orphan-delegated", "orphandelegated", "环境"],
+        ["departed", "orphan-departed", "orphandeparted", "功能"],
+      ] as const;
+      const ids = (query: string) =>
+        search.search({ query }).pipe(Effect.map(({ matches }) => matches.map((m) => m.threadId)));
+      for (const [kind, id, term, cjk] of cases) {
+        const threadId = ThreadId.make(`thread:${id}`);
+        // An unsupported event order can store a message before its thread row exists.
+        yield* projections.apply(message(threadId, id, "user", `${term} ${cjk}`));
+        yield* projections.apply(hiddenLineage(threadId, project, parent, kind));
+        // The thread-insert trigger removes both index rows before stale ones are seeded.
+        const indexed = yield* sql<{ readonly trigram: number; readonly cjk: number }>`
+            SELECT
+              (SELECT count(*) FROM orchestration_v2_message_search
+                WHERE rowid = target.rowid) AS trigram,
+              (SELECT count(*) FROM orchestration_v2_message_cjk_search
+                WHERE rowid = target.rowid) AS cjk
+            FROM orchestration_v2_projection_messages AS target
+            WHERE target.message_id = ${id}
+          `;
+        assert.equal(indexed[0]?.trigram, 0, `${kind} trigram trigger`);
+        assert.equal(indexed[0]?.cjk, 0, `${kind} CJK trigger`);
+        // Older databases can also retain a stale index row for the hidden thread.
+        yield* seedStaleMessageIndex(sql, id);
+        assert.deepEqual(yield* ids(term), [], `${kind} trigram index`);
+        assert.deepEqual(yield* ids(cjk), [], `${kind} CJK index`);
+      }
+    }),
+  );
+
+  it.effect("follows lineage visibility transitions on both message indexes", () =>
+    Effect.gen(function* () {
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const search = yield* ThreadSearch.ThreadSearch;
+      const project = ProjectId.make("project:lineage-transitions");
+      const parent = ThreadId.make("thread:lineage-transitions-parent");
+      yield* createProject(project);
+      yield* projections.apply(thread(parent, project));
+      const cases = [
+        ["subagent", "transition-subagent", "transitionsubagent", "内存"],
+        ["sideChat", "transition-side-chat", "transitionsidechat", "缓存"],
+        ["workflowStep", "transition-workflow", "transitionworkflow", "网络"],
+        ["delegated", "transition-delegated", "transitiondelegated", "请求"],
+        ["departed", "transition-departed", "transitiondeparted", "响应"],
+      ] as const;
+      const ids = (query: string) =>
+        search.search({ query }).pipe(Effect.map(({ matches }) => matches.map((m) => m.threadId)));
+
+      for (const [kind, id, term, cjk] of cases) {
+        const threadId = ThreadId.make(`thread:${id}-visible-first`);
+        yield* projections.apply(thread(threadId, project));
+        yield* projections.apply(message(threadId, id, "user", `${term} ${cjk}`));
+        assert.deepEqual(yield* ids(term), [threadId], `${kind} trigram visible`);
+        assert.deepEqual(yield* ids(cjk), [threadId], `${kind} CJK visible`);
+        // Visible -> hidden removes the thread from both indexes.
+        yield* projections.apply(hiddenLineage(threadId, project, parent, kind));
+        assert.deepEqual(yield* ids(term), [], `${kind} trigram visible-to-hidden`);
+        assert.deepEqual(yield* ids(cjk), [], `${kind} CJK visible-to-hidden`);
+        // Hidden -> visible restores both indexes.
+        yield* projections.apply(thread(threadId, project));
+        assert.deepEqual(yield* ids(term), [threadId], `${kind} trigram hidden-to-visible`);
+        assert.deepEqual(yield* ids(cjk), [threadId], `${kind} CJK hidden-to-visible`);
+        // Hide again so the next pass can use the same search terms.
+        yield* projections.apply(hiddenLineage(threadId, project, parent, kind));
+      }
+
+      for (const [kind, id, term, cjk] of cases) {
+        const threadId = ThreadId.make(`thread:${id}-hidden-first`);
+        yield* projections.apply(hiddenLineage(threadId, project, parent, kind));
+        yield* projections.apply(message(threadId, `${id}-hidden`, "user", `${term} ${cjk}`));
+        assert.deepEqual(yield* ids(term), [], `${kind} trigram hidden-first`);
+        assert.deepEqual(yield* ids(cjk), [], `${kind} CJK hidden-first`);
+        yield* projections.apply(thread(threadId, project));
+        assert.deepEqual(yield* ids(term), [threadId], `${kind} trigram hidden-to-visible-first`);
+        assert.deepEqual(yield* ids(cjk), [threadId], `${kind} CJK hidden-to-visible-first`);
+      }
+    }),
+  );
+
+  it.effect(
+    "filters stale index rows and thread_id moves into hidden threads on both message indexes",
+    () =>
+      Effect.gen(function* () {
+        const projections = yield* ProjectionStore.ProjectionStoreV2;
+        const search = yield* ThreadSearch.ThreadSearch;
+        const sql = yield* SqlClient.SqlClient;
+        const project = ProjectId.make("project:stale-visibility");
+        const parent = ThreadId.make("thread:stale-visibility-parent");
+        const visible = ThreadId.make("thread:stale-visible");
+        const hidden = ThreadId.make("thread:stale-hidden");
+        yield* createProject(project);
+        yield* projections.apply(thread(parent, project));
+        yield* projections.apply(thread(visible, project));
+        yield* projections.apply(thread(hidden, project, { subagentOf: parent }));
+        const ids = (query: string) =>
+          search
+            .search({ query })
+            .pipe(Effect.map(({ matches }) => matches.map((m) => m.threadId)));
+
+        // A hidden thread's message can exist only in an older database's stale index,
+        // while a visible match must still be returned in order through the checked query.
+        yield* projections.apply(message(visible, "stale-visible", "user", "staleprobe 队列"));
+        yield* projections.apply(message(hidden, "stale-hidden", "user", "staleprobe 队列"));
+        yield* seedStaleMessageIndex(sql, "stale-hidden");
+        assert.deepEqual(yield* ids("staleprobe"), [visible], "stale trigram row");
+        assert.deepEqual(yield* ids("队列"), [visible], "stale CJK row");
+
+        // Only thread_id changes on this upsert; the indexed text and thread stay hidden.
+        yield* projections.apply(message(visible, "moved-message", "user", "moveprobe 检索"));
+        assert.deepEqual(yield* ids("moveprobe"), [visible]);
+        assert.deepEqual(yield* ids("检索"), [visible]);
+        yield* projections.apply(message(hidden, "moved-message", "user", "moveprobe 检索"));
+        yield* seedStaleMessageIndex(sql, "moved-message");
+        assert.deepEqual(yield* ids("moveprobe"), [], "moved trigram row");
+        assert.deepEqual(yield* ids("检索"), [], "moved CJK row");
+
+        // Moving a message from hidden to visible without text edits indexes it again.
+        yield* projections.apply(message(hidden, "unhidden-message", "user", "unhideprobe 编译"));
+        assert.deepEqual(yield* ids("unhideprobe"), []);
+        assert.deepEqual(yield* ids("编译"), []);
+        yield* projections.apply(message(visible, "unhidden-message", "user", "unhideprobe 编译"));
+        assert.deepEqual(yield* ids("unhideprobe"), [visible], "unhidden trigram row");
+        assert.deepEqual(yield* ids("编译"), [visible], "unhidden CJK row");
       }),
   );
 

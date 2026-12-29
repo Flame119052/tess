@@ -473,6 +473,12 @@ export const olderSettledTitleCandidatesQuery = (
 // Both paths narrow Latin tokens with Latin-1 and Extended-A/B/Additional accent variants.
 // Without an index that serves the query, scan the same eligible messages;
 // accented queries and non-Latin case can still miss: "fermée"/"fermee", "ОШИБКА"/"ошибка".
+/**
+ * The message-hit SQL. The unscoped indexed path normally re-checks lineage
+ * visibility in SQL; a caller that verifies its returned hit threads separately
+ * may skip that check for speed and fall back to the checked query if any hit
+ * thread is hidden.
+ */
 export const messageHitsQuery = (
   sql: SqlClient.SqlClient,
   {
@@ -484,6 +490,7 @@ export const messageHitsQuery = (
     projectIds,
     excludedThreadIds,
   }: typeof SearchRequest.Encoded,
+  options?: { readonly skipLineageCheck?: boolean },
 ) => {
   const index = sql.literal(
     cjkMatch === null ? "orchestration_v2_message_search" : "orchestration_v2_message_cjk_search",
@@ -609,13 +616,17 @@ export const messageHitsQuery = (
         ON projects.project_id = threads.project_id
       -- Keep the run lookup and text filters behind the keyed thread, project, and
       -- exclusion checks, so hidden or excluded hits leave before those lookups.
-      -- FTS triggers keep hidden threads out of the index, so the keyed path skips
-      -- re-parsing lineage JSON on every hit. It still checks thread columns,
-      -- deleted projects, and caller exclusions before the run and text filters.
+      -- FTS triggers aim to keep hidden threads out of the index, but older
+      -- databases can retain stale rows. Unless the caller verifies hit threads
+      -- separately, re-check lineage visibility here as a query-side fail-safe.
       WHERE CASE WHEN projects.deleted_at IS NULL
-          AND threads.deleted_at IS NULL
-          AND threads.archived_at IS NULL
           AND threads.thread_id NOT IN (SELECT value FROM json_each(${excludedThreadIds}))
+          ${
+            options?.skipLineageCheck === true
+              ? sql`AND threads.deleted_at IS NULL
+                AND threads.archived_at IS NULL`
+              : sql`AND ${searchableThreadCondition(sql, "threads")}`
+          }
           AND ${nonPlaceholderMessageCondition(sql)}
           AND ${messageFilters}
           THEN 1 ELSE 0 END
@@ -929,6 +940,25 @@ export const make = Effect.gen(function* () {
     execute: (request) => messageHitsQuery(sql, request),
   });
 
+  const fastSearchRows = SqlSchema.findAll({
+    Request: SearchRequest,
+    Result: SearchRow,
+    execute: (request) => messageHitsQuery(sql, request, { skipLineageCheck: true }),
+  });
+
+  // Parses each hit thread once instead of once per message hit; a count below
+  // the number of distinct hit threads sends the search to the checked query.
+  const visibleHitThreads = SqlSchema.findAll({
+    Request: Schema.Struct({ threadIds: TokenList }),
+    Result: Schema.Struct({ count: Schema.Number }),
+    execute: ({ threadIds }) => sql`
+      SELECT count(*) AS count
+      FROM orchestration_v2_projection_threads AS threads
+      WHERE threads.thread_id IN (SELECT value FROM json_each(${threadIds}))
+        AND ${searchableThreadCondition(sql, "threads")}
+    `,
+  });
+
   const threadOpens = SqlSchema.findAll({
     Request: Schema.Struct({ threadIds: TokenList }),
     Result: ThreadOpensRow,
@@ -1059,11 +1089,20 @@ export const make = Effect.gen(function* () {
           has("orchestration_v2_message_cjk_search"),
         );
         if (messageSearch === null) return [];
-        return yield* searchRows({
+        const request = {
           ...messageSearch,
           projectIds: input.projectIds,
           excludedThreadIds: [...(input.excludedThreadIds ?? [])],
-        });
+        };
+        const indexedUnscoped =
+          (messageSearch.match !== null || messageSearch.cjkMatch !== null) &&
+          input.projectIds === null;
+        if (!indexedUnscoped) return yield* searchRows(request);
+        const fast = yield* fastSearchRows(request);
+        const hitThreadIds = [...new Set(fast.map((row) => row.threadId))];
+        if (hitThreadIds.length === 0) return fast;
+        const visible = yield* visibleHitThreads({ threadIds: hitThreadIds });
+        return visible[0]?.count === hitThreadIds.length ? fast : yield* searchRows(request);
       }),
     );
     const best = new Map<ThreadId, Hit>();
