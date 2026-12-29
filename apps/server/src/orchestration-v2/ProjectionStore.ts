@@ -86,6 +86,7 @@ import { projectTurnItemForWire } from "./WireProjection.ts";
 import * as Digest from "effect/crypto/Digest";
 import * as Stream from "effect/Stream";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import * as NodeSqlite from "node:sqlite";
 import { HANDOFF_COMMAND_OUTPUT_CHARS } from "@t3tools/provider-core/server/handoffBudget";
 import { makeThreadFind } from "./ThreadFind.ts";
 import { isSlashCommandMessage } from "./ContextHandoffDelivery.ts";
@@ -14671,7 +14672,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
     }, Effect.mapError(shellSnapshotReadError));
 
     const listActiveShellIndex = Effect.fn("ProjectionStore.listActiveShellIndex")(function* () {
-      const rows = yield* sql<{
+      type Row = {
         readonly thread_id: string;
         readonly project_id: string;
         readonly relationship_to_parent: string | null;
@@ -14689,34 +14690,35 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         readonly snoozed_until: string | null;
         readonly may_be_live: number;
         readonly has_remote_tasks: number;
-      }>`
-        SELECT
-          t.thread_id,
-          t.project_id,
-          ${indexedField("$.lineage.relationshipToParent")} AS relationship_to_parent,
-          ${indexedField("$.lineage.parentThreadId")} AS parent_thread_id,
-          ${indexedField("$.lineage.rootThreadId")} AS root_thread_id,
-          ${indexedField("$.lineage.sideChat")} AS side_chat,
-          ${indexedField("$.lineage.workflowStep")} AS workflow_step,
-          ${indexedField("$.delegatedFrom.environmentId")} AS delegated_from_environment_id,
-          ${indexedField("$.delegatedFrom.threadId")} AS delegated_from_thread_id,
-          ${indexedField("$.delegatedFrom.title")} AS delegated_from_title,
-          ${indexedField("$.settledOverride")} AS settled_override,
-          ${indexedField("$.settledAt")} AS settled_at,
-          ${indexedField("$.pinnedAt")} AS pinned_at,
-          ${indexedField("$.pinOrderKey")} AS pin_order_key,
-          ${indexedField("$.snoozedUntil")} AS snoozed_until,
-          -- A superset of isLiveSubagentShell: the sources of its run status, pending request,
-          -- and pending background work. Each source is one list for the whole read, found
-          -- through its partial index, so finished threads cost no lookups.
-          (${mayBeLiveSql}) AS may_be_live,
-          -- One list for the whole read, from the partial index alone. Pinned: SQLite otherwise
-          -- picks child_thread_idx and parses every remote task's payload.
-          t.thread_id IN (
-            SELECT thread_id FROM orchestration_v2_projection_subagents
-              INDEXED BY orchestration_v2_projection_subagents_remote_idx
-            WHERE ${sql.literal(REMOTE_DELEGATED_TASK_CONDITION)}
-          ) AS has_remote_tasks
+      };
+      // Use the same column order for SELECT and array decoding to avoid positional drift.
+      const columns = Object.entries({
+        thread_id: sql`t.thread_id`,
+        project_id: sql`t.project_id`,
+        relationship_to_parent: indexedField("$.lineage.relationshipToParent"),
+        parent_thread_id: indexedField("$.lineage.parentThreadId"),
+        root_thread_id: indexedField("$.lineage.rootThreadId"),
+        side_chat: indexedField("$.lineage.sideChat"),
+        workflow_step: indexedField("$.lineage.workflowStep"),
+        delegated_from_environment_id: indexedField("$.delegatedFrom.environmentId"),
+        delegated_from_thread_id: indexedField("$.delegatedFrom.threadId"),
+        delegated_from_title: indexedField("$.delegatedFrom.title"),
+        settled_override: indexedField("$.settledOverride"),
+        settled_at: indexedField("$.settledAt"),
+        pinned_at: indexedField("$.pinnedAt"),
+        pin_order_key: indexedField("$.pinOrderKey"),
+        snoozed_until: indexedField("$.snoozedUntil"),
+        // A superset of isLiveSubagentShell. Each source uses its partial index once per read.
+        may_be_live: sql`(${mayBeLiveSql})`,
+        // Otherwise SQLite picks child_thread_idx and parses every remote task's payload.
+        has_remote_tasks: sql`t.thread_id IN (
+          SELECT thread_id FROM orchestration_v2_projection_subagents
+            INDEXED BY orchestration_v2_projection_subagents_remote_idx
+          WHERE ${sql.literal(REMOTE_DELEGATED_TASK_CONDITION)}
+        )`,
+      } satisfies Record<keyof Row, Statement.Fragment>);
+      const query = sql<Row>`
+        SELECT ${sql.csv(columns.map(([name, expression]) => sql`${expression} AS ${sql(name)}`))}
         -- Pinned: with ANALYZE stats SQLite may pick project_settled_idx and seek every row.
         FROM orchestration_v2_projection_threads t
           INDEXED BY orchestration_v2_projection_threads_active_shell_idx
@@ -14724,7 +14726,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           AND t.archived_at IS NULL
         ORDER BY t.updated_at ASC, t.thread_id ASC
       `;
-      return rows.map((row): ActiveShellIndexEntry => ({
+      const entry = (row: Row): ActiveShellIndexEntry => ({
         id: ThreadId.make(row.thread_id),
         projectId: ProjectId.make(row.project_id),
         lineage: shellIndexLineage(row),
@@ -14747,7 +14749,15 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         snoozedUntil: row.snoozed_until === null ? null : DateTime.makeUnsafe(row.snoozed_until),
         mayBeLive: row.may_be_live === 1,
         hasRemoteTasks: row.has_remote_tasks === 1,
-      }));
+      });
+      if (typeof NodeSqlite.StatementSync?.prototype.setReturnArrays !== "function") {
+        return (yield* query).map(entry);
+      }
+      return (yield* query.values).map((values) => {
+        const row: Record<string, unknown> = {};
+        for (let i = 0; i < columns.length; i++) row[columns[i]![0]] = values[i];
+        return entry(row as Row);
+      });
     }, Effect.mapError(shellSnapshotReadError));
 
     const listActiveThreadPage: ProjectionStoreV2Shape["listActiveThreadPage"] = Effect.fn(
