@@ -383,6 +383,7 @@ export const make: Effect.Effect<IssueTrackerApi, never, ForgejoCli.ForgejoCli> 
       path: string,
       before: CommentKey | undefined,
       viewer: string,
+      withReactions = true,
     ) =>
       readArray(target, operation, `${path}/comments`, ForgejoComment).pipe(
         Effect.flatMap((rows) => {
@@ -403,6 +404,12 @@ export const make: Effect.Effect<IssueTrackerApi, never, ForgejoCli.ForgejoCli> 
             oldest !== undefined && earlier.length > selected.length
               ? `${commentKey(oldest).at}.${oldest.id}`
               : null;
+          if (!withReactions) {
+            return Effect.succeed({
+              comments: selected.map(forgejoIssueComment),
+              nextCursor,
+            });
+          }
           return Effect.forEach(
             selected,
             (comment) =>
@@ -573,8 +580,9 @@ export const make: Effect.Effect<IssueTrackerApi, never, ForgejoCli.ForgejoCli> 
         };
       }),
 
-      getIssue: (input) =>
-        issueTarget("getIssue", input).pipe(
+      getIssue: (input) => {
+        const brief = input.brief === true;
+        return issueTarget("getIssue", input).pipe(
           Effect.flatMap(({ path }) =>
             Effect.all(
               [
@@ -588,7 +596,9 @@ export const make: Effect.Effect<IssueTrackerApi, never, ForgejoCli.ForgejoCli> 
                   `${path}/timeline`,
                   Schema.NullOr(ForgejoTimelineEntry),
                 ).pipe(Effect.map((rows) => rows.filter((row) => row !== null))),
-                readArray(input, "getIssue", `${path}/reactions`, ForgejoReaction),
+                brief
+                  ? Effect.succeed<ReadonlyArray<typeof ForgejoReaction.Type>>([])
+                  : readArray(input, "getIssue", `${path}/reactions`, ForgejoReaction),
               ],
               { concurrency: 3 },
             ),
@@ -602,6 +612,7 @@ export const make: Effect.Effect<IssueTrackerApi, never, ForgejoCli.ForgejoCli> 
                   issuePath(input.scope, issue.number),
                   undefined,
                   viewer,
+                  !brief,
                 ),
                 linkedPullRequests(input, timeline),
               ],
@@ -613,7 +624,7 @@ export const make: Effect.Effect<IssueTrackerApi, never, ForgejoCli.ForgejoCli> 
                 viewer,
                 viewerPermissions: permissions(repository, issue, viewer),
                 states: ISSUE_STATES,
-                reactions: forgejoReactions(reactions, viewer),
+                ...(brief ? {} : { reactions: forgejoReactions(reactions, viewer) }),
                 comments: conversation.comments,
                 commentsCursor: conversation.nextCursor,
                 events: timeline.flatMap((entry) => forgejoIssueEvent(entry) ?? []),
@@ -621,7 +632,8 @@ export const make: Effect.Effect<IssueTrackerApi, never, ForgejoCli.ForgejoCli> 
               })),
             ),
           ),
-        ),
+        );
+      },
 
       getComments: (input) => {
         const before = parseCommentsCursor(input.cursor);
