@@ -174,11 +174,42 @@ export function formatChatTimestampTooltip(
   return `${time}, ${day}${ordinalSuffix(day)} ${month} ${year}`;
 }
 
+const fullTimestampFormatterCache = new Map<
+  Exclude<TimestampFormat, "locale">,
+  Intl.DateTimeFormat
+>();
+
+function getFullTimestampFormatter(
+  timestampFormat: Exclude<TimestampFormat, "locale">,
+): Intl.DateTimeFormat {
+  let formatter = fullTimestampFormatterCache.get(timestampFormat);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat(timestampLocale, {
+      year: "numeric",
+      month: "numeric",
+      day: "numeric",
+      hour: "numeric",
+      minute: "numeric",
+      second: "numeric",
+      hour12: timestampFormat === "12-hour",
+      timeZone: "UTC",
+    });
+    fullTimestampFormatterCache.set(timestampFormat, formatter);
+  }
+  return formatter;
+}
+
 export function formatFullTimestamp(isoDate: string, timestampFormat: TimestampFormat): string {
-  return new Date(isoDate).toLocaleString(
-    timestampLocale,
-    timestampFormat === "locale" ? undefined : { hour12: timestampFormat === "12-hour" },
-  );
+  const date = new Date(isoDate);
+  if (timestampFormat === "locale") {
+    return date.toLocaleString(timestampLocale);
+  }
+  const wallClock = wallClockAsUtc(date);
+  // getTimezoneOffset rounds sub-minute offsets; invalid or extreme dates fail the shift.
+  if (Number.isNaN(wallClock.getTime()) || date.getSeconds() !== date.getUTCSeconds()) {
+    return date.toLocaleString(timestampLocale, { hour12: timestampFormat === "12-hour" });
+  }
+  return getFullTimestampFormatter(timestampFormat).format(wallClock);
 }
 
 export function formatShortTimestamp(
