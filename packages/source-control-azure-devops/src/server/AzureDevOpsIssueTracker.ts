@@ -778,7 +778,11 @@ export const make: Effect.Effect<
                       ]),
                     ),
                   ),
-                Effect.result(updates({ ...at, closed })),
+                Effect.result(
+                  input.brief === true
+                    ? Effect.succeed<IssueEvent[]>([])
+                    : updates({ ...at, closed }),
+                ),
               ],
               { concurrency: "unbounded" },
             );
