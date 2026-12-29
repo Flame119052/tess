@@ -286,6 +286,55 @@ it.layer(NodeServices.layer)("service preflight database", (it) => {
     }),
   );
 
+  it.effect("applies the deadline guard to a database at 182 pending migration 183", () =>
+    Effect.gen(function* () {
+      const databasePath = yield* makeDatabase();
+      const db = new NodeSqlite.DatabaseSync(databasePath);
+      const insert = db.prepare("INSERT INTO effect_sql_migrations VALUES (?, ?)");
+      for (const [id, name] of migrationManifest.filter(([id]) => id <= 182)) {
+        insert.run(id, name);
+      }
+      const preflight = (
+        options: {
+          readonly trial?: Parameters<typeof runServicePreflight>[0]["trial"];
+          readonly launcherProtocol?: number;
+        } = {},
+      ) =>
+        runServicePreflight({
+          databasePath,
+          launcherProtocol: options.launcherProtocol ?? SERVICE_LAUNCHER_PROTOCOL,
+          ...(options.trial === undefined ? {} : { trial: options.trial }),
+        });
+      const large = { ...noMemory, liveBytes: 64 * GiB };
+
+      const blocked = preflight({ trial: large });
+      expect(blocked.status).toBe("blocked");
+      if (blocked.status === "blocked") {
+        expect(blocked.reason).toContain("Upgrading this 64 GiB database");
+        expect(blocked.reason).toContain("`t3 update --yes`");
+      }
+      // A database that fits the prefetch cache keeps the large-database exemption.
+      expect(preflight({ trial: { ...large, cacheBytes: 72 * GiB } }).status).toBe("ready");
+      // A local update has no launcher trial deadline to miss.
+      expect(preflight().status).toBe("ready");
+      // Below the 32 GiB threshold migration 183 is still allowed.
+      expect(preflight({ trial: { ...noMemory, liveBytes: 30 * GiB } }).status).toBe("ready");
+      // Earlier launcher exceptions still block before the large-database check runs.
+      expect(
+        preflight({
+          launcherProtocol: 3,
+          trial: { ...noMemory, launcherVersion: "0.0.46-nightly.20261014.3093" },
+        }).status,
+      ).toBe("blocked");
+      expect(preflight({ trial: { ...noMemory, lastUpdate: timedOut } }).status).toBe("blocked");
+
+      // Recording 183 clears the pending-large-migration block.
+      insert.run(183, migrationManifest.find(([id]) => id === 183)![1]);
+      expect(preflight({ trial: large }).status).toBe("ready");
+      db.close();
+    }),
+  );
+
   it.effect("blocks a database that a newer build migrated", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -312,7 +361,8 @@ it.layer(NodeServices.layer)("service preflight database", (it) => {
         }).status,
       ).toBe("ready");
 
-      // Only migration 139 is too slow on a large database; the ones after it fit the deadline.
+      // Migration 183 rebuilds both message search indexes, so a large database at 182 is still
+      // blocked; databases that already recorded 183 or later have no pending deadline risk.
       const largeTrial = (latest: number) => {
         db.prepare("DELETE FROM effect_sql_migrations WHERE migration_id > ?").run(latest);
         return runServicePreflight({
