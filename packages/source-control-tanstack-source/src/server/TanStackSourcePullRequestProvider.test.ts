@@ -86,17 +86,8 @@ const RESPONSES: Record<string, unknown> = {
   "/user": { username: "alice" },
 };
 
-const api = TanStackSourceApi.TanStackSourceApi.of({
-  request: (input) =>
-    input.path in RESPONSES
-      ? Effect.succeed(JSON.stringify(RESPONSES[input.path]))
-      : Effect.die(`unexpected ${input.path}`),
-  response: () => Effect.die("unexpected response read"),
-});
-
-const provider = TanStackSourcePullRequestProvider.make.pipe(
+const withServices = TanStackSourcePullRequestProvider.make.pipe(
   Effect.provide(Digest.layerWebCrypto),
-  Effect.provideService(TanStackSourceApi.TanStackSourceApi, api),
   Effect.provideService(
     Credentials.TanStackSourceCredentials,
     Credentials.TanStackSourceCredentials.of({
@@ -110,6 +101,24 @@ const provider = TanStackSourcePullRequestProvider.make.pipe(
     HttpClient.make(() => Effect.die("unexpected http request")),
   ),
 );
+
+const makeProvider = (paths?: Array<string>) =>
+  withServices.pipe(
+    Effect.provideService(
+      TanStackSourceApi.TanStackSourceApi,
+      TanStackSourceApi.TanStackSourceApi.of({
+        request: (input) => {
+          paths?.push(input.path);
+          return input.path in RESPONSES
+            ? Effect.succeed(JSON.stringify(RESPONSES[input.path]))
+            : Effect.die(`unexpected ${input.path}`);
+        },
+        response: () => Effect.die("unexpected response read"),
+      }),
+    ),
+  );
+
+const provider = makeProvider();
 
 describe("TanStackSourcePullRequestProvider.getChangeRequest", () => {
   // A client without this host's definition percent-encodes the owner's `@`; stored links
@@ -134,6 +143,36 @@ describe("TanStackSourcePullRequestProvider.getChangeRequest", () => {
           [2, 7, 1],
         );
       }),
+  );
+});
+
+describe("TanStackSourcePullRequestProvider.getChangeRequestPreview", () => {
+  it.effect("reads a private preview from the pull request alone", () =>
+    Effect.gen(function* () {
+      const repository = "%40acme/web.private";
+      const requests: Array<string> = [];
+      const provider = yield* makeProvider(requests);
+      const preview = yield* (provider.getChangeRequestPreview ?? provider.getChangeRequest)({
+        host: HOST,
+        repository,
+        number: 42,
+        cwd: "/repo",
+      });
+      assert.deepStrictEqual(requests, ["/repos/acme/web/pulls/42"]);
+      assert.deepInclude(preview, {
+        number: 42,
+        title: "Fix the thing",
+        url: `https://${HOST}/@acme/web/pull/42`,
+        author: {
+          login: "bob",
+          name: null,
+          avatarUrl: `https://${HOST}/avatars/bob`,
+        },
+        state: "open",
+        isDraft: false,
+        createdAt: "1970-01-01T00:00:01.000Z",
+      });
+    }),
   );
 });
 
