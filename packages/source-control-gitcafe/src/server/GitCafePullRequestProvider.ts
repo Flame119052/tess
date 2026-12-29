@@ -1071,7 +1071,7 @@ export const make = Effect.gen(function* () {
         Effect.map((stack) => (stack === null ? null : Json.toStack(stack, input))),
       ),
     getChangeRequestActivity: Effect.fn("GitCafePullRequestProvider.getChangeRequestActivity")(
-      function* (input) {
+      function* (input, mode) {
         const pull = yield* readPull("getChangeRequestActivity", input);
         const path = yield* pullPath("getChangeRequestActivity", input);
         const operation = "getChangeRequestActivity";
@@ -1079,7 +1079,7 @@ export const make = Effect.gen(function* () {
           [
             readComments(operation, input),
             readPages(operation, input, `${path}/reviews`, Json.GitCafeReviews),
-            pull.headOid === null
+            pull.headOid === null || mode === "conversation"
               ? Effect.succeed({ items: [], next: null })
               : // A closed pull request whose branch is gone keeps its head, but git.cafe answers
                 // 404 for commits it no longer has; the conversation still stands without them.
