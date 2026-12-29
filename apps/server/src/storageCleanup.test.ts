@@ -469,6 +469,10 @@ const cleanupFixture = (
           Effect.sync(() => threads.find((thread) => thread.id === threadId) ?? null),
         findThread: (threadId: ThreadId) =>
           Effect.sync(() => threads.find((thread) => thread.id === threadId) ?? null),
+        findThreads: (threadIds: ReadonlyArray<ThreadId>) =>
+          Effect.sync(() =>
+            threadIds.map((threadId) => threads.find((thread) => thread.id === threadId) ?? null),
+          ),
       } as unknown as ProjectionStore.ProjectionStoreV2["Service"]),
       Effect.provideService(ThreadManagement.ThreadManagementService, {
         getShellSnapshot: (input?: { threadIds?: ReadonlyArray<ThreadId> }) =>

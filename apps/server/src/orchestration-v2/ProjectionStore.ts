@@ -1075,6 +1075,10 @@ export interface ProjectionStoreV2Shape {
   readonly findThread: (
     threadId: ThreadId,
   ) => Effect.Effect<OrchestrationV2AppThread | null, ProjectionStoreV2Error>;
+  /** Returns threads in request order, with null for each missing ID. */
+  readonly findThreads: (
+    threadIds: ReadonlyArray<ThreadId>,
+  ) => Effect.Effect<ReadonlyArray<OrchestrationV2AppThread | null>, ProjectionStoreV2Error>;
   readonly getLimitRecoveryCandidates: (options: {
     readonly threadId?: ThreadId;
     readonly includePendingResumes?: boolean;
@@ -9220,6 +9224,31 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       "ProjectionStore.findThread",
     )(selectThread);
 
+    const findThreads: ProjectionStoreV2Shape["findThreads"] = Effect.fn(
+      "ProjectionStore.findThreads",
+    )(function* (threadIds) {
+      const [firstThreadId] = threadIds;
+      if (firstThreadId === undefined) return [];
+      if (threadIds.length === 1) return [yield* selectThread(firstThreadId)];
+      const rows = yield* sql<ThreadPayloadRow & { readonly thread_id: string }>`
+        SELECT thread_id, payload_json, updated_at
+        FROM orchestration_v2_projection_threads
+        WHERE thread_id IN (SELECT value FROM json_each(${encodeIdList(threadIds)}))
+      `.pipe(
+        Effect.mapError(
+          (cause) => new ProjectionStoreReadError({ threadId: firstThreadId, cause }),
+        ),
+      );
+      const byId = new Map(rows.map((row) => [row.thread_id, row]));
+      return yield* Effect.forEach(threadIds, (threadId) => {
+        const row = byId.get(threadId);
+        if (row === undefined) return Effect.succeed(null);
+        return decodeThreadRow(row).pipe(
+          Effect.mapError((cause) => new ProjectionStoreReadError({ threadId, cause })),
+        );
+      });
+    });
+
     const hasProviderThread: ProjectionStoreV2Shape["hasProviderThread"] = Effect.fn(
       "ProjectionStore.hasProviderThread",
     )((threadId, providerThreadId) =>
@@ -15091,6 +15120,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       findGuestShareThreadId: readOnReader(findGuestShareThreadId),
       getThread: readOnReader(getThread),
       findThread: readOnReader(findThread),
+      findThreads: readOnReader(findThreads),
       getSettlementCandidates: readOnReader(getSettlementCandidates),
       getThreadsWithPullRequests: readOnReader(getThreadsWithPullRequests),
       getThreadTitles: readOnReader(getThreadTitles),
