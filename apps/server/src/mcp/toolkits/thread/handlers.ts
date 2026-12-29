@@ -71,11 +71,10 @@ const dispatch = Effect.fn("mcp.dispatchThreadCommand")(function* (
  * best effort: if the index cannot be read, the pin still lands, keyless.
  */
 const topOfPinnedRunKey = Effect.fn("mcp.topOfPinnedRunKey")(function* (
-  threads: Pick<ThreadManagement.ThreadManagementService["Service"], "listActiveShellIndex">,
+  threads: Pick<ThreadManagement.ThreadManagementService["Service"], "listActivePinOrderKeys">,
 ) {
-  const index = yield* threads.listActiveShellIndex().pipe(Effect.orElseSucceed(() => null));
-  if (index === null) return undefined;
-  const pinnedKeys = index.flatMap((entry) => (entry.pinnedAt == null ? [] : [entry.pinOrderKey]));
+  const pinnedKeys = yield* threads.listActivePinOrderKeys().pipe(Effect.orElseSucceed(() => null));
+  if (pinnedKeys === null) return undefined;
   return topOfPinnedRunOrderKey(pinnedKeys) ?? undefined;
 });
 
