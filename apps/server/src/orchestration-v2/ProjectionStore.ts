@@ -13008,22 +13008,26 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
               return yield* new ProjectionStoreThreadNotFoundError({ threadId });
             const detachedPrompt = yield* readDetachedPrompt(threadId, projection, options);
             // Pending requests outlive their turn's window; clients read their prompt from the card.
-            const retainedIds = new Set(projection.turnItems.map((item) => item.id));
-            const pendingCards = (yield* decodeRows(
-              decodeTurnItemPayload,
-              threadId,
-            )(
-              yield* sql<PayloadRow>`
-                SELECT item.payload_json
-                FROM orchestration_v2_projection_runtime_requests AS request
-                CROSS JOIN orchestration_v2_projection_turn_items AS item
-                  ON item.node_id = request.node_id
-                  AND item.type IN ('approval_request', 'user_input_request')
-                  AND json_extract(item.payload_json, '$.requestId') = request.runtime_request_id
-                WHERE request.thread_id = ${threadId} AND request.status = 'pending'
-                  AND item.thread_id = ${threadId}
-              `,
-            )).filter((item) => !retainedIds.has(item.id));
+            // The window includes every pending request, even when its card is outside the window.
+            let pendingCards: ReadonlyArray<OrchestrationV2TurnItem> = [];
+            if (projection.runtimeRequests.length > 0) {
+              const retainedIds = new Set(projection.turnItems.map((item) => item.id));
+              pendingCards = (yield* decodeRows(
+                decodeTurnItemPayload,
+                threadId,
+              )(
+                yield* sql<PayloadRow>`
+                  SELECT item.payload_json
+                  FROM orchestration_v2_projection_runtime_requests AS request
+                  CROSS JOIN orchestration_v2_projection_turn_items AS item
+                    ON item.node_id = request.node_id
+                    AND item.type IN ('approval_request', 'user_input_request')
+                    AND json_extract(item.payload_json, '$.requestId') = request.runtime_request_id
+                  WHERE request.thread_id = ${threadId} AND request.status = 'pending'
+                    AND item.thread_id = ${threadId}
+                `,
+              )).filter((item) => !retainedIds.has(item.id));
+            }
             const windowProjection =
               pendingCards.length === 0
                 ? projection
