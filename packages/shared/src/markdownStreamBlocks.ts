@@ -290,6 +290,10 @@ function scanMarkdownBlocks(text: string, base: StreamBlockCheckpoint | null): S
       if (closer === "close") displayMath = false;
       // With math off the same text renders as Markdown, so its document-wide syntax still counts.
       if (headingNeedsWholeDocument(line, mayUnderline)) return null;
+      if (UNCLOSED_HTML_PATTERN.test(line)) {
+        if (UNCLOSED_HTML_PATTERN.test(stripCodeSpans(line))) return null;
+        paragraphHasHtml = true;
+      }
       if (INSIGHT_OPEN_PATTERN.test(line)) return null;
       if (FENCE_PATTERN.test(line)) return null;
       afterContentLine = !BLANK_LINE_PATTERN.test(line);
