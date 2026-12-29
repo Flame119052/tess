@@ -12147,6 +12147,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     command: Extract<OrchestrationV2Command, { readonly type: "message.dispatch" }>,
     events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
     answeredRunId?: RunId,
+    knownThread?: OrchestrationV2AppThread,
   ) {
     if (!mayStartSubagentFollowup(command)) return;
     const pending = yield* Ref.get(events);
@@ -12165,7 +12166,13 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         (event.type === "run-attempt.created" && event.payload.runId === message.runId),
     );
     if (!startsAttempt) return;
-    const child = yield* projectionStore.getThread(command.threadId);
+    // Subagent follow-ups need a fresh title; root lineage is immutable.
+    const child =
+      knownThread !== undefined &&
+      (knownThread.lineage.relationshipToParent !== "subagent" ||
+        knownThread.lineage.parentThreadId === null)
+        ? knownThread
+        : yield* projectionStore.getThread(command.threadId);
     const parentThreadId = child.lineage.parentThreadId;
     // Any thread's send, a sibling's included, is work the parent waits on; a run the child
     // queues for itself continues its current task instead.
@@ -19526,7 +19533,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
                 context: { version: 1 as const, records: [], guest: guestSend.guest },
               };
         cancelUnsettledEffects = yield* dispatchMessage(dispatched, events, effects);
-        yield* recordSubagentFollowup(dispatched, events).pipe(mapDispatchError(command));
+        yield* recordSubagentFollowup(dispatched, events, undefined, thread).pipe(
+          mapDispatchError(command),
+        );
         break;
       }
       case "notification.delivery.accept":

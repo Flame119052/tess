@@ -2815,6 +2815,8 @@ it.effect("records a new thread and delegates work without reading the parent's 
     );
 
     // A person's follow-up to the finished child binds a new task to the parent's running run.
+    const childTitle = (yield* projections.getThread(childThreadId)).title;
+    const followUpStatementsStart = statements.length;
     yield* orchestrator
       .dispatch({
         type: "message.dispatch",
@@ -2828,19 +2830,32 @@ it.effect("records a new thread and delegates work without reading the parent's 
         creationSource: "web",
       })
       .pipe(Effect.withSpan("test.followUp"), recordStatements);
+    const followUpThreadReads = statements
+      .slice(followUpStatementsStart)
+      .map(([query]) => query.replace(/\s+/g, " ").trim())
+      .filter(
+        (query) =>
+          query.startsWith("SELECT payload_json, updated_at") &&
+          query.endsWith("FROM orchestration_v2_projection_threads WHERE thread_id = ?"),
+      );
+    assert.lengthOf(followUpThreadReads, 3);
     const followedUp = yield* projections.getThreadRecords(parentThreadId, [
       "subagents",
       "turnItems",
     ]);
     const followUp = followedUp.subagents.find((candidate) => candidate.id !== task.id);
+    const followUpTurnItem = followedUp.turnItems.find(
+      (item) => item.type === "subagent" && item.subagentId === followUp?.id,
+    );
     assert.deepEqual(
       [
         followUp?.runId,
-        followedUp.turnItems.find(
-          (item) => item.type === "subagent" && item.subagentId === followUp?.id,
-        )?.providerTurnId,
+        followUp?.childThreadId,
+        followUp?.title,
+        followUpTurnItem?.providerTurnId,
+        followUpTurnItem?.title,
       ],
-      [parentRun.id, providerTurnId],
+      [parentRun.id, childThreadId, childTitle, providerTurnId, childTitle],
     );
 
     // SQLite VM steps must stay flat as parent history grows. Exclude the counts that number
@@ -5242,5 +5257,52 @@ it.effect("a wake reads a delegated child's history only to join an open follow-
     });
     assert.equal((yield* send("joins-owner", "wake")).delegatedTaskId, first.delegatedTaskId);
     assert.lengthOf(yield* tasks, 4);
+  }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect("a root-thread send reuses the guard's read for the follow-up check", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const threadId = ThreadId.make("thread:guard-thread-reuse");
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make("create-guard-thread-reuse"),
+      threadId,
+      projectId: ProjectId.make("project:guard-thread-reuse"),
+      title: "Guard thread reuse",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      createdBy: "user",
+      creationSource: "web",
+    });
+    const threadReads: Array<string> = [];
+    const observe: Statement.Transformer = (statement) => {
+      const [query] = statement.compile();
+      const normalized = query.replace(/\s+/g, " ").trim();
+      if (
+        normalized.startsWith("SELECT payload_json, updated_at") &&
+        normalized.endsWith("FROM orchestration_v2_projection_threads WHERE thread_id = ?")
+      ) {
+        threadReads.push(normalized);
+      }
+      return Effect.succeed(statement);
+    };
+    yield* orchestrator
+      .dispatch({
+        type: "message.dispatch",
+        commandId: CommandId.make("send-guard-thread-reuse"),
+        threadId,
+        messageId: MessageId.make("message:guard-thread-reuse"),
+        text: "Do the work",
+        attachments: [],
+        dispatchMode: { type: "start_immediately" },
+        createdBy: "user",
+        creationSource: "web",
+      })
+      .pipe(Effect.provideService(Statement.CurrentTransformer, observe));
+    assert.lengthOf(threadReads, 2);
   }).pipe(Effect.provide(layerTest)),
 );
