@@ -15456,3 +15456,56 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       }),
   );
 });
+
+it.effect("empty record reads avoid a transaction and retain reader routing", () =>
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    const now = yield* DateTime.now;
+    const threadId = ThreadId.make("thread:empty-record-read");
+    yield* store.apply(
+      threadCreatedEvent(
+        "event:empty-record-read:thread-created",
+        makeThread(threadId, now, { title: "Empty record read" }),
+      ),
+    );
+    const direct = traceSqlStatements();
+    const records = yield* store
+      .getThreadRecords(threadId, [])
+      .pipe(Effect.withTracer(direct.tracer));
+    assert.equal(records.thread.id, threadId);
+    assert.equal(direct.statements.length, 1);
+    assert.deepEqual(direct.queryTransactions, [null]);
+    const routing = traceSqlRouting();
+    yield* store.getThreadRecords(threadId, []).pipe(routing.trace);
+    assert.deepEqual([...new Set(routing.queries.map((row) => row.connection))], ["reader"]);
+    const runsTrace = traceSqlStatements();
+    yield* store.getThreadRecords(threadId, ["runs"]).pipe(Effect.withTracer(runsTrace.tracer));
+    assert.isAbove(runsTrace.statements.length, 0);
+    assert.isTrue(runsTrace.queryTransactions.every((tx) => tx !== null));
+    const filterTrace = traceSqlStatements();
+    yield* store.getThreadRecords(threadId, [], {}).pipe(Effect.withTracer(filterTrace.tracer));
+    assert.isNotNull(filterTrace.queryTransactions[0]);
+    const missing = yield* store
+      .getThreadRecords(ThreadId.make("thread:missing"), [])
+      .pipe(Effect.flip);
+    assert.equal(missing._tag, "ProjectionStoreThreadNotFoundError");
+    yield* sql.withTransaction(
+      Effect.gen(function* () {
+        yield* sql`UPDATE orchestration_v2_projection_threads SET payload_json = json_set(payload_json, '$.title', 'Uncommitted') WHERE thread_id = ${threadId}`;
+        const uncommitted = yield* store.getThreadRecords(threadId, []);
+        assert.equal(uncommitted.thread.title, "Uncommitted");
+      }),
+    );
+    yield* sql`UPDATE orchestration_v2_projection_threads SET payload_json = '{}' WHERE thread_id = ${threadId}`;
+    const malformed = yield* store.getThreadRecords(threadId, []).pipe(Effect.flip);
+    assert.equal(malformed._tag, "ProjectionStoreReadError");
+  }).pipe(
+    Effect.provide(
+      ProjectionStore.layer.pipe(
+        Layer.provide(NodeCrypto.layerDigest),
+        Layer.provideMerge(layerReaderDatabase),
+      ),
+    ),
+  ),
+);

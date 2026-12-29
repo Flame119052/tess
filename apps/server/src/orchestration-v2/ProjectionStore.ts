@@ -10644,8 +10644,12 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       threadId,
       fields,
       filter,
-    ) =>
-      sql.withTransaction(readCanonicalProjection(threadId, undefined, fields, filter)).pipe(
+    ) => {
+      const read = readCanonicalProjection(threadId, undefined, fields, filter);
+      // Empty fields with no filter reads only the thread row: one SELECT needs no transaction.
+      const records =
+        fields.length === 0 && filter === undefined ? read : sql.withTransaction(read);
+      return records.pipe(
         Effect.map(
           (projection) =>
             Object.fromEntries([
@@ -10655,6 +10659,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         ),
         Effect.mapError(controlReadError(threadId)),
       );
+    };
 
     const getRunProviderRecords: ProjectionStoreV2Shape["getRunProviderRecords"] = Effect.fn(
       "ProjectionStore.getRunProviderRecords",
