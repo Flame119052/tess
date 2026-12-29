@@ -243,7 +243,7 @@ it.layer(layerTest)("ThreadSearch", (it) => {
     }),
   );
 
-  it.effect("filters scoped hits before run and item lookups", () =>
+  it.effect("reads only the scoped projects' threads through the project index", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
       for (const [match, cjkMatch] of [
@@ -254,30 +254,38 @@ it.layer(layerTest)("ThreadSearch", (it) => {
           readonly detail: string;
         }>`EXPLAIN QUERY PLAN ${ThreadSearch.messageHitsQuery(sql, { match, cjkMatch, substrings: "[]", shortSpellings: "[]", hitLimit: 2000, projectIds: '["project"]', excludedThreadIds: "[]" })}`;
         const details = plan.map((row) => row.detail);
-        assert.isFalse(
-          details.some((detail) => detail.includes("TEMP B-TREE")),
+        assert.isTrue(
+          details.some((detail) =>
+            detail.includes("orchestration_v2_projection_threads_project_settled_idx"),
+          ),
           details.join("\n"),
         );
+        // The few-hit branch must seek by thread ID even with a project filter.
         assert.isTrue(
           details.some(
             (detail) => detail.startsWith("SEARCH threads ") && detail.includes("thread_id=?"),
           ),
           details.join("\n"),
         );
-        const threadLookup = details.findIndex((detail) => detail.startsWith("SEARCH threads "));
-        const projectLookup = details.findIndex((detail) => detail.startsWith("SEARCH projects "));
-        const runsLookup = details.findIndex((detail) => detail.startsWith("SEARCH runs"));
-        assert.isAtLeast(projectLookup, 0, details.join("\n"));
-        assert.isAtLeast(runsLookup, 0, details.join("\n"));
-        // Scoped hits leave on the keyed thread and project checks before run and item lookups.
-        assert.isBelow(threadLookup, runsLookup, details.join("\n"));
-        assert.isBelow(projectLookup, runsLookup, details.join("\n"));
         assert.isFalse(
-          details.some(
-            (detail) =>
-              detail.includes("SCAN orchestration_v2_projection_threads") ||
-              detail.includes("MATERIALIZE"),
-          ),
+          details.some((detail) => detail.includes("TEMP B-TREE")),
+          details.join("\n"),
+        );
+        // Scoped indexed searches keep the probe and eligible-thread materialization.
+        assert.isTrue(
+          details.some((detail) => detail.includes("MATERIALIZE eligible")),
+          details.join("\n"),
+        );
+        assert.isTrue(
+          details.some((detail) => detail.includes("MATERIALIZE few_hits")),
+          details.join("\n"),
+        );
+        // Hits outside the scope must leave before the run and item lookups, not after.
+        const eligibleLookup = details.findIndex((detail) => detail.startsWith("SEARCH eligible"));
+        assert.isAtLeast(eligibleLookup, 0, details.join("\n"));
+        assert.isBelow(
+          eligibleLookup,
+          details.findIndex((detail) => detail.startsWith("SEARCH runs")),
           details.join("\n"),
         );
       }
@@ -613,6 +621,9 @@ it.layer(layerTest)("ThreadSearch filters before it ranks", (it) => {
           thread(titled, project, { title: "Pastprobe title" }),
           message(titled, "titled-visible", "user", "pastprobe in the titled thread"),
           thread(other, otherProject, { title: "Other unrelated" }),
+          ...Array.from({ length: 250 }, (_, index) =>
+            message(other, `other-${index}`, "assistant", "pastprobe in another project"),
+          ),
           message(other, "other-visible", "user", "pastprobe in another project"),
         ],
         projections.apply,
