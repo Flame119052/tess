@@ -10060,20 +10060,22 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         )
         .pipe(Effect.mapError(controlReadError(threadId)));
 
-    const getRun: ProjectionStoreV2Shape["getRun"] = (threadId, runId) =>
-      sql
-        .withTransaction(
-          Effect.gen(function* () {
-            yield* requireThread(threadId);
-            const rows = yield* sql<PayloadRow>`
-          SELECT payload_json FROM orchestration_v2_projection_runs
-          WHERE run_id = ${runId} AND thread_id = ${threadId}`;
-            return rows[0] === undefined
-              ? undefined
-              : yield* decodeRunPayload(rows[0].payload_json);
-          }),
-        )
-        .pipe(Effect.mapError(controlReadError(threadId)));
+    const getRun: ProjectionStoreV2Shape["getRun"] = Effect.fn("ProjectionStore.getRun")(
+      function* (threadId, runId) {
+        const [row] = yield* sql<{
+          readonly run_id: string | null;
+          readonly payload_json: string | null;
+        }>`
+          SELECT run.run_id, run.payload_json
+          FROM orchestration_v2_projection_threads AS thread
+          LEFT JOIN orchestration_v2_projection_runs AS run
+            ON run.run_id = ${runId} AND run.thread_id = thread.thread_id
+          WHERE thread.thread_id = ${threadId}`;
+        if (row === undefined) return yield* new ProjectionStoreThreadNotFoundError({ threadId });
+        return row.run_id === null ? undefined : yield* decodeRunPayload(row.payload_json);
+      },
+      (effect, threadId, _runId) => effect.pipe(Effect.mapError(controlReadError(threadId))),
+    );
 
     const hasRunForDelegatedTask: ProjectionStoreV2Shape["hasRunForDelegatedTask"] = (
       threadId,
