@@ -4263,11 +4263,31 @@ it.effect("a fork's bounded snapshot pages into an inherited turn longer than a 
     yield* created(forkId, true);
     yield* completedTurn(forkId, RunId.make("run:fork-long-turn:fork"), 20);
 
-    const full = yield* store.getThreadSnapshot(forkId);
-    const window = yield* store.getThreadSnapshotWindow(forkId, {
-      rowLimit: THREAD_HISTORY_SNAPSHOT_ROW_LIMIT,
-      userTurnLimit: THREAD_HISTORY_PAGE_POLICY.maxUserTurns,
-    });
+    // Reading the inherited turns must not pick up the parent's newer sequence.
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`
+      INSERT INTO orchestration_events (
+        sequence, event_id, aggregate_kind, stream_id, stream_version, event_type,
+        occurred_at, actor_kind, payload_json, metadata_json, application_event_version
+      ) VALUES
+        (11, 'event:fork', 'thread', ${forkId}, 1, 'thread.created', ${DateTime.formatIso(at)}, 'user', '{}', '{}', 2),
+        (12, 'event:parent', 'thread', ${parentId}, 1, 'thread.updated', ${DateTime.formatIso(at)}, 'user', '{}', '{}', 2)
+    `;
+    const { statements, tracer } = traceSqlStatements();
+    const full = yield* store.getThreadSnapshot(forkId).pipe(Effect.withTracer(tracer));
+    const window = yield* store
+      .getThreadSnapshotWindow(forkId, {
+        rowLimit: THREAD_HISTORY_SNAPSHOT_ROW_LIMIT,
+        userTurnLimit: THREAD_HISTORY_PAGE_POLICY.maxUserTurns,
+      })
+      .pipe(Effect.withTracer(tracer));
+    assert.equal(full.snapshotSequence, 11);
+    assert.equal(window.snapshotSequence, 11);
+    const sequenceReads = statements.filter((query) => query.includes("MAX(sequence)"));
+    assert.lengthOf(sequenceReads, 2);
+    for (const query of sequenceReads) {
+      assert.include(query, "FROM orchestration_v2_projection_threads");
+    }
     const bounded = buildBoundedThreadProjection(window);
     assert.isTrue(bounded.hasMoreHistory);
 
