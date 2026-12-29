@@ -121,8 +121,11 @@ it.effect.each(["sqlite"] as const)(
         assert.equal((yield* Effect.exit(store.getThreadProjection(threadId)))._tag, "Failure");
       }
       assert.deepEqual(yield* store.getRunMessage(threadId, runId), message);
+      assert.deepEqual(yield* store.getRun(threadId, runId), run);
+      assert.isUndefined(yield* store.getRun(threadId, RunId.make("missing-run")));
       assert.isTrue(yield* store.canStartQueuedRun(threadId));
       yield* putRun({ ...run, queueHeld: true });
+      assert.deepEqual(yield* store.getRun(threadId, runId), { ...run, queueHeld: true });
       assert.isFalse(yield* store.canStartQueuedRun(threadId));
       yield* putRun(run);
       const blocker = { ...run, id: RunId.make("blocker"), ordinal: 2 };
@@ -134,6 +137,7 @@ it.effect.each(["sqlite"] as const)(
       assert.isTrue(yield* store.canStartQueuedRun(threadId));
       for (const barrier of ["archivedAt", "deletedAt"] as const) {
         yield* putThread({ ...thread, [barrier]: now });
+        assert.deepEqual(yield* store.getRun(threadId, runId), run);
         assert.isFalse(yield* store.canStartQueuedRun(threadId));
       }
       yield* putThread(thread);
@@ -142,6 +146,7 @@ it.effect.each(["sqlite"] as const)(
       const otherId = ThreadId.make("thread:other");
       yield* putThread({ ...thread, id: otherId });
       assert.isUndefined(yield* store.getRunMessage(otherId, runId));
+      assert.isUndefined(yield* store.getRun(otherId, runId));
       assert.isUndefined(yield* store.getRunMessage(threadId, RunId.make("missing-run")));
       const missing = ThreadId.make("missing-thread");
       assert.instanceOf(
@@ -152,5 +157,19 @@ it.effect.each(["sqlite"] as const)(
         yield* store.getRunMessage(missing, runId).pipe(Effect.flip),
         ProjectionStore.ProjectionStoreThreadNotFoundError,
       );
+      assert.instanceOf(
+        yield* store.getRun(missing, runId).pipe(Effect.flip),
+        ProjectionStore.ProjectionStoreThreadNotFoundError,
+      );
+      if (storage === "sqlite") {
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`UPDATE orchestration_v2_projection_runs SET payload_json = '{broken'
+          WHERE run_id = ${runId}`;
+        assert.instanceOf(
+          yield* store.getRun(threadId, runId).pipe(Effect.flip),
+          ProjectionStore.ProjectionStoreReadError,
+        );
+        assert.isUndefined(yield* store.getRun(otherId, runId));
+      }
     }).pipe(Effect.provide(layerDatabase)),
 );
