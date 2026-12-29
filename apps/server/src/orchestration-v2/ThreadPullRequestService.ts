@@ -246,9 +246,11 @@ export const make = Effect.gen(function* () {
       request.threadId === null
         ? undefined
         : snapshotThreads.find((thread) => thread.id === request.threadId);
-    // A thread without a branch can still link pull requests from its tracked folders.
+    const hasBranchWork = (thread: (typeof snapshotThreads)[number]) =>
+      thread.archivedAt === null && (thread.branch !== null || thread.branchPullRequest != null);
+    // Only a targeted refresh can link tracked folders on a thread without a branch.
     const projectShells =
-      request.threadId === null
+      request.threadId === null && snapshotThreads.some(hasBranchWork)
         ? yield* projectStore.listShells()
         : requested?.archivedAt === null
           ? yield* projectStore.listShells({ projectIds: [requested.projectId] })
@@ -272,11 +274,10 @@ export const make = Effect.gen(function* () {
     const threads = snapshotThreads.filter(
       (thread) =>
         request.repositoriesOnly !== true &&
-        thread.archivedAt === null &&
+        hasBranchWork(thread) &&
         ((thread.settledOverride !== "settled" && thread.settledAt === null) ||
           request.threadId !== null ||
-          pendingBackfill.has(thread.id)) &&
-        (thread.branch !== null || thread.branchPullRequest != null),
+          pendingBackfill.has(thread.id)),
     );
     // Threads whose worktree is gone fall back to the project root, so they share its lookup.
     // A worktree folder can outlive its .git, and git there fails with not_a_repository.
