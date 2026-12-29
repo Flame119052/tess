@@ -1727,6 +1727,12 @@ it.effect("command reads narrow records and prompts without compaction", () =>
       opened.projection.providerTurns.map((turn) => turn.ordinal),
       15,
     );
+    assert.isEmpty(opened.projection.runtimeRequests);
+    assert.isFalse(
+      opening.some(([query]) =>
+        query.includes("FROM orchestration_v2_projection_runtime_requests AS request"),
+      ),
+    );
 
     const path = "file:/turn-planning-steps?vfs=memdb";
     using copy = new NodeSqlite.DatabaseSync(path);
