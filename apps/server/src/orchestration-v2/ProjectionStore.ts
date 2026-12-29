@@ -12762,13 +12762,51 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       };
     });
 
+    const isTimelineMessage = ({ item }: TimelineIndexRow) =>
+      item.type === "user_message" ||
+      item.type === "assistant_message" ||
+      item.type === "proposed_plan";
+
+    const readIndexedTimelinePage = (
+      visible: ReadonlyArray<TimelineIndexRow>,
+      options: ProjectionTimelinePageOptions,
+    ) => {
+      const after = options.afterPosition ?? -1;
+      const before = Math.min(options.beforePosition ?? visible.length, visible.length);
+      const backwards = options.beforePosition !== undefined;
+      const step = backwards ? -1 : 1;
+      const seek = (start: number, direction: 1 | -1) => {
+        for (let i = start; i >= 0 && i < visible.length; i += direction) {
+          if (options.view === "activity" || isTimelineMessage(visible[i]!)) return i;
+        }
+        return undefined;
+      };
+
+      const page: Array<TimelineIndexRow & { position: number }> = [];
+      let position = seek(backwards ? before - 1 : after + 1, step);
+      while (position !== undefined && position > after && page.length < options.limit) {
+        page.push({ ...visible[position]!, position });
+        position = seek(position + step, step);
+      }
+      if (backwards) page.reverse();
+      // The next match beyond either cursor still counts for the flags on an empty page.
+      return {
+        page,
+        totalItems: visible.length,
+        hasEarlier: backwards
+          ? position !== undefined
+          : seek(Math.min(after, visible.length - 1), -1) !== undefined,
+        hasMore: backwards ? seek(before, 1) !== undefined : position !== undefined,
+      };
+    };
+
     const getTimelinePage: ProjectionStoreV2Shape["getTimelinePage"] = (threadId, options) =>
       sql
         .withTransaction(
           Effect.gen(function* () {
             // With crossed bounds or a zero-size backward page the two flags use different cursors.
             const { afterPosition = -1, beforePosition } = options;
-            const local =
+            const canPageByPosition =
               options.attachmentId === undefined &&
               Number.isSafeInteger(options.limit) &&
               options.limit >= 0 &&
@@ -12778,11 +12816,13 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 (options.limit > 0 &&
                   beforePosition > afterPosition &&
                   (beforePosition === Number.POSITIVE_INFINITY ||
-                    Number.isSafeInteger(beforePosition))))
-                ? yield* openLocalTimeline(threadId)
-                : null;
+                    Number.isSafeInteger(beforePosition))));
+            const local = canPageByPosition ? yield* openLocalTimeline(threadId) : null;
             const whole = Effect.gen(function* () {
               const index = yield* readSnapshotTimelineIndex(threadId, false);
+              if (canPageByPosition && options.itemId === undefined) {
+                return readIndexedTimelinePage(index.visible, options);
+              }
               const attachmentOwners =
                 options.attachmentId === undefined
                   ? undefined
@@ -12801,8 +12841,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 .map((row, position) => ({ ...row, position }))
                 .filter((row) =>
                   options.itemId === undefined
-                    ? options.view === "activity" ||
-                      ["user_message", "assistant_message", "proposed_plan"].includes(row.item.type)
+                    ? options.view === "activity" || isTimelineMessage(row)
                     : row.sourceItemId === options.itemId,
                 )
                 .filter(
