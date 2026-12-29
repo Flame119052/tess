@@ -1230,6 +1230,14 @@ export const make = Effect.gen(function* () {
     // The message slots are for threads the titles miss: a weaker title match
     // found again by its messages would push out a better one.
     const shown = new Set(titleRanked.map(({ item }) => item.base.id));
+    const maxMessageSlots = Math.floor(limit / 5);
+    // Keep malformed queries on the existing FTS error path.
+    if (
+      !input.query.includes("\0") &&
+      (shown.size === titleById.size || (maxMessageSlots === 0 && titleHits.length === limit))
+    ) {
+      return { matches: titleHits };
+    }
     const { matches } = yield* searchMessages({
       query: input.query,
       limit: 50,
@@ -1245,7 +1253,7 @@ export const make = Effect.gen(function* () {
       }));
     // Titles come first, but a fifth of the slots stay for message matches,
     // as the palette keeps its "In messages" section.
-    const messageSlots = Math.min(messageHits.length, Math.floor(limit / 5));
+    const messageSlots = Math.min(messageHits.length, maxMessageSlots);
     return {
       matches: [...titleHits.slice(0, limit - messageSlots), ...messageHits].slice(0, limit),
     };

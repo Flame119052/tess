@@ -1173,11 +1173,13 @@ it.layer(layerTest)("ThreadSearch.searchThreads", (it) => {
           [messageOnly, "user"],
         ],
       );
-      // With one slot, an exact title keeps it.
+      // With one slot, an exact title keeps it without reading the message index.
+      const titlesOnly = traceSqlRouting();
+      const single = yield* titlesOnly.trace(
+        search.searchThreads({ query: "auth", projectId: project, limit: 1 }),
+      );
       assert.deepEqual(
-        (yield* search.searchThreads({ query: "auth", projectId: project, limit: 1 })).matches.map(
-          (match) => match.threadId,
-        ),
+        single.matches.map((match) => match.threadId),
         [wordStart],
       );
       // Exact matching finds nothing, so one typo is forgiven.
@@ -1197,7 +1199,15 @@ it.layer(layerTest)("ThreadSearch.searchThreads", (it) => {
       yield* projections.apply(thread(midWord, project, { title: "Fix redirect loop" }));
       assert.deepEqual(yield* titleIds("auth", project), [wordStart, messageOnly]);
       yield* sql`UPDATE projection_projects SET title = 'Kestrel' WHERE project_id = ${project}`;
-      assert.sameMembers(yield* titleIds("kestrel", project), [wordStart, midWord, messageOnly]);
+      // Every candidate now matches the project title, leaving no messages to search.
+      assert.sameMembers(yield* titlesOnly.trace(titleIds("kestrel", project)), [
+        wordStart,
+        midWord,
+        messageOnly,
+      ]);
+      assert.isFalse(
+        titlesOnly.queries.some(({ query }) => query.includes("orchestration_v2_message_search")),
+      );
       yield* projections.apply(thread(wordStart, project, { archivedAt: at(5) }));
       assert.deepEqual(yield* titleIds("auth", project), [messageOnly]);
       assert.include(yield* titleIds("auth"), elsewhere);
