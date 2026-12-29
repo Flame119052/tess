@@ -209,13 +209,24 @@ it.layer(layerTest)("ThreadSearch", (it) => {
             plan.map((row) => row.detail).join("\n"),
           );
           if (match !== null || cjkMatch !== null) {
-            // Once for the hits, once for the threads of a search with few hits.
+            const details = plan.map((row) => row.detail);
+            // One keyed message lookup per index hit, with no probe or eligible materialization.
             assert.lengthOf(
               plan.filter((row) =>
                 row.detail.startsWith("SEARCH messages USING INTEGER PRIMARY KEY"),
               ),
-              2,
-              plan.map((row) => row.detail).join("\n"),
+              1,
+              details.join("\n"),
+            );
+            assert.isFalse(
+              details.some(
+                (detail) => detail.includes("MATERIALIZE") || detail.includes("few_hits"),
+              ),
+              details.join("\n"),
+            );
+            assert.isFalse(
+              details.some((detail) => detail.includes("SCAN orchestration_v2_projection_threads")),
+              details.join("\n"),
             );
           }
           // A cancelled run can hold tens of thousands of items; scanning them per hit took 50 s.
@@ -232,7 +243,7 @@ it.layer(layerTest)("ThreadSearch", (it) => {
     }),
   );
 
-  it.effect("reads only the scoped projects' threads through the project index", () =>
+  it.effect("filters scoped hits before run and item lookups", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
       for (const [match, cjkMatch] of [
@@ -243,46 +254,62 @@ it.layer(layerTest)("ThreadSearch", (it) => {
           readonly detail: string;
         }>`EXPLAIN QUERY PLAN ${ThreadSearch.messageHitsQuery(sql, { match, cjkMatch, substrings: "[]", shortSpellings: "[]", hitLimit: 2000, projectIds: '["project"]', excludedThreadIds: "[]" })}`;
         const details = plan.map((row) => row.detail);
-        assert.isTrue(
-          details.some((detail) =>
-            detail.includes("orchestration_v2_projection_threads_project_settled_idx"),
-          ),
+        assert.isFalse(
+          details.some((detail) => detail.includes("TEMP B-TREE")),
           details.join("\n"),
         );
-        // The few-hit branch must seek by thread ID even with a project filter.
         assert.isTrue(
           details.some(
             (detail) => detail.startsWith("SEARCH threads ") && detail.includes("thread_id=?"),
           ),
           details.join("\n"),
         );
+        const threadLookup = details.findIndex((detail) => detail.startsWith("SEARCH threads "));
+        const projectLookup = details.findIndex((detail) => detail.startsWith("SEARCH projects "));
+        const runsLookup = details.findIndex((detail) => detail.startsWith("SEARCH runs"));
+        assert.isAtLeast(projectLookup, 0, details.join("\n"));
+        assert.isAtLeast(runsLookup, 0, details.join("\n"));
+        // Scoped hits leave on the keyed thread and project checks before run and item lookups.
+        assert.isBelow(threadLookup, runsLookup, details.join("\n"));
+        assert.isBelow(projectLookup, runsLookup, details.join("\n"));
         assert.isFalse(
-          details.some((detail) => detail.includes("TEMP B-TREE")),
-          details.join("\n"),
-        );
-        // Hits outside the scope must leave before the run and item lookups, not after.
-        const eligibleLookup = details.findIndex((detail) => detail.startsWith("SEARCH eligible"));
-        assert.isAtLeast(eligibleLookup, 0, details.join("\n"));
-        assert.isBelow(
-          eligibleLookup,
-          details.findIndex((detail) => detail.startsWith("SEARCH runs")),
+          details.some(
+            (detail) =>
+              detail.includes("SCAN orchestration_v2_projection_threads") ||
+              detail.includes("MATERIALIZE"),
+          ),
           details.join("\n"),
         );
       }
     }),
   );
 
-  it.effect("reads unscoped eligible threads through the active shell index", () =>
+  it.effect("looks up unscoped hit threads and projects by key without scanning threads", () =>
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
       const plan = yield* sql<{
         readonly detail: string;
       }>`EXPLAIN QUERY PLAN ${ThreadSearch.messageHitsQuery(sql, { match: '"needle"', cjkMatch: null, substrings: "[]", shortSpellings: "[]", hitLimit: 2000, projectIds: null, excludedThreadIds: "[]" })}`;
+      const details = plan.map((row) => row.detail);
       assert.isTrue(
-        plan.some((row) =>
-          row.detail.includes("orchestration_v2_projection_threads_active_shell_idx"),
+        details.some(
+          (detail) => detail.startsWith("SEARCH threads ") && detail.includes("thread_id=?"),
         ),
-        plan.map((row) => row.detail).join("\n"),
+        details.join("\n"),
+      );
+      assert.isTrue(
+        details.some(
+          (detail) => detail.startsWith("SEARCH projects ") && detail.includes("project_id=?"),
+        ),
+        details.join("\n"),
+      );
+      assert.isFalse(
+        details.some(
+          (detail) =>
+            detail.includes("SCAN orchestration_v2_projection_threads") ||
+            detail.includes("MATERIALIZE"),
+        ),
+        details.join("\n"),
       );
 
       // Older settled title search must reject rows on indexed settled and lineage columns
@@ -560,6 +587,55 @@ it.layer(layerTest)("ThreadSearch filters before it ranks", (it) => {
         search.search({ query }).pipe(Effect.map(({ matches }) => matches.map((m) => m.threadId)));
       assert.deepEqual(yield* threadIds("needle"), [parent]);
       assert.deepEqual(yield* threadIds("pnpm 12"), [parent]);
+    }),
+  );
+
+  it.effect("finds a visible match behind more than 200 newer hidden or out-of-scope hits", () =>
+    Effect.gen(function* () {
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const search = yield* ThreadSearch.ThreadSearch;
+      const project = ProjectId.make("project:past-probe");
+      const otherProject = ProjectId.make("project:past-probe-other");
+      const parent = ThreadId.make("thread:past-probe-parent");
+      const titled = ThreadId.make("thread:past-probe-titled");
+      const hidden = ThreadId.make("thread:past-probe-hidden");
+      const other = ThreadId.make("thread:past-probe-other");
+      yield* createProject(project);
+      yield* createProject(otherProject);
+      yield* Effect.forEach(
+        [
+          thread(parent, project, { title: "Unrelated visible" }),
+          message(parent, "parent-visible", "user", "pastprobe in the visible thread"),
+          thread(hidden, project, { subagentOf: parent }),
+          ...Array.from({ length: 250 }, (_, index) =>
+            message(hidden, `hidden-${index}`, "assistant", "pastprobe in a hidden thread"),
+          ),
+          thread(titled, project, { title: "Pastprobe title" }),
+          message(titled, "titled-visible", "user", "pastprobe in the titled thread"),
+          thread(other, otherProject, { title: "Other unrelated" }),
+          message(other, "other-visible", "user", "pastprobe in another project"),
+        ],
+        projections.apply,
+        { discard: true },
+      );
+
+      const ids = (query: string, projectIds?: ReadonlyArray<ProjectId>) =>
+        search
+          .search({ query, ...(projectIds === undefined ? {} : { projectIds }) })
+          .pipe(Effect.map(({ matches }) => matches.map((match) => match.threadId)));
+      assert.sameMembers(yield* ids("pastprobe"), [parent, titled, other]);
+      assert.sameMembers(yield* ids("pastprobe", [project]), [parent, titled]);
+      assert.deepEqual(yield* ids("pastprobe", [otherProject]), [other]);
+      // Threads already shown as title matches stay out of the message hits.
+      assert.deepEqual(
+        (yield* search.searchThreads({ query: "pastprobe", projectId: project })).matches.map(
+          (match) => [match.threadId, match.source],
+        ),
+        [
+          [titled, "title"],
+          [parent, "user"],
+        ],
+      );
     }),
   );
 
