@@ -406,8 +406,8 @@ export class WorkflowStore extends Context.Service<
       stopped: ReadonlyArray<RunningThread>,
       closeAgentSteps: boolean,
     ) => Effect.Effect<void>;
-    /** Whether cleanup can start after giving recorded turns a chance to stop. */
-    readonly cancelStopReady: (runId: string) => Effect.Effect<boolean>;
+    /** Whether a cancelled run's cleanup still needs a try and can start now. */
+    readonly cancelCleanupReady: (runId: string, step: string) => Effect.Effect<boolean>;
     /** Cancelled runs of `tags` whose `onEnd` has not completed and may still be tried, with its tries. */
     readonly runsToEnd: (
       step: string,
@@ -1501,13 +1501,18 @@ export const make = Effect.gen(function* () {
           );
       },
     ),
-    cancelStopReady: Effect.fn("WorkflowStore.cancelStopReady")(function* (runId) {
+    cancelCleanupReady: Effect.fn("WorkflowStore.cancelCleanupReady")(function* (runId, step) {
       const rows = yield* sql`
-        SELECT 1 WHERE EXISTS (
-          SELECT 1 FROM workflow_marks WHERE run_id = ${runId} AND name = ${CANCEL_STOP_PASS}
-        ) OR NOT EXISTS (
+        SELECT 1 WHERE NOT EXISTS (
           SELECT 1 FROM workflow_steps
-          WHERE run_id = ${runId} AND kind = 'agent' AND status = 'running'
+          WHERE run_id = ${runId} AND name = ${step} AND status = 'completed'
+        ) AND (
+          EXISTS (
+            SELECT 1 FROM workflow_marks WHERE run_id = ${runId} AND name = ${CANCEL_STOP_PASS}
+          ) OR NOT EXISTS (
+            SELECT 1 FROM workflow_steps
+            WHERE run_id = ${runId} AND kind = 'agent' AND status = 'running'
+          )
         )
       `.pipe(Effect.orDie);
       return rows.length > 0;
