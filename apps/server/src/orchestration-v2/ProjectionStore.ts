@@ -1421,6 +1421,8 @@ type ProjectionWindow = Omit<
   readonly historyAnchor?: { readonly threadId: ThreadId; readonly itemId: TurnItemId } | undefined;
 };
 
+type SnapshotSequenceCapture = { value: number };
+
 export class ProjectionStoreV2 extends Context.Service<ProjectionStoreV2, ProjectionStoreV2Shape>()(
   "t3/orchestration-v2/ProjectionStore/ProjectionStoreV2",
 ) {}
@@ -5761,14 +5763,28 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         window?: ProjectionWindow,
         fields?: ReadonlyArray<ProjectionRecordField>,
         filter?: ProjectionRecordFilter,
+        snapshotSequence?: SnapshotSequenceCapture,
       ) {
         const threadRows = yield* sql<
-          ThreadPayloadRow & { readonly fork_source_run_id?: RunId | null }
+          ThreadPayloadRow & {
+            readonly fork_source_run_id?: RunId | null;
+            readonly snapshot_sequence?: number | null;
+          }
         >`
           SELECT payload_json, updated_at${
             filter?.forkSource === undefined
               ? sql``
               : sql`, (${forkSourceRunId(threadId, filter.forkSource.point)}) AS fork_source_run_id`
+          }${
+            snapshotSequence === undefined
+              ? sql``
+              : sql`, (
+                  SELECT MAX(sequence)
+                  FROM orchestration_events
+                  WHERE application_event_version = 2
+                    AND aggregate_kind = 'thread'
+                    AND stream_id = ${threadId}
+                ) AS snapshot_sequence`
           }
           FROM orchestration_v2_projection_threads
           WHERE thread_id = ${threadId}
@@ -5777,6 +5793,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         const threadRow = threadRows[0];
         if (!threadRow) {
           return yield* new ProjectionStoreThreadNotFoundError({ threadId });
+        }
+        if (snapshotSequence !== undefined) {
+          snapshotSequence.value = threadRow.snapshot_sequence ?? 0;
         }
         const recentRuns =
           window === undefined && filter?.recentCommandRuns !== undefined
@@ -7269,7 +7288,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         } satisfies OrchestrationV2ThreadProjection;
         return projection;
       },
-      (effect, threadId, _window?, _fields?, _filter?) =>
+      (effect, threadId, _window?, _fields?, _filter?, _snapshotSequence?) =>
         effect.pipe(
           Effect.mapError((cause) =>
             isProjectionStoreThreadNotFoundError(cause)
@@ -7286,6 +7305,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       threadId: ThreadId,
       seenThreadIds: ReadonlySet<ThreadId>,
       window?: ProjectionWindow,
+      snapshotSequence?: SnapshotSequenceCapture,
     ) => Effect.Effect<OrchestrationV2ThreadProjection, ProjectionStoreV2Error> = Effect.fn(
       "ProjectionStore.readProjection",
     )(
@@ -7293,6 +7313,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         threadId: ThreadId,
         seenThreadIds: ReadonlySet<ThreadId>,
         window?: ProjectionWindow,
+        snapshotSequence?: SnapshotSequenceCapture,
       ) {
         const localWindow =
           window?.suppressLocal === true ||
@@ -7305,6 +7326,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           window !== undefined && seenThreadIds.size > 0
             ? ["runs", "attempts", "turnItems"]
             : undefined,
+          undefined,
+          snapshotSequence,
         );
         const forkedFrom = inheritedRunFork(projection.thread);
         if (forkedFrom === null || seenThreadIds.has(forkedFrom.threadId)) {
@@ -7491,7 +7514,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
           }),
         };
       },
-      (effect, threadId, _seenThreadIds, _window?) =>
+      (effect, threadId, _seenThreadIds, _window?, _snapshotSequence?) =>
         effect.pipe(
           Effect.mapError((cause) =>
             isProjectionStoreThreadNotFoundError(cause) || isProjectionStoreReadError(cause)
@@ -10679,24 +10702,27 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         sql.withTransaction(effect).pipe(Effect.mapError(controlReadError(threadId))),
     );
 
+    const readSnapshotProjection = Effect.fnUntraced(function* (
+      threadId: ThreadId,
+      window?: ProjectionWindow,
+    ) {
+      // Only the root read captures the sequence. Fork ancestors have their own event streams.
+      const sequence = { value: 0 };
+      const projection = yield* readProjection(threadId, new Set(), window, sequence);
+      // Deletion keeps the rows for surviving forks; a client reads the thread as gone.
+      if (projection.thread.deletedAt !== null)
+        return yield* new ProjectionStoreThreadNotFoundError({ threadId });
+      return { projection, snapshotSequence: sequence.value };
+    });
+
     const getThreadSnapshot: ProjectionStoreV2Shape["getThreadSnapshot"] = (threadId) =>
       sql
         .withTransaction(
           Effect.gen(function* () {
-            const projection = yield* getThreadProjection(threadId);
-            // Deletion keeps the rows for surviving forks; a client reads the thread as gone.
-            if (projection.thread.deletedAt !== null)
-              return yield* new ProjectionStoreThreadNotFoundError({ threadId });
-            const rows = yield* sql<{ readonly snapshot_sequence: number | null }>`
-            SELECT MAX(sequence) AS snapshot_sequence
-            FROM orchestration_events
-            WHERE application_event_version = 2
-              AND aggregate_kind = 'thread'
-              AND stream_id = ${threadId}
-          `;
+            const { projection, snapshotSequence } = yield* readSnapshotProjection(threadId);
             return {
               schemaVersion: ORCHESTRATION_V2_PROJECTION_SCHEMA_VERSION,
-              snapshotSequence: rows[0]?.snapshot_sequence ?? 0,
+              snapshotSequence,
               projection,
             };
           }),
@@ -12994,7 +13020,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                       `).map((row) => ThreadId.make(row.thread_id))[0] ??
                       threadId,
                   };
-            const projection = yield* readProjection(threadId, new Set(), {
+            const { projection, snapshotSequence } = yield* readSnapshotProjection(threadId, {
               rowLimit: options.rowLimit,
               userTurnLimit: options.userTurnLimit,
               deferWork: options.deferWork,
@@ -13004,8 +13030,6 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 : {}),
               ...(historyAnchor === undefined ? {} : { historyAnchor }),
             });
-            if (projection.thread.deletedAt !== null)
-              return yield* new ProjectionStoreThreadNotFoundError({ threadId });
             const detachedPrompt = yield* readDetachedPrompt(threadId, projection, options);
             // Pending requests outlive their turn's window; clients read their prompt from the card.
             // The window includes every pending request, even when its card is outside the window.
@@ -13038,16 +13062,9 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                         left.ordinal - right.ordinal || left.id.localeCompare(right.id),
                     ),
                   };
-            const rows = yield* sql<{ readonly snapshot_sequence: number | null }>`
-              SELECT MAX(sequence) AS snapshot_sequence
-              FROM orchestration_events
-              WHERE application_event_version = 2
-                AND aggregate_kind = 'thread'
-                AND stream_id = ${threadId}
-            `;
             return {
               schemaVersion: ORCHESTRATION_V2_PROJECTION_SCHEMA_VERSION,
-              snapshotSequence: rows[0]?.snapshot_sequence ?? 0,
+              snapshotSequence,
               projection: windowProjection,
               ...(detachedPrompt === undefined ? {} : { detachedPrompt }),
             };
