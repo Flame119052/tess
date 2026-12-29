@@ -9960,23 +9960,29 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         )
         .pipe(Effect.mapError(controlReadError(threadId)));
 
-    const getRunMessage: ProjectionStoreV2Shape["getRunMessage"] = (threadId, runId) =>
-      sql
-        .withTransaction(
-          Effect.gen(function* () {
-            yield* requireThread(threadId);
-            const rows = yield* sql<PayloadRow>`
-          SELECT message.payload_json FROM orchestration_v2_projection_messages AS message
-          JOIN orchestration_v2_projection_runs AS run
-            ON message.message_id = json_extract(run.payload_json, '$.userMessageId')
-          WHERE run.thread_id = ${threadId} AND run.run_id = ${runId}
-            AND message.thread_id = ${threadId}`;
-            return rows[0] === undefined
-              ? undefined
-              : yield* decodeMessagePayload(rows[0].payload_json);
-          }),
-        )
-        .pipe(Effect.mapError(controlReadError(threadId)));
+    const getRunMessage: ProjectionStoreV2Shape["getRunMessage"] = Effect.fn(
+      "ProjectionStore.getRunMessage",
+    )(
+      function* (threadId, runId) {
+        const [row] = yield* sql<{ readonly payload_json: string | null }>`
+          SELECT (
+            SELECT message.payload_json
+            FROM orchestration_v2_projection_messages AS message
+            JOIN orchestration_v2_projection_runs AS run
+              ON message.message_id = json_extract(run.payload_json, '$.userMessageId')
+            WHERE run.thread_id = thread.thread_id
+              AND run.run_id = ${runId}
+              AND message.thread_id = thread.thread_id
+          ) AS payload_json
+          FROM orchestration_v2_projection_threads AS thread
+          WHERE thread.thread_id = ${threadId}`;
+        if (row === undefined) return yield* new ProjectionStoreThreadNotFoundError({ threadId });
+        return row.payload_json === null
+          ? undefined
+          : yield* decodeMessagePayload(row.payload_json);
+      },
+      (effect, threadId, _runId) => effect.pipe(Effect.mapError(controlReadError(threadId))),
+    );
 
     const getDelegatedChildControls: ProjectionStoreV2Shape["getDelegatedChildControls"] = (
       threadId,

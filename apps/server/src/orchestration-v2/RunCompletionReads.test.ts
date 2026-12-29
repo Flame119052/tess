@@ -138,6 +138,7 @@ it.effect.each(["sqlite"] as const)(
       for (const barrier of ["archivedAt", "deletedAt"] as const) {
         yield* putThread({ ...thread, [barrier]: now });
         assert.deepEqual(yield* store.getRun(threadId, runId), run);
+        assert.deepEqual(yield* store.getRunMessage(threadId, runId), message);
         assert.isFalse(yield* store.canStartQueuedRun(threadId));
       }
       yield* putThread(thread);
@@ -163,6 +164,16 @@ it.effect.each(["sqlite"] as const)(
       );
       if (storage === "sqlite") {
         const sql = yield* SqlClient.SqlClient;
+        yield* sql`UPDATE orchestration_v2_projection_messages SET thread_id = ${otherId}
+          WHERE message_id = ${messageId}`;
+        assert.isUndefined(yield* store.getRunMessage(threadId, runId));
+        assert.isUndefined(yield* store.getRunMessage(otherId, runId));
+        yield* sql`UPDATE orchestration_v2_projection_messages SET thread_id = ${threadId}, payload_json = '{broken'
+          WHERE message_id = ${messageId}`;
+        assert.instanceOf(
+          yield* store.getRunMessage(threadId, runId).pipe(Effect.flip),
+          ProjectionStore.ProjectionStoreReadError,
+        );
         yield* sql`UPDATE orchestration_v2_projection_runs SET payload_json = '{broken'
           WHERE run_id = ${runId}`;
         assert.instanceOf(
