@@ -9340,17 +9340,20 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       "ProjectionStore.hasRunInterruptRequest",
     )(
       function* (threadId, runId) {
-        yield* requireThread(threadId);
         // The literal type lets SQLite use the partial stop-request index.
-        const rows = yield* sql<{ readonly found: number }>`
-          SELECT 1 AS found FROM orchestration_v2_projection_turn_items
-            INDEXED BY orchestration_v2_projection_turn_items_stop_request_idx
-          WHERE thread_id = ${threadId} AND run_id = ${runId} AND type = 'run_interrupt_request' AND status <> 'cancelled'
-          LIMIT 1`;
-        return rows.length > 0;
+        const [row] = yield* sql<{ readonly found: number }>`
+          SELECT EXISTS (
+            SELECT 1 FROM orchestration_v2_projection_turn_items AS item
+              INDEXED BY orchestration_v2_projection_turn_items_stop_request_idx
+            WHERE item.thread_id = thread.thread_id AND item.run_id = ${runId}
+              AND item.type = 'run_interrupt_request' AND item.status <> 'cancelled'
+          ) AS found
+          FROM orchestration_v2_projection_threads AS thread
+          WHERE thread.thread_id = ${threadId}`;
+        if (row === undefined) return yield* new ProjectionStoreThreadNotFoundError({ threadId });
+        return row.found === 1;
       },
-      (effect, threadId, _runId) =>
-        sql.withTransaction(effect).pipe(Effect.mapError(controlReadError(threadId))),
+      (effect, threadId, _runId) => effect.pipe(Effect.mapError(controlReadError(threadId))),
     );
 
     const isNodeStored: ProjectionStoreV2Shape["isNodeStored"] = Effect.fn(
