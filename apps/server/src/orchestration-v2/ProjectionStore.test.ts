@@ -2919,6 +2919,7 @@ const backgroundThreadUpdatesKeepTimestamp = Effect.gen(function* () {
     },
   });
   const pinned = yield* readActivity;
+  assert.deepEqual(yield* store.listActivePinOrderKeys(), ["m"]);
   yield* assertShellIndexCoversShells();
 
   // An already-unpinned thread keeps its activity time even when replay's envelope advances.
@@ -2929,6 +2930,7 @@ const backgroundThreadUpdatesKeepTimestamp = Effect.gen(function* () {
     occurredAt: DateTime.add(createdAt, { minutes: 55 }),
     payload: { ...pinned.thread, pinnedAt: null, pinOrderKey: null },
   });
+  assert.deepEqual(yield* store.listActivePinOrderKeys(), []);
   yield* readActivity;
 });
 

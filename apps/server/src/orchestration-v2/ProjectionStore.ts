@@ -1024,6 +1024,10 @@ export interface ProjectionStoreV2Shape {
   readonly findWelcomeThreadId: (
     projectId: ProjectId,
   ) => Effect.Effect<ThreadId | null, ProjectionStoreV2Error>;
+  readonly listActivePinOrderKeys: () => Effect.Effect<
+    ReadonlyArray<string | null>,
+    ProjectionStoreV2Error
+  >;
   /** Every active thread, in shell order. */
   readonly listActiveShellIndex: () => Effect.Effect<
     ReadonlyArray<ActiveShellIndexEntry>,
@@ -14670,6 +14674,21 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       return rows[0] === undefined ? null : ThreadId.make(rows[0].thread_id);
     }, Effect.mapError(shellSnapshotReadError));
 
+    const listActivePinOrderKeys = Effect.fn("ProjectionStore.listActivePinOrderKeys")(
+      function* () {
+        const rows = yield* sql<{ readonly pin_order_key: string | null }>`
+          SELECT ${indexedField("$.pinOrderKey")} AS pin_order_key
+          FROM orchestration_v2_projection_threads t
+            INDEXED BY orchestration_v2_projection_threads_active_shell_idx
+          WHERE t.deleted_at IS NULL
+            AND t.archived_at IS NULL
+            AND ${indexedField("$.pinnedAt")} IS NOT NULL
+        `;
+        return rows.map((row) => row.pin_order_key);
+      },
+      Effect.mapError(shellSnapshotReadError),
+    );
+
     const listActiveShellIndex = Effect.fn("ProjectionStore.listActiveShellIndex")(function* () {
       const rows = yield* sql<{
         readonly thread_id: string;
@@ -15064,6 +15083,7 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
       listActiveSubagentThreadIds: readOnReader(listActiveSubagentThreadIds),
       countThreads: readOnReader(countThreads),
       findWelcomeThreadId: readOnReader(findWelcomeThreadId),
+      listActivePinOrderKeys: readOnReader(listActivePinOrderKeys),
       listActiveShellIndex: readOnReader(listActiveShellIndex),
       listActiveThreads: readOnReader(listActiveThreads),
       listActiveThreadPage: readOnReader(listActiveThreadPage),
