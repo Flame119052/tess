@@ -565,7 +565,9 @@ describe("shellStreamItemsFromInitialSnapshot", () => {
       ...emptyShellSnapshot,
       projects: [
         { id: "project-a", workspaceRoot: "/workspace/a", repositoryIdentity: identity },
+        { id: "project-c", workspaceRoot: "/workspace/b", repositoryIdentity: identity },
         { id: "project-b", workspaceRoot: "/workspace/b", repositoryIdentity: null },
+        { id: "project-d", workspaceRoot: "/workspace/b", repositoryIdentity: identity },
       ],
       threads: [shellFixture({})],
     } as unknown as OrchestrationV2ShellSnapshot;
@@ -579,17 +581,17 @@ describe("shellStreamItemsFromInitialSnapshot", () => {
 
     const mixed = shellStreamItemsFromInitialSnapshot({
       snapshot,
-      resolvedRepositoryIdentityRoots: ["/workspace/a", "/workspace/b"],
+      resolvedRepositoryIdentityRoots: ["/workspace/a", "/missing", "/workspace/b", "/missing"],
     });
     expect(mixed).toHaveLength(2);
     expect(mixed[1]).toMatchObject({
       kind: "snapshot",
       snapshot: {
-        projects: [{ id: "project-b", workspaceRoot: "/workspace/b", repositoryIdentity: null }],
+        projects: snapshot.projects.slice(1),
         threads: [],
         archivedThreads: [],
       },
-      resolvedRepositoryIdentityRoots: ["/workspace/b"],
+      resolvedRepositoryIdentityRoots: ["/missing", "/workspace/b"],
     });
 
     const resumed = shellStreamItemsFromResumeSnapshot({
