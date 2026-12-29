@@ -207,20 +207,18 @@ function accentInsensitiveGlob(token: string): string {
 }
 
 /**
- * The SQL inputs for a message search, or null when the query has no token
- * long enough to search. Tokens of three or more characters go to the
+ * The SQL inputs for a message search. Tokens of three or more characters go to the
  * trigram index as quoted phrases; shorter ones, and every token when the
  * index cannot serve the query, are checked as substrings of the hits.
  */
 function buildMessageSearch(
-  query: string,
+  tokens: ReturnType<typeof messageSearchTokens>,
   hasIndex: boolean,
   hasCjkIndex: boolean,
-): Omit<typeof SearchRequest.Type, "projectIds" | "excludedThreadIds"> | null {
-  const { long, short, words, exact } = messageSearchTokens(query);
-  if (long.length === 0) return null;
-  const quoted = (tokens: ReadonlyArray<string>) =>
-    tokens.map((token) => `"${token.replaceAll('"', '""')}"`).join(" ");
+): Omit<typeof SearchRequest.Type, "projectIds" | "excludedThreadIds"> {
+  const { long, short, words, exact } = tokens;
+  const quoted = (values: ReadonlyArray<string>) =>
+    values.map((token) => `"${token.replaceAll('"', '""')}"`).join(" ");
   const indexed = hasIndex && long.every((token) => Array.from(token).length >= 3);
   // A two-character CJK word is too short for trigrams, so such a query reads the pair index
   // for its CJK words: a message holding one holds each pair of its letters. A pair is the
@@ -994,6 +992,8 @@ export const make = Effect.gen(function* () {
       readonly offset: number;
     };
     const limit = input.limit ?? 50;
+    const tokens = messageSearchTokens(input.query);
+    if (tokens.long.length === 0) return { matches: [] };
     const rows = yield* read(
       Effect.gen(function* () {
         const indexes = yield* sql<{ readonly name: string }>`
@@ -1002,11 +1002,10 @@ export const make = Effect.gen(function* () {
         `;
         const has = (name: string) => indexes.some((index) => index.name === name);
         const messageSearch = buildMessageSearch(
-          input.query,
+          tokens,
           has("orchestration_v2_message_search"),
           has("orchestration_v2_message_cjk_search"),
         );
-        if (messageSearch === null) return [];
         return yield* searchRows({
           ...messageSearch,
           projectIds: input.projectIds,

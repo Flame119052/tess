@@ -437,7 +437,9 @@ it.layer(layerTest)("ThreadSearch", (it) => {
       );
       assert.deepEqual((yield* search.search({ query: "whk_secretvalue" })).matches, []);
       // "ab" alone cannot use the index; with a longer token it narrows the hits.
-      assert.deepEqual((yield* search.search({ query: "ab" })).matches, []);
+      const shortTrace = traceSqlRouting();
+      assert.deepEqual((yield* shortTrace.trace(search.search({ query: "ab" }))).matches, []);
+      assert.lengthOf(shortTrace.queries, 0, "short query ran SQL");
       assert.lengthOf((yield* search.search({ query: "renam be" })).matches, 1);
       assert.lengthOf((yield* search.search({ query: "renam ab" })).matches, 0);
     }),
