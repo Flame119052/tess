@@ -557,24 +557,27 @@ export const make = Effect.gen(function* () {
 
     getChangeRequestActivity: Effect.fn(
       "TanStackSourcePullRequestProvider.getChangeRequestActivity",
-    )(function* (input) {
+    )(function* (input, mode) {
       const operation = "getChangeRequestActivity";
       const base = yield* repositoryPath(operation, input);
       const path = yield* pullPath(operation, input);
+      const noCommits = {
+        baseSha: null,
+        headSha: null,
+        mergeBaseSha: null,
+        available: false,
+        commitsTruncated: null,
+        commits: null,
+      };
       const [timeline, threads, commits] = yield* Effect.all(
         [
           read(operation, input, { path: `${base}/issues/${input.number}` }, Json.SourceTimeline),
           read(operation, input, { path: `${path}/comments` }, Json.SourceThreads),
-          read(operation, input, { path: `${path}/commits` }, Json.SourceCommits).pipe(
-            Effect.orElseSucceed(() => ({
-              baseSha: null,
-              headSha: null,
-              mergeBaseSha: null,
-              available: false,
-              commitsTruncated: null,
-              commits: null,
-            })),
-          ),
+          mode === "conversation"
+            ? Effect.succeed(noCommits)
+            : read(operation, input, { path: `${path}/commits` }, Json.SourceCommits).pipe(
+                Effect.orElseSucceed(() => noCommits),
+              ),
         ],
         { concurrency: 3 },
       );

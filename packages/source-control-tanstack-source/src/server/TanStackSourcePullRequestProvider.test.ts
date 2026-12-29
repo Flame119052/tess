@@ -78,7 +78,14 @@ const RESPONSES: Record<string, unknown> = {
     headSha: null,
     mergeBaseSha: null,
     available: true,
-    commits: [],
+    commitsTruncated: false,
+    commits: [
+      {
+        sha: "e".repeat(40),
+        title: "Fix the thing",
+        author: { name: "Bob", timestamp: 1 },
+      },
+    ],
   },
   "/repos/acme/web/pulls?state=closed": { items: [MERGED_PULL, CLOSED_PULL], next: null },
   "/repos/acme/web/pulls/43": CLOSED_PULL,
@@ -199,16 +206,29 @@ describe("TanStackSourcePullRequestProvider.listChangeRequests", () => {
 describe("TanStackSourcePullRequestProvider.getChangeRequestActivity", () => {
   it.effect("reads the comments of a timeline that also holds events", () =>
     Effect.gen(function* () {
-      const activity = yield* (yield* provider).getChangeRequestActivity({
-        host: HOST,
-        repository: "acme/web",
-        number: 42,
-        cwd: "/repo",
-      });
+      const requests: Array<string> = [];
+      const api = yield* makeProvider(requests);
+      const target = { host: HOST, repository: "acme/web", number: 42, cwd: "/repo" };
+      const conversation = yield* api.getChangeRequestActivity(target, "conversation");
       assert.deepStrictEqual(
-        activity.comments.map((comment) => comment.body),
+        conversation.comments.map((comment) => comment.body),
         ["Looks good"],
       );
+      assert.deepStrictEqual(conversation.commits, []);
+      assert.deepStrictEqual(requests.toSorted(), [
+        "/repos/acme/web/issues/42",
+        "/repos/acme/web/pulls/42/comments",
+      ]);
+      for (const mode of [undefined, { commentsAfter: null, reviewsAfter: null }] as const) {
+        requests.length = 0;
+        const activity = yield* api.getChangeRequestActivity(target, mode);
+        assert.strictEqual(requests.length, 3);
+        assert.deepStrictEqual(
+          activity.commits.map((commit) => commit.oid),
+          ["e".repeat(40)],
+        );
+        assert.deepStrictEqual({ ...activity, commits: [] }, conversation);
+      }
     }),
   );
 });
