@@ -1,6 +1,9 @@
 import { describe, expect, it } from "@effect/vitest";
 import { ProjectId, ThreadId } from "@t3tools/contracts/baseSchemas";
-import { OrchestrationV2ShellHttpSnapshot } from "@t3tools/contracts/orchestrationV2";
+import {
+  OrchestrationV2ShellHttpSnapshot,
+  type OrchestrationV2ShellSnapshot,
+} from "@t3tools/contracts/orchestrationV2";
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import type { ThreadPullRequestLink } from "@t3tools/contracts/threadPullRequest";
 import * as DateTime from "effect/DateTime";
@@ -160,6 +163,7 @@ describe("applyShellStreamEvents", () => {
   const archived = row("archived");
   const oldArchive = row("old-archive");
   const added = row("new");
+  const c = row("c");
   const update = (
     sequence: number,
     thread: typeof v2ThreadShell,
@@ -182,6 +186,34 @@ describe("applyShellStreamEvents", () => {
     threadId,
     patch: fields,
   });
+  // Two unknown events make hasSingleRowEvent false and are rejected by the small-patch
+  // fast path, while the indexed loop ignores unknown kinds without advancing the cursor.
+  const indexedFallback = (snapshot: OrchestrationV2ShellSnapshot): Array<ShellStreamEvent> => [
+    { kind: "future.event", sequence: snapshot.snapshotSequence + 1 } as never,
+    { kind: "future.event", sequence: snapshot.snapshotSequence + 1 } as never,
+  ];
+  const expectIndexedEquivalence = (
+    seed: OrchestrationV2ShellSnapshot,
+    events: ReadonlyArray<ShellStreamEvent>,
+    actual: ReturnType<typeof applyShellStreamEventsWithStatus>,
+  ) => {
+    const indexed = applyShellStreamEventsWithStatus(seed, [...events, ...indexedFallback(seed)]);
+    expect(actual.missingPatchTarget).toBe(indexed.missingPatchTarget);
+    expect(actual.snapshot).toEqual(indexed.snapshot);
+    expect(actual.snapshot === seed).toBe(indexed.snapshot === seed);
+    expect(actual.snapshot.threads === seed.threads).toBe(
+      indexed.snapshot.threads === seed.threads,
+    );
+    expect(actual.snapshot.projects === seed.projects).toBe(
+      indexed.snapshot.projects === seed.projects,
+    );
+    expect(actual.snapshot.archivedThreads === seed.archivedThreads).toBe(
+      indexed.snapshot.archivedThreads === seed.archivedThreads,
+    );
+    expect(actual.snapshot.threads.map((thread, index) => thread === seed.threads[index])).toEqual(
+      indexed.snapshot.threads.map((thread, index) => thread === seed.threads[index]),
+    );
+  };
 
   it("matches sequential mixed deltas, including remove/reinsert order and stale events", () => {
     const otherProject = { ...v2Project, id: ProjectId.make("other-project") };
@@ -386,75 +418,150 @@ describe("applyShellStreamEvents", () => {
     expect(batched.snapshot.projects).toBe(seed.projects);
     expect(batched.snapshot.archivedThreads).toBe(seed.archivedThreads);
     expect(getShellArrayReplacementIndex(seed.threads, batched.snapshot.threads)).toBeUndefined();
+    expectIndexedEquivalence(seed, events, batched);
 
-    const noops = applyShellStreamEventsWithStatus(seed, [
+    const noopEvents: Array<ShellStreamEvent> = [
       patch(5, a.id, { title: a.title }),
       patch(6, b.id, { title: b.title }),
-    ]);
+    ];
+    const noops = applyShellStreamEventsWithStatus(seed, noopEvents);
     expect(noops.missingPatchTarget).toBe(false);
     expect(noops.snapshot.snapshotSequence).toBe(6);
     expect(noops.snapshot.threads).toBe(seed.threads);
+    expect(noops.snapshot.projects).toBe(seed.projects);
+    expect(noops.snapshot.archivedThreads).toBe(seed.archivedThreads);
     expect(getShellArrayReplacementIndex(seed.threads, noops.snapshot.threads)).toBeUndefined();
+    expectIndexedEquivalence(seed, noopEvents, noops);
 
-    const oneChange = applyShellStreamEventsWithStatus(seed, [
+    const oneChangeEvents: Array<ShellStreamEvent> = [
       patch(5, b.id, { itemCount: 5 }),
       patch(6, a.id, { title: a.title }),
-    ]);
+    ];
+    const oneChange = applyShellStreamEventsWithStatus(seed, oneChangeEvents);
     expect(oneChange.missingPatchTarget).toBe(false);
     expect(oneChange.snapshot.threads[0]).toBe(a);
+    expect(oneChange.snapshot.threads[1]).not.toBe(b);
     expect(oneChange.snapshot.threads[1]?.itemCount).toBe(5);
+    expect(oneChange.snapshot.threads[2]).toBe(unchanged);
     expect(getShellArrayReplacementIndex(seed.threads, oneChange.snapshot.threads)).toBe(1);
+    expectIndexedEquivalence(seed, oneChangeEvents, oneChange);
 
-    const sameRowTwice = applyShellStreamEventsWithStatus(seed, [
+    const sameRowTwiceEvents: Array<ShellStreamEvent> = [
       patch(5, a.id, { title: "First" }),
       patch(6, a.id, { title: "Second" }),
-    ]);
+    ];
+    const sameRowTwice = applyShellStreamEventsWithStatus(seed, sameRowTwiceEvents);
     expect(sameRowTwice.snapshot.threads[0]?.title).toBe("Second");
+    expect(sameRowTwice.snapshot.threads).not.toBe(seed.threads);
     expect(
       getShellArrayReplacementIndex(seed.threads, sameRowTwice.snapshot.threads),
     ).toBeUndefined();
+    expectIndexedEquivalence(seed, sameRowTwiceEvents, sameRowTwice);
 
-    const missing = applyShellStreamEventsWithStatus(seed, [
+    const sameRowChangedThenNoopEvents: Array<ShellStreamEvent> = [
+      patch(5, b.id, { title: "Changed" }),
+      patch(6, b.id, { title: "Changed" }),
+    ];
+    const sameRowChangedThenNoop = applyShellStreamEventsWithStatus(
+      seed,
+      sameRowChangedThenNoopEvents,
+    );
+    expect(sameRowChangedThenNoop.missingPatchTarget).toBe(false);
+    expect(sameRowChangedThenNoop.snapshot.threads[1]?.title).toBe("Changed");
+    expect(sameRowChangedThenNoop.snapshot.threads[0]).toBe(a);
+    expect(sameRowChangedThenNoop.snapshot.threads[2]).toBe(unchanged);
+    expect(
+      getShellArrayReplacementIndex(seed.threads, sameRowChangedThenNoop.snapshot.threads),
+    ).toBe(1);
+    expectIndexedEquivalence(seed, sameRowChangedThenNoopEvents, sameRowChangedThenNoop);
+
+    const twoChangesEvents: Array<ShellStreamEvent> = [
+      patch(5, a.id, { itemCount: 4 }),
+      patch(6, b.id, { itemCount: 6 }),
+    ];
+    const twoChanges = applyShellStreamEventsWithStatus(seed, twoChangesEvents);
+    expect(twoChanges.missingPatchTarget).toBe(false);
+    expect(twoChanges.snapshot.threads[0]?.itemCount).toBe(4);
+    expect(twoChanges.snapshot.threads[1]?.itemCount).toBe(6);
+    expect(twoChanges.snapshot.threads[2]).toBe(unchanged);
+    expect(
+      getShellArrayReplacementIndex(seed.threads, twoChanges.snapshot.threads),
+    ).toBeUndefined();
+    expectIndexedEquivalence(seed, twoChangesEvents, twoChanges);
+
+    const missingEvents: Array<ShellStreamEvent> = [
       patch(5, a.id, { title: "Applied before gap" }),
       patch(6, ThreadId.make("missing-thread"), { title: "Ghost" }),
       { kind: "cursor", sequence: 7 },
-    ]);
+    ];
+    const missing = applyShellStreamEventsWithStatus(seed, missingEvents);
     expect(missing.missingPatchTarget).toBe(true);
     expect(missing.snapshot.snapshotSequence).toBe(5);
     expect(missing.snapshot.threads[0]?.title).toBe("Applied before gap");
     expect(missing.snapshot.threads[1]).toBe(b);
     expect(getShellArrayReplacementIndex(seed.threads, missing.snapshot.threads)).toBe(0);
+    expectIndexedEquivalence(seed, missingEvents, missing);
   });
 
   it("replays stale and missing active patch rows without advancing past a gap", () => {
     const seed = { ...v2ShellSnapshot, snapshotSequence: 10, threads: [a, b, unchanged] };
     const missingId = ThreadId.make("missing-thread");
 
-    const allOld = applyShellStreamEventsWithStatus(seed, [
+    const allOldEvents: Array<ShellStreamEvent> = [
       patch(8, a.id, { title: "Old row" }),
       patch(9, missingId, { title: "Old missing row" }),
       { kind: "cursor", sequence: 10 },
-    ]);
+    ];
+    const allOld = applyShellStreamEventsWithStatus(seed, allOldEvents);
     expect(allOld.missingPatchTarget).toBe(false);
     expect(allOld.snapshot).toBe(seed);
+    expectIndexedEquivalence(seed, allOldEvents, allOld);
 
-    const cursorOnly = applyShellStreamEventsWithStatus(seed, [
+    const cursorOnlyEvents: Array<ShellStreamEvent> = [
       patch(8, a.id, { title: "Old row" }),
       patch(9, missingId, { title: "Old missing row" }),
       { kind: "cursor", sequence: 11 },
-    ]);
+    ];
+    const cursorOnly = applyShellStreamEventsWithStatus(seed, cursorOnlyEvents);
     expect(cursorOnly.missingPatchTarget).toBe(false);
     expect(cursorOnly.snapshot.snapshotSequence).toBe(11);
     expect(cursorOnly.snapshot.threads).toBe(seed.threads);
     expect(cursorOnly.snapshot.projects).toBe(seed.projects);
+    expect(cursorOnly.snapshot.archivedThreads).toBe(seed.archivedThreads);
+    expect(
+      getShellArrayReplacementIndex(seed.threads, cursorOnly.snapshot.threads),
+    ).toBeUndefined();
+    expectIndexedEquivalence(seed, cursorOnlyEvents, cursorOnly);
 
-    const replayed = applyShellStreamEventsWithStatus(seed, [
+    const pureCursorEvents: Array<ShellStreamEvent> = [
+      { kind: "cursor", sequence: 9 },
+      { kind: "cursor", sequence: 11 },
+      { kind: "cursor", sequence: 11 },
+    ];
+    const pureCursor = applyShellStreamEventsWithStatus(seed, pureCursorEvents);
+    expect(pureCursor.missingPatchTarget).toBe(false);
+    expect(pureCursor.snapshot.snapshotSequence).toBe(11);
+    expect(pureCursor.snapshot.threads).toBe(seed.threads);
+    expect(pureCursor.snapshot.threads.map((thread) => thread.id)).toEqual([
+      a.id,
+      b.id,
+      unchanged.id,
+    ]);
+    expect(pureCursor.snapshot.projects).toBe(seed.projects);
+    expect(pureCursor.snapshot.archivedThreads).toBe(seed.archivedThreads);
+    expect(
+      getShellArrayReplacementIndex(seed.threads, pureCursor.snapshot.threads),
+    ).toBeUndefined();
+    expectIndexedEquivalence(seed, pureCursorEvents, pureCursor);
+
+    const replayedEvents: Array<ShellStreamEvent> = [
       patch(9, a.id, { title: "Old row" }),
       patch(10, missingId, { title: "Old missing row" }),
       patch(11, b.id, { title: "Replayed", itemCount: 4 }),
       patch(12, missingId, { title: "New missing row" }),
       { kind: "cursor", sequence: 13 },
-    ]);
+    ];
+    const replayed = applyShellStreamEventsWithStatus(seed, replayedEvents);
     expect(replayed.missingPatchTarget).toBe(true);
     expect(replayed.snapshot.snapshotSequence).toBe(11);
     expect(replayed.snapshot.threads[0]).toBe(a);
@@ -464,10 +571,10 @@ describe("applyShellStreamEvents", () => {
     expect(replayed.snapshot.projects).toBe(seed.projects);
     expect(replayed.snapshot.archivedThreads).toBe(seed.archivedThreads);
     expect(getShellArrayReplacementIndex(seed.threads, replayed.snapshot.threads)).toBe(1);
+    expectIndexedEquivalence(seed, replayedEvents, replayed);
   });
 
   it("falls back to the indexed batch path for more than four active patches", () => {
-    const c = row("c");
     const seed = {
       ...v2ShellSnapshot,
       snapshotSequence: 4,
@@ -490,6 +597,166 @@ describe("applyShellStreamEvents", () => {
     expect(batched.snapshot.projects).toBe(seed.projects);
     expect(batched.snapshot.archivedThreads).toBe(seed.archivedThreads);
     expect(getShellArrayReplacementIndex(seed.threads, batched.snapshot.threads)).toBeUndefined();
+    expectIndexedEquivalence(seed, events, batched);
+
+    const archivedSeed = { ...seed, archivedThreads: [archived] };
+    const archivedEvents: Array<ShellStreamEvent> = [
+      patch(5, a.id, { title: "A" }),
+      patch(6, b.id, { title: b.title }),
+    ];
+    const archivedResult = applyShellStreamEventsWithStatus(archivedSeed, archivedEvents);
+    expect(archivedResult.missingPatchTarget).toBe(false);
+    expect(archivedResult.snapshot.threads.map((thread) => thread.title)).toEqual([
+      "A",
+      b.title,
+      unchanged.title,
+      c.title,
+    ]);
+    expect(archivedResult.snapshot.archivedThreads).toBe(archivedSeed.archivedThreads);
+    expect(
+      getShellArrayReplacementIndex(archivedSeed.threads, archivedResult.snapshot.threads),
+    ).toBeUndefined();
+    expectIndexedEquivalence(archivedSeed, archivedEvents, archivedResult);
+
+    const mixedEvents: Array<ShellStreamEvent> = [
+      { kind: "cursor", sequence: 5 },
+      patch(6, a.id, { title: "Mixed A" }),
+      patch(7, b.id, { title: b.title }),
+      { kind: "project.updated", sequence: 8, project: { ...v2Project, title: "Renamed" } },
+    ];
+    const mixedResult = applyShellStreamEventsWithStatus(seed, mixedEvents);
+    expect(mixedResult.missingPatchTarget).toBe(false);
+    expect(mixedResult.snapshot).toEqual(mixedEvents.reduce(applyShellStreamEvent, seed));
+    expect(mixedResult.snapshot.snapshotSequence).toBe(8);
+    expect(mixedResult.snapshot.projects[0]?.title).toBe("Renamed");
+    expect(
+      getShellArrayReplacementIndex(seed.threads, mixedResult.snapshot.threads),
+    ).toBeUndefined();
+    expectIndexedEquivalence(seed, mixedEvents, mixedResult);
+  });
+
+  it("matches the indexed batch path across randomized small, stale, missing, mixed, and cursor batches", () => {
+    let state = 0x5eed1234;
+    const random = () => {
+      state = (state + 0x6d2b79f5) >>> 0;
+      let t = state;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+    const pick = <T>(items: ReadonlyArray<T>): T => {
+      const item = items[Math.floor(random() * items.length)];
+      if (item === undefined) throw new Error("Cannot pick from an empty array");
+      return item;
+    };
+    const otherProject = { ...v2Project, id: ProjectId.make("other-project") };
+    const threadRows = [a, b, unchanged, c];
+    const targetIds = [...threadRows.map((thread) => thread.id), ThreadId.make("missing-thread")];
+    for (let trial = 0; trial < 5000; trial += 1) {
+      const seedSequence = pick([0, 1, 4]);
+      const threads = threadRows.slice(0, Math.floor(random() * (threadRows.length + 1)));
+      const archivedThreads = random() < 0.2 ? [archived] : [];
+      const seed: OrchestrationV2ShellSnapshot = {
+        ...v2ShellSnapshot,
+        snapshotSequence: seedSequence,
+        projects: [v2Project, otherProject],
+        threads,
+        archivedThreads,
+      };
+      const nextSequence = () => Math.max(0, seedSequence + Math.floor(random() * 6) - 1);
+      const events: Array<ShellStreamEvent> = [];
+      const activeShape = trial % 4 !== 0;
+      const activePatchCount = activeShape
+        ? Math.floor(random() * 5)
+        : 1 + Math.floor(random() * 4);
+      for (let index = 0; index < activePatchCount; index += 1) {
+        if (random() < 0.35) events.push({ kind: "cursor", sequence: nextSequence() });
+        const threadId = pick(targetIds);
+        const existing = threads.find((thread) => thread.id === threadId);
+        const fieldsChoice = Math.floor(random() * 3);
+        const fields =
+          fieldsChoice === 0
+            ? { title: `Patched ${threadId}` }
+            : fieldsChoice === 1
+              ? { itemCount: (existing?.itemCount ?? 0) + 1 }
+              : { title: existing?.title ?? "Thread" };
+        events.push(patch(nextSequence(), threadId, fields));
+      }
+      if (events.length === 0) events.push({ kind: "cursor", sequence: nextSequence() });
+      if (activeShape) {
+        if (random() < 0.3) events.push({ kind: "cursor", sequence: nextSequence() });
+      } else {
+        const mixed = Math.floor(random() * 6);
+        if (mixed === 0) {
+          events.push({
+            kind: "thread.patched",
+            sequence: nextSequence(),
+            location: "archive",
+            threadId: pick(targetIds),
+            patch: { title: "Archive patch" },
+          });
+        } else if (mixed === 1) {
+          events.push(update(nextSequence(), { ...pick(threadRows), title: "Updated" }));
+        } else if (mixed === 2) {
+          events.push(remove(nextSequence(), pick(threadRows)));
+        } else if (mixed === 3) {
+          events.push({
+            kind: "project.updated",
+            sequence: nextSequence(),
+            project: { ...v2Project, title: "Updated project" },
+          });
+        } else if (mixed === 4) {
+          events.push({
+            kind: "project.removed",
+            sequence: nextSequence(),
+            projectId: pick([v2Project.id, otherProject.id]),
+          });
+        } else {
+          events.push(update(nextSequence(), { ...added }, "archive"));
+        }
+      }
+      const batched = applyShellStreamEventsWithStatus(seed, events);
+      expectIndexedEquivalence(seed, events, batched);
+      const sequential = events.reduce(applyShellStreamEvent, seed);
+      if (!batched.missingPatchTarget) {
+        expect(batched.snapshot).toEqual(sequential);
+      }
+      const replacementIndex = getShellArrayReplacementIndex(
+        seed.threads,
+        batched.snapshot.threads,
+      );
+      if (replacementIndex !== undefined) {
+        expect(batched.snapshot.threads).toHaveLength(seed.threads.length);
+        for (let index = 0; index < seed.threads.length; index += 1) {
+          const before = seed.threads[index];
+          const after = batched.snapshot.threads[index];
+          if (index === replacementIndex) {
+            expect(after).not.toBe(before);
+            expect(after?.id).toBe(before?.id);
+          } else {
+            expect(after).toBe(before);
+          }
+        }
+      }
+      const activePatches = events.filter(
+        (event) => event.kind === "thread.patched" && event.location === "active",
+      );
+      const allCursorOrActivePatch = events.every(
+        (event) =>
+          event.kind === "cursor" ||
+          (event.kind === "thread.patched" && event.location === "active"),
+      );
+      if (
+        !batched.missingPatchTarget &&
+        archivedThreads.length === 0 &&
+        allCursorOrActivePatch &&
+        activePatches.length <= 4
+      ) {
+        expect(replacementIndex).toBe(
+          getShellArrayReplacementIndex(seed.threads, sequential.threads),
+        );
+      }
+    }
   });
 });
 
