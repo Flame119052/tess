@@ -241,18 +241,27 @@ interface ShellTrimFacts {
 
 const NEWEST_SETTLED_KEPT = 25;
 
-/** With fewer than 25 settled, the oldest one is the cut, so nothing is older. */
+/** Keep the newest 25 timestamps in descending order. Ties still occupy separate slots. */
 function newestSettledCutMs(rows: ReadonlyArray<ShellTrimRow>): number | undefined {
-  const settledTimes = rows
-    .flatMap((row) =>
-      isListedThreadLineage(row.lineage) &&
-      row.settledOverride === "settled" &&
-      row.settledAt !== null
-        ? [DateTime.toEpochMillis(row.settledAt)]
-        : [],
-    )
-    .sort((left, right) => right - left);
-  return settledTimes[NEWEST_SETTLED_KEPT - 1] ?? settledTimes.at(-1);
+  const newest: number[] = [];
+  for (const row of rows) {
+    if (
+      !isListedThreadLineage(row.lineage) ||
+      row.settledOverride !== "settled" ||
+      row.settledAt === null
+    ) {
+      continue;
+    }
+    const time = DateTime.toEpochMillis(row.settledAt);
+    const cut = newest[NEWEST_SETTLED_KEPT - 1];
+    if (cut !== undefined) {
+      if (time <= cut) continue;
+      newest.pop();
+    }
+    const position = newest.findIndex((other) => other < time);
+    newest.splice(position < 0 ? newest.length : position, 0, time);
+  }
+  return newest.at(-1);
 }
 
 function shellTrimFacts(rows: ReadonlyArray<ShellTrimRow>): ShellTrimFacts {
@@ -452,7 +461,9 @@ function selectSubscriberThreads(
     entry.lineage.workflowStep === true
       ? { ...entry, lineage: { ...entry.lineage, workflowStep: false } }
       : entry;
-  const stepBeforeMs = newestSettledCutMs(index.map(asListed));
+  const stepBeforeMs = index.some((entry) => entry.lineage.workflowStep === true)
+    ? newestSettledCutMs(index.map(asListed))
+    : beforeMs;
   const isOlderSettled = (entry: ActiveShellIndexEntry) => {
     const cutMs = entry.lineage.workflowStep === true ? stepBeforeMs : beforeMs;
     return cutMs !== undefined && isOlderSettledThreadShell(asListed(entry), cutMs);

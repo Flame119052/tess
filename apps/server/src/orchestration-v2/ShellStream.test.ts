@@ -379,15 +379,16 @@ describe("omitOlderSettledShells", () => {
         sideChat: true,
       },
     });
+    const withTies = [row("newest-tie", 0.1), ...newest.slice(1), row("b-at-cut", 2.4)];
     const result = omit([
-      ...newest,
-      sideChat,
       row("old", 30),
+      ...withTies,
+      sideChat,
       row("b-old", 40),
       row("unsettled", null),
     ]);
     expect(result.threads.map((thread) => thread.id)).toEqual([
-      ...newest.map((thread) => thread.id),
+      ...withTies.map((thread) => thread.id),
       "side-chat",
       "unsettled",
     ]);
