@@ -609,9 +609,13 @@ export const messageHitsQuery = (
         ON projects.project_id = threads.project_id
       -- Keep the run lookup and text filters behind the keyed thread, project, and
       -- exclusion checks, so hidden or excluded hits leave before those lookups.
+      -- FTS triggers keep hidden threads out of the index, so the keyed path skips
+      -- re-parsing lineage JSON on every hit. It still checks thread columns,
+      -- deleted projects, and caller exclusions before the run and text filters.
       WHERE CASE WHEN projects.deleted_at IS NULL
+          AND threads.deleted_at IS NULL
+          AND threads.archived_at IS NULL
           AND threads.thread_id NOT IN (SELECT value FROM json_each(${excludedThreadIds}))
-          AND ${searchableThreadCondition(sql, "threads")}
           AND ${nonPlaceholderMessageCondition(sql)}
           AND ${messageFilters}
           THEN 1 ELSE 0 END
