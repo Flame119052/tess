@@ -9301,18 +9301,22 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
         )
         .pipe(Effect.mapError(controlReadError(threadId)));
 
-    const getPlan: ProjectionStoreV2Shape["getPlan"] = (threadId, planId) =>
-      sql
-        .withTransaction(
-          Effect.gen(function* () {
-            yield* requireThread(threadId);
-            const rows =
-              yield* sql<PayloadRow>`SELECT payload_json FROM orchestration_v2_projection_plans
-          WHERE thread_id = ${threadId} AND plan_id = ${planId}`;
-            return rows[0] === undefined ? undefined : yield* decodePlanJson(rows[0].payload_json);
-          }),
-        )
-        .pipe(Effect.mapError(controlReadError(threadId)));
+    const getPlan: ProjectionStoreV2Shape["getPlan"] = Effect.fn("ProjectionStore.getPlan")(
+      function* (threadId, planId) {
+        const [row] = yield* sql<{
+          readonly plan_id: string | null;
+          readonly payload_json: string | null;
+        }>`
+          SELECT plan.plan_id, plan.payload_json
+          FROM orchestration_v2_projection_threads AS thread
+          LEFT JOIN orchestration_v2_projection_plans AS plan
+            ON plan.plan_id = ${planId} AND plan.thread_id = thread.thread_id
+          WHERE thread.thread_id = ${threadId}`;
+        if (row === undefined) return yield* new ProjectionStoreThreadNotFoundError({ threadId });
+        return row.plan_id === null ? undefined : yield* decodePlanJson(row.payload_json);
+      },
+      (effect, threadId, _planId) => effect.pipe(Effect.mapError(controlReadError(threadId))),
+    );
 
     const hasUnpairedRunInterruptRequest: ProjectionStoreV2Shape["hasUnpairedRunInterruptRequest"] =
       Effect.fn("ProjectionStore.hasUnpairedRunInterruptRequest")(
