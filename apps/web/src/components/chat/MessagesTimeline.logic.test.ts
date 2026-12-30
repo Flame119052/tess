@@ -2642,6 +2642,45 @@ describe("streaming v2 row projection", () => {
     expect(next.rows[boundaryIndex]).not.toBe(previous.rows[boundaryIndex]);
   });
 
+  it("shows an earlier turn still running after a later prompt's tool updates", () => {
+    const initial = fixture("Partial");
+    // The later prompt has only tool work, while the history turn's command is still running.
+    const visibleTurnItems = initial.visibleTurnItems.flatMap((row) =>
+      row.item.type === "assistant_message"
+        ? []
+        : row.item.type === "command_execution"
+          ? { ...row, item: { ...row.item, status: "running" as const, completedAt: null } }
+          : row,
+    );
+    const input = {
+      ...initial.input,
+      latestRun: { ...initial.input.latestRun, runId: initial.historyRunId },
+      runningRunId: initial.historyRunId,
+      turnDiffSummaries: [],
+    };
+    const before = { ...initial.timelineInput, visibleTurnItems };
+    const timeline = deriveTimelineEntriesFromVisibleTurnItemsWithState(before);
+    const previous = deriveMessagesTimelineRowsWithState({
+      ...input,
+      timelineEntries: timeline.entries,
+    });
+    const after = {
+      ...before,
+      visibleTurnItems: visibleTurnItems.map((row) =>
+        row.item.type === "dynamic_tool" && row.item.id === "live-work"
+          ? { ...row, item: { ...row.item, status: "interrupted" as const } }
+          : row,
+      ),
+    };
+    const nextInput = {
+      ...input,
+      timelineEntries: deriveTimelineEntriesFromVisibleTurnItemsWithState(after, timeline).entries,
+    };
+    expect(deriveMessagesTimelineRowsWithState(nextInput, previous).rows).toEqual(
+      deriveMessagesTimelineRows(nextInput),
+    );
+  });
+
   it("falls back to a full derivation when an earlier entry changes", () => {
     const initial = fixture("Partial");
     const previous = deriveMessagesTimelineRowsWithState(initial.input);

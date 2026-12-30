@@ -3476,6 +3476,13 @@ function replaceSuffixWorkRows(
     if (!isToolStatusWorkEntryUpdate(previousEntry, entry)) return null;
     changed = true;
   }
+  // The core places working, failed, and stopped states by run id. When one of these runs has no
+  // entry after the last prompt, such as a turn still running when that prompt was sent, the suffix
+  // alone cannot show its state.
+  if (input.isWorking && (unsettledRunId === null || input.runlessWorkActive === true)) return null;
+  for (const runId of [unsettledRunId, input.latestRun?.runId]) {
+    if (runId != null && !suffixRunIds.has(runId)) return null;
+  }
   for (let index = 0; index < boundary; index += 1) {
     const entry = entries[index]!;
     if (entry !== previousEntries[index]) return null;
