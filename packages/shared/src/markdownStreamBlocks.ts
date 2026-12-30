@@ -7,8 +7,8 @@ export function githubHeadingSlug(text: string): string {
     .replace(/ /g, "-");
 }
 
-// Footnotes, container directives and display math can tie blocks together.
-const DOCUMENT_WIDE_SYNTAX = /^ {0,3}(?::::|\$\$|\\\[)|\[\^/m;
+// Footnotes, container directives and bracket display math can tie blocks together.
+const DOCUMENT_WIDE_SYNTAX = /^ {0,3}(?::::|\\\[)|\[\^/m;
 // So can a raw HTML block, which is only code when a fence holds it.
 const HTML_BLOCK_PATTERN = /^ {0,3}<[A-Za-z!?/]/m;
 // Link definitions apply document-wide, even inside quotes or list items and with multiline labels.
@@ -143,6 +143,62 @@ function stripCodeSpans(line: string): string {
   return kept + line.slice(from);
 }
 
+interface DollarRun {
+  readonly start: number;
+  readonly length: number;
+}
+
+// Unescaped dollar runs; a backslash escapes the next character, so pairs cancel.
+function unescapedDollarRuns(line: string): DollarRun[] {
+  const runs: DollarRun[] = [];
+  for (let index = 0; index < line.length; index += 1) {
+    const character = line[index];
+    if (character === "\\") {
+      index += 1;
+      continue;
+    }
+    if (character === "$") {
+      let end = index + 1;
+      while (line[end] === "$") end += 1;
+      runs.push({ start: index, length: end - index });
+      index = end - 1;
+    }
+  }
+  return runs;
+}
+
+// A display-math opener at the start of a line: "open" spans lines until a closer,
+// "single" closes on its own line, and null is a non-opener. Ambiguous runs fall back.
+function displayMathOpener(line: string, indent: number): "open" | "single" | "ambiguous" | null {
+  if (!line.includes("$")) return null;
+  const runs = unescapedDollarRuns(line);
+  const first = runs[0];
+  if (first === undefined || first.start !== indent || first.length < 2) return null;
+  if (first.length >= 3) return "ambiguous";
+  for (let index = 1; index < runs.length; index += 1) {
+    if (runs[index]!.length !== 2) return "ambiguous";
+  }
+  if (runs.length === 1) return "open";
+  if (runs.length === 2) return "single";
+  return "ambiguous";
+}
+
+// Whether a line inside an open display-math block closes it, stays content, or is ambiguous.
+function displayMathCloser(line: string): "close" | "content" | "ambiguous" {
+  if (!line.includes("$")) return "content";
+  const runs = unescapedDollarRuns(line);
+  let closerStart = -1;
+  for (const run of runs) {
+    if (run.length >= 3) return "ambiguous";
+    if (run.length === 2) {
+      if (closerStart !== -1) return "ambiguous";
+      closerStart = run.start;
+    }
+  }
+  if (closerStart === -1) return "content";
+  return /^[ \t]*$/.test(line.slice(closerStart + 2)) ? "close" : "ambiguous";
+}
+
 interface ScanResult {
   readonly blocks: MarkdownStreamBlocks;
   readonly checkpoint: StreamBlockCheckpoint | null;
@@ -165,6 +221,7 @@ function scanMarkdownBlocks(text: string, base: StreamBlockCheckpoint | null): S
   let blockStart = 0;
   let lineStart = 0;
   const hasFences = source.includes("```") || source.includes("~~~");
+  const hasDoubleDollar = source.includes("$$");
   let fence: string | null = null;
   let fenceIndent = 0;
   let list: "item" | "fence" | null = null;
@@ -208,6 +265,8 @@ function scanMarkdownBlocks(text: string, base: StreamBlockCheckpoint | null): S
     needsWholeHeading(atxHeadingText(line));
   // Only a line right after paragraph text can underline it; elsewhere "---" is a thematic break.
   let afterContentLine = false;
+  // Display math spans blank lines until a closing $$ on a line by itself or ending its content.
+  let displayMath = false;
   // A code span can wrap lines, so raw HTML a line's spans seem to hide is rechecked per paragraph.
   let paragraphStart = 0;
   let paragraphHasHtml = false;
@@ -224,7 +283,22 @@ function scanMarkdownBlocks(text: string, base: StreamBlockCheckpoint | null): S
     const isFencedCode = fence !== null && insightIndent === null;
     const mayUnderline = afterContentLine;
     afterContentLine = false;
-    if (fence !== null) {
+    const isDisplayMathLine = displayMath;
+    if (isDisplayMathLine) {
+      const closer = displayMathCloser(line);
+      if (closer === "ambiguous") return null;
+      if (closer === "close") displayMath = false;
+      // With math off the same text renders as Markdown, so its document-wide syntax still counts.
+      if (headingNeedsWholeDocument(line, mayUnderline)) return null;
+      if (UNCLOSED_HTML_PATTERN.test(line)) {
+        if (UNCLOSED_HTML_PATTERN.test(stripCodeSpans(line))) return null;
+        paragraphHasHtml = true;
+      }
+      if (INSIGHT_OPEN_PATTERN.test(line)) return null;
+      if (FENCE_PATTERN.test(line)) return null;
+      afterContentLine = !BLANK_LINE_PATTERN.test(line);
+      afterBlankLine = false;
+    } else if (fence !== null) {
       const closer =
         match &&
         match[2]!.startsWith(fence) &&
@@ -290,14 +364,33 @@ function scanMarkdownBlocks(text: string, base: StreamBlockCheckpoint | null): S
         if (!list && LIST_ITEM_PATTERN.test(line)) list = "item";
         if (list && match && !opener) list = "fence";
       }
-      afterContentLine = opener === undefined;
-      afterBlankLine = false;
-      const insightOpener = INSIGHT_OPEN_PATTERN.exec(line)?.[1];
-      if (insightIndent === null) insightIndent = insightOpener ?? null;
-      // The renderer skips an opener that isn't a quote's first line and may open this one instead.
-      else if (insightOpener !== undefined && insightOpener !== insightIndent) return null;
-      fence = opener ?? null;
-      if (opener) fenceIndent = line.indexOf(opener);
+      let openedDisplayMath = false;
+      if (hasDoubleDollar) {
+        let dollarIndent = 0;
+        while (dollarIndent < 3 && line[dollarIndent] === " ") dollarIndent += 1;
+        if (line[dollarIndent] === "$" && line[dollarIndent + 1] === "$") {
+          if (mayUnderline || list !== null || insightIndent !== null) return null;
+          const state = displayMathOpener(line, dollarIndent);
+          if (state === "ambiguous") return null;
+          if (state === "open") {
+            displayMath = true;
+            openedDisplayMath = true;
+          }
+        }
+      }
+      if (openedDisplayMath) {
+        afterContentLine = true;
+        afterBlankLine = false;
+      } else {
+        afterContentLine = opener === undefined;
+        afterBlankLine = false;
+        const insightOpener = INSIGHT_OPEN_PATTERN.exec(line)?.[1];
+        if (insightIndent === null) insightIndent = insightOpener ?? null;
+        // The renderer skips an opener that isn't a quote's first line and may open this one instead.
+        else if (insightOpener !== undefined && insightOpener !== insightIndent) return null;
+        fence = opener ?? null;
+        if (opener) fenceIndent = line.indexOf(opener);
+      }
     }
     const startsCode = afterContentLine && !list && insightIndent === null;
     inCode = startsCode && (inCode || !mayUnderline) && /^(?: {4}| {0,3}\t)/.test(line);
@@ -324,6 +417,7 @@ function scanMarkdownBlocks(text: string, base: StreamBlockCheckpoint | null): S
     lineStart += line.length + 1;
     previousLine = line;
   }
+  if (displayMath) return null;
   mayHaveHtmlId ||= paragraphHasId && hasHtmlId(source.slice(paragraphStart));
   // Raw HTML can supply its own ids, which renumber the slugs the formatted headings were given.
   if (hadFormattedHeading && mayHaveHtml) return null;

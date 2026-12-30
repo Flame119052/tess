@@ -2,26 +2,40 @@ import { toHtml } from "hast-util-to-html";
 import { describe, expect, it } from "vite-plus/test";
 
 import { wordsHast } from "~/markdown/wordsHast";
+import { rehypeSpeechOffsets } from "~/speech/rehypeSpeechOffsets";
 import {
   splitMarkdownBlocks,
   splitMarkdownStreamBlocks,
 } from "@t3tools/shared/markdownStreamBlocks";
 
+const addSpeechOffsets = rehypeSpeechOffsets();
+
 // Whitespace between top-level blocks collapses in the rendered message.
-const renderMarkdown = (source: string, math = false) =>
-  toHtml(
-    wordsHast(source, {
-      math,
-      breaks: false,
-      escapeHtml: false,
-      insights: source.includes("★ Insight"),
-      extensions: {},
-    }),
-  )
-    .replace(/>\s+</g, "><")
-    .trim();
+const renderMarkdown = (source: string, math = false, offset = 0) => {
+  const tree = wordsHast(source, {
+    math,
+    breaks: false,
+    escapeHtml: false,
+    insights: source.includes("★ Insight"),
+    extensions: {},
+  });
+  if (math) addSpeechOffsets(tree, offset);
+  return toHtml(tree).replace(/>\s+</g, "><").trim();
+};
 
 const html = (source: string) => renderMarkdown(source);
+
+const renderMarkdownWithOffsets = (source: string, math: boolean, offset: number) => {
+  const tree = wordsHast(source, {
+    math,
+    breaks: false,
+    escapeHtml: false,
+    insights: source.includes("★ Insight"),
+    extensions: {},
+  });
+  addSpeechOffsets(tree, offset);
+  return toHtml(tree).replace(/>\s+</g, "><").trim();
+};
 
 // The fence opens after the second block; the HTML in it is code.
 const fencedHtmlAfterTwoBlocks = [
@@ -30,6 +44,40 @@ const fencedHtmlAfterTwoBlocks = [
 ];
 
 const punctuatedHeadings = ["Step 1: Install", "Edit `markdown-stream.ts` and **wordsHast**"];
+
+const displayMathHtmlCases = [
+  "$$\nx <details> y\n\nbody\n$$\n\nAfter.",
+  "$$\nx `foo\nbar` <details>\n\nbody\n$$\n\nAfter.",
+  "$$\nx `<details>` y\n\nbody\n$$\n\nAfter.",
+  '## Foo\n\n$$\nSee <a id="foo">x</a>\n\nbody\n$$\n\n[foo](#foo)',
+];
+
+const expectMathAndSpeechRenderPreserved = (source: string) => {
+  const split = splitMarkdownStreamBlocks(source);
+  const blocks = splitMarkdownBlocks(source) ?? [source];
+  expect(blocks.join("")).toBe(source);
+  if (split !== null) {
+    expect(split.finished.join("")).toBe(source.slice(0, split.finishedLength));
+    expect(split.finished.join("") + split.tail).toBe(source);
+  }
+  for (const math of [false, true]) {
+    let offset = 0;
+    const blockHtml = blocks
+      .map((block) => {
+        const rendered = renderMarkdownWithOffsets(block, math, offset);
+        offset += block.length;
+        return rendered;
+      })
+      .join("");
+    expect(blockHtml).toBe(renderMarkdownWithOffsets(source, math, 0));
+  }
+};
+
+const expectEveryPrefixPreserved = (text: string) => {
+  for (let end = 0; end <= text.length; end++) {
+    expectMathAndSpeechRenderPreserved(text.slice(0, end));
+  }
+};
 
 describe("splitMarkdownBlocks", () => {
   it.each([
@@ -78,15 +126,31 @@ describe("splitMarkdownBlocks", () => {
     "- item\n\n  ```html\n  <p>\n<details>\n\nbody\n\n</details>",
     "★ Insight ───\n```html\n<details>\n\nbody\n```\n───\n\nafter",
     "## Review\n\nIntro\n\n- one\n- two\n-  \n\n- three\n-\n---",
+    "Before.\n\n$$\nx = 1\n\n+y\n$$\n\nAfter.",
+    "Before.\n\n$$\nx = 1 $$  \n\nAfter",
+    "Before.\n\n$$x = 1\n\ny = 2$$\n\nAfter",
+    "Before.\n\n$$\nx = \\$$\n\ny\n$$\n\nAfter",
+    "Before.\n\n$$ `$$`\n\nAfter.",
+    '## Title\n\n$$\n# Title\n\n<a id="title">x</a>\n$$\n\n[Title](#title-1)',
+    "$$\nx <details> y\n\nbody\n$$\n\nAfter.",
+    "$$\nx `foo\nbar` <details>\n\nbody\n$$\n\nAfter.",
+    "$$\nx `<details>` y\n\nbody\n$$\n\nAfter.",
+    '## Foo\n\n$$\nSee <a id="foo">x</a>\n\nbody\n$$\n\n[foo](#foo)',
   ])("renders each block as the whole text renders it, at every streamed prefix: %j", (text) => {
     for (let end = 0; end <= text.length; end++) {
       const source = text.slice(0, end);
       const blocks = splitMarkdownBlocks(source) ?? [source];
       expect(blocks.join("")).toBe(source);
       expect(blocks.map(html).join("")).toBe(html(source));
-      expect(blocks.map((block) => renderMarkdown(block, true)).join("")).toBe(
-        renderMarkdown(source, true),
-      );
+      let mathOffset = 0;
+      const blockMath = blocks
+        .map((block) => {
+          const rendered = renderMarkdown(block, true, mathOffset);
+          mathOffset += block.length;
+          return rendered;
+        })
+        .join("");
+      expect(blockMath).toBe(renderMarkdown(source, true));
     }
   });
 
@@ -158,12 +222,53 @@ describe("splitMarkdownBlocks", () => {
     },
   );
 
-  it.each(["[ref]\n\n[ref]: /later", "<details>\n\nbody\n\n</details>", "$$\na\n\nb\n$$"])(
+  it.each(["[ref]\n\n[ref]: /later", "<details>\n\nbody\n\n</details>", "\\[\na\n\\]"])(
     "keeps text with document-wide syntax whole: %j",
     (text) => {
       expect(splitMarkdownBlocks(text)).toBeNull();
     },
   );
+
+  it("splits display math as one block across blank lines", () => {
+    expect(splitMarkdownBlocks("Before.\n\n$$\na\n\nb\n$$\n\nAfter.")).toEqual([
+      "Before.\n\n",
+      "$$\na\n\nb\n$$\n\n",
+      "After.",
+    ]);
+    expect(splitMarkdownStreamBlocks("Before.\n\n$$\na\n\nb\n$$")).toEqual({
+      finished: ["Before.\n\n"],
+      finishedLength: "Before.\n\n".length,
+      tail: "$$\na\n\nb\n$$",
+    });
+  });
+
+  it.each(displayMathHtmlCases)(
+    "preserves every prefix with math on/off and speech offsets: %j",
+    (document) => {
+      expectEveryPrefixPreserved(document);
+    },
+  );
+
+  it.each(displayMathHtmlCases)(
+    "preserves every prefix with math on/off and speech offsets from a cached checkpoint: %j",
+    (document) => {
+      const prefix = "Intro.\n\nPara.\n\n";
+      // Prime the stream checkpoint through the prefix blocks.
+      splitMarkdownStreamBlocks(prefix + "Next");
+      expectEveryPrefixPreserved(prefix + document);
+    },
+  );
+
+  it.each([
+    "Before.\n\n$$$\nx\n\n$$$",
+    "Before.\n\n$$\na $$ b\n\nc\n$$\n\nAfter.",
+    "Before.\n\n$$\nx\n$$ tail\n\nAfter.",
+    "Before.\n\n$$x $y\nz\n$$\n\nAfter.",
+    "Before.\n\n$$\nx = \\$$\n\nAfter.",
+    '## Title\n\n$$\n<a id="title">x</a>\n$$\n\n[Title](#title)',
+  ])("keeps ambiguous or unclosed display math whole: %j", (text) => {
+    expect(splitMarkdownBlocks(text)).toBeNull();
+  });
 
   it.each([
     "When x < y and Array<string>, continue.\n\n",
