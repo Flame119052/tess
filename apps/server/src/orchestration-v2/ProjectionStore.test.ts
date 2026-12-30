@@ -1727,6 +1727,12 @@ it.effect("command reads narrow records and prompts without compaction", () =>
       opened.projection.providerTurns.map((turn) => turn.ordinal),
       15,
     );
+    assert.isEmpty(opened.projection.runtimeRequests);
+    assert.isFalse(
+      opening.some(([query]) =>
+        query.includes("FROM orchestration_v2_projection_runtime_requests AS request"),
+      ),
+    );
 
     const path = "file:/turn-planning-steps?vfs=memdb";
     using copy = new NodeSqlite.DatabaseSync(path);
@@ -2426,7 +2432,30 @@ const threadWorktreePathsIncludeArchivedOnRequest = Effect.gen(function* () {
       [ThreadId.make("thread:archived")]: "Title for thread:archived",
     },
   );
+
+  const batch = traceSqlStatements();
+  assert.deepEqual(yield* store.findThreads([]).pipe(Effect.withTracer(batch.tracer)), []);
+  assert.lengthOf(batch.statements, 0);
+  const archived = ThreadId.make("thread:archived");
+  const active = ThreadId.make("thread:active");
+  const ids = [deleted.id, ThreadId.make("thread:unknown"), archived, active, archived];
+  const expected = yield* Effect.forEach(ids, store.findThread);
+  assert.deepEqual(yield* store.findThreads(ids).pipe(Effect.withTracer(batch.tracer)), expected);
+  assert.lengthOf(batch.statements, 1);
 });
+
+it.effect("a batch read reports the ID of the unreadable thread", () =>
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    const id = ThreadId.make("thread:unreadable");
+    yield* store.apply(threadCreatedEvent("unreadable", makeThread(id, yield* DateTime.now)));
+    yield* sql`UPDATE orchestration_v2_projection_threads SET payload_json = '{' WHERE thread_id = ${id}`;
+    const error = yield* store.findThreads([ThreadId.make("missing"), id]).pipe(Effect.flip);
+    assert.equal(error._tag, "ProjectionStoreReadError");
+    if (error._tag === "ProjectionStoreReadError") assert.equal(error.threadId, id);
+  }).pipe(Effect.provide(layerTest)),
+);
 
 const commandReadsSkipSettledLeafNodes = Effect.gen(function* () {
   const store = yield* ProjectionStore.ProjectionStoreV2;
@@ -2919,6 +2948,7 @@ const backgroundThreadUpdatesKeepTimestamp = Effect.gen(function* () {
     },
   });
   const pinned = yield* readActivity;
+  assert.deepEqual(yield* store.listActivePinOrderKeys(), ["m"]);
   yield* assertShellIndexCoversShells();
 
   // An already-unpinned thread keeps its activity time even when replay's envelope advances.
@@ -2929,6 +2959,7 @@ const backgroundThreadUpdatesKeepTimestamp = Effect.gen(function* () {
     occurredAt: DateTime.add(createdAt, { minutes: 55 }),
     payload: { ...pinned.thread, pinnedAt: null, pinOrderKey: null },
   });
+  assert.deepEqual(yield* store.listActivePinOrderKeys(), []);
   yield* readActivity;
 });
 
@@ -4234,11 +4265,31 @@ it.effect("a fork's bounded snapshot pages into an inherited turn longer than a 
     yield* created(forkId, true);
     yield* completedTurn(forkId, RunId.make("run:fork-long-turn:fork"), 20);
 
-    const full = yield* store.getThreadSnapshot(forkId);
-    const window = yield* store.getThreadSnapshotWindow(forkId, {
-      rowLimit: THREAD_HISTORY_SNAPSHOT_ROW_LIMIT,
-      userTurnLimit: THREAD_HISTORY_PAGE_POLICY.maxUserTurns,
-    });
+    // Reading the inherited turns must not pick up the parent's newer sequence.
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`
+      INSERT INTO orchestration_events (
+        sequence, event_id, aggregate_kind, stream_id, stream_version, event_type,
+        occurred_at, actor_kind, payload_json, metadata_json, application_event_version
+      ) VALUES
+        (11, 'event:fork', 'thread', ${forkId}, 1, 'thread.created', ${DateTime.formatIso(at)}, 'user', '{}', '{}', 2),
+        (12, 'event:parent', 'thread', ${parentId}, 1, 'thread.updated', ${DateTime.formatIso(at)}, 'user', '{}', '{}', 2)
+    `;
+    const { statements, tracer } = traceSqlStatements();
+    const full = yield* store.getThreadSnapshot(forkId).pipe(Effect.withTracer(tracer));
+    const window = yield* store
+      .getThreadSnapshotWindow(forkId, {
+        rowLimit: THREAD_HISTORY_SNAPSHOT_ROW_LIMIT,
+        userTurnLimit: THREAD_HISTORY_PAGE_POLICY.maxUserTurns,
+      })
+      .pipe(Effect.withTracer(tracer));
+    assert.equal(full.snapshotSequence, 11);
+    assert.equal(window.snapshotSequence, 11);
+    const sequenceReads = statements.filter((query) => query.includes("MAX(sequence)"));
+    assert.lengthOf(sequenceReads, 2);
+    for (const query of sequenceReads) {
+      assert.include(query, "FROM orchestration_v2_projection_threads");
+    }
     const bounded = buildBoundedThreadProjection(window);
     assert.isTrue(bounded.hasMoreHistory);
 
@@ -15407,3 +15458,56 @@ it.layer(layerTest)("ProjectionStoreV2", (it) => {
       }),
   );
 });
+
+it.effect("empty record reads avoid a transaction and retain reader routing", () =>
+  Effect.gen(function* () {
+    const store = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    const now = yield* DateTime.now;
+    const threadId = ThreadId.make("thread:empty-record-read");
+    yield* store.apply(
+      threadCreatedEvent(
+        "event:empty-record-read:thread-created",
+        makeThread(threadId, now, { title: "Empty record read" }),
+      ),
+    );
+    const direct = traceSqlStatements();
+    const records = yield* store
+      .getThreadRecords(threadId, [])
+      .pipe(Effect.withTracer(direct.tracer));
+    assert.equal(records.thread.id, threadId);
+    assert.equal(direct.statements.length, 1);
+    assert.deepEqual(direct.queryTransactions, [null]);
+    const routing = traceSqlRouting();
+    yield* store.getThreadRecords(threadId, []).pipe(routing.trace);
+    assert.deepEqual([...new Set(routing.queries.map((row) => row.connection))], ["reader"]);
+    const runsTrace = traceSqlStatements();
+    yield* store.getThreadRecords(threadId, ["runs"]).pipe(Effect.withTracer(runsTrace.tracer));
+    assert.isAbove(runsTrace.statements.length, 0);
+    assert.isTrue(runsTrace.queryTransactions.every((tx) => tx !== null));
+    const filterTrace = traceSqlStatements();
+    yield* store.getThreadRecords(threadId, [], {}).pipe(Effect.withTracer(filterTrace.tracer));
+    assert.isNotNull(filterTrace.queryTransactions[0]);
+    const missing = yield* store
+      .getThreadRecords(ThreadId.make("thread:missing"), [])
+      .pipe(Effect.flip);
+    assert.equal(missing._tag, "ProjectionStoreThreadNotFoundError");
+    yield* sql.withTransaction(
+      Effect.gen(function* () {
+        yield* sql`UPDATE orchestration_v2_projection_threads SET payload_json = json_set(payload_json, '$.title', 'Uncommitted') WHERE thread_id = ${threadId}`;
+        const uncommitted = yield* store.getThreadRecords(threadId, []);
+        assert.equal(uncommitted.thread.title, "Uncommitted");
+      }),
+    );
+    yield* sql`UPDATE orchestration_v2_projection_threads SET payload_json = '{}' WHERE thread_id = ${threadId}`;
+    const malformed = yield* store.getThreadRecords(threadId, []).pipe(Effect.flip);
+    assert.equal(malformed._tag, "ProjectionStoreReadError");
+  }).pipe(
+    Effect.provide(
+      ProjectionStore.layer.pipe(
+        Layer.provide(NodeCrypto.layerDigest),
+        Layer.provideMerge(layerReaderDatabase),
+      ),
+    ),
+  ),
+);

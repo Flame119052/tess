@@ -944,11 +944,15 @@ export const OrchestratorMcpThreadHandoffResult = Schema.Struct({
 });
 export type OrchestratorMcpThreadHandoffResult = typeof OrchestratorMcpThreadHandoffResult.Type;
 
+export const OrchestratorMcpEnvironmentLinksInput = Schema.Struct({
+  probe: Schema.optional(Schema.Boolean),
+});
+
 export const OrchestratorMcpEnvironmentLink = Schema.Struct({
   environmentId: EnvironmentId,
   label: Schema.String,
-  /** Whether it answered just now. An expired link must be linked again there. */
-  status: Schema.Literals(["reachable", "unreachable", "expired"]),
+  /** Only a live probe establishes reachability. Expiry is known locally. */
+  status: Schema.Literals(["reachable", "unreachable", "expired", "unchecked"]),
   /** The most the linked environment lets this one's agents do there. */
   access: AuthMcpClientAccess,
   expiresAt: IsoDateTime,

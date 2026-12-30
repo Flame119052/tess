@@ -121,8 +121,11 @@ it.effect.each(["sqlite"] as const)(
         assert.equal((yield* Effect.exit(store.getThreadProjection(threadId)))._tag, "Failure");
       }
       assert.deepEqual(yield* store.getRunMessage(threadId, runId), message);
+      assert.deepEqual(yield* store.getRun(threadId, runId), run);
+      assert.isUndefined(yield* store.getRun(threadId, RunId.make("missing-run")));
       assert.isTrue(yield* store.canStartQueuedRun(threadId));
       yield* putRun({ ...run, queueHeld: true });
+      assert.deepEqual(yield* store.getRun(threadId, runId), { ...run, queueHeld: true });
       assert.isFalse(yield* store.canStartQueuedRun(threadId));
       yield* putRun(run);
       const blocker = { ...run, id: RunId.make("blocker"), ordinal: 2 };
@@ -134,6 +137,8 @@ it.effect.each(["sqlite"] as const)(
       assert.isTrue(yield* store.canStartQueuedRun(threadId));
       for (const barrier of ["archivedAt", "deletedAt"] as const) {
         yield* putThread({ ...thread, [barrier]: now });
+        assert.deepEqual(yield* store.getRun(threadId, runId), run);
+        assert.deepEqual(yield* store.getRunMessage(threadId, runId), message);
         assert.isFalse(yield* store.canStartQueuedRun(threadId));
       }
       yield* putThread(thread);
@@ -142,6 +147,7 @@ it.effect.each(["sqlite"] as const)(
       const otherId = ThreadId.make("thread:other");
       yield* putThread({ ...thread, id: otherId });
       assert.isUndefined(yield* store.getRunMessage(otherId, runId));
+      assert.isUndefined(yield* store.getRun(otherId, runId));
       assert.isUndefined(yield* store.getRunMessage(threadId, RunId.make("missing-run")));
       const missing = ThreadId.make("missing-thread");
       assert.instanceOf(
@@ -152,5 +158,43 @@ it.effect.each(["sqlite"] as const)(
         yield* store.getRunMessage(missing, runId).pipe(Effect.flip),
         ProjectionStore.ProjectionStoreThreadNotFoundError,
       );
+      assert.instanceOf(
+        yield* store.getRun(missing, runId).pipe(Effect.flip),
+        ProjectionStore.ProjectionStoreThreadNotFoundError,
+      );
+      if (storage === "sqlite") {
+        const sql = yield* SqlClient.SqlClient;
+        assert.isFalse(yield* store.hasRunInterruptRequest(threadId, runId));
+        yield* sql`INSERT INTO orchestration_v2_projection_turn_items
+          (turn_item_id, thread_id, run_id, ordinal, type, status, updated_at, payload_json)
+          VALUES ('stop', ${threadId}, ${runId}, 1, 'run_interrupt_request', 'completed', ${DateTime.formatIso(now)}, '{}')`;
+        assert.isTrue(yield* store.hasRunInterruptRequest(threadId, runId));
+        assert.isFalse(yield* store.hasRunInterruptRequest(otherId, runId));
+        assert.isFalse(yield* store.hasRunInterruptRequest(threadId, blocker.id));
+        yield* sql`UPDATE orchestration_v2_projection_turn_items SET status = 'cancelled'
+          WHERE turn_item_id = 'stop'`;
+        assert.isFalse(yield* store.hasRunInterruptRequest(threadId, runId));
+        assert.instanceOf(
+          yield* store.hasRunInterruptRequest(missing, runId).pipe(Effect.flip),
+          ProjectionStore.ProjectionStoreThreadNotFoundError,
+        );
+        yield* sql`UPDATE orchestration_v2_projection_messages SET thread_id = ${otherId}
+          WHERE message_id = ${messageId}`;
+        assert.isUndefined(yield* store.getRunMessage(threadId, runId));
+        assert.isUndefined(yield* store.getRunMessage(otherId, runId));
+        yield* sql`UPDATE orchestration_v2_projection_messages SET thread_id = ${threadId}, payload_json = '{broken'
+          WHERE message_id = ${messageId}`;
+        assert.instanceOf(
+          yield* store.getRunMessage(threadId, runId).pipe(Effect.flip),
+          ProjectionStore.ProjectionStoreReadError,
+        );
+        yield* sql`UPDATE orchestration_v2_projection_runs SET payload_json = '{broken'
+          WHERE run_id = ${runId}`;
+        assert.instanceOf(
+          yield* store.getRun(threadId, runId).pipe(Effect.flip),
+          ProjectionStore.ProjectionStoreReadError,
+        );
+        assert.isUndefined(yield* store.getRun(otherId, runId));
+      }
     }).pipe(Effect.provide(layerDatabase)),
 );

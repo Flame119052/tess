@@ -20,7 +20,7 @@ import type {
 import { ProviderInstanceId } from "@t3tools/contracts/providerInstance";
 import { SourceControlProviderKind } from "@t3tools/contracts/sourceControl";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
-import { describe, expect, it } from "@effect/vitest";
+import { describe, expect, it, vi } from "@effect/vitest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -625,6 +625,12 @@ describe("ThreadPullRequestServiceV2 reads", () => {
     // Shared project checkouts (cwd === repositoryPath) are never auto-linked because another
     // thread or user can switch their branches at any time.
     { name: "in the project folder", checkouts: "/workspace/wrapper", branch: null, links: false },
+    {
+      name: "in a tracked checkout when the thread has no branch",
+      checkouts: "/worktrees/wrapper/task",
+      branch: null,
+      links: true,
+    },
     // Task-folder worktrees belong to the thread; `web` stands for a checkout off its branch.
     {
       name: "in a task folder",
@@ -713,12 +719,14 @@ describe("ThreadPullRequestServiceV2 reads", () => {
             activation: Deferred.await(activation),
           });
           yield* Effect.gen(function* () {
+            using projectReads = vi.spyOn(yield* ProjectStore.ProjectStoreV2, "listShells");
             const service = yield* ThreadPullRequestService.make;
             yield* service.start();
             yield* Deferred.succeed(activation, undefined);
             // The startup sweep asks no repository.
             yield* Queue.take(refreshed);
             yield* service.drain;
+            if (branch === null) expect(projectReads).not.toHaveBeenCalled();
             expect(lookups).toEqual([]);
 
             // The first capture that finds a changed repository records its scope.

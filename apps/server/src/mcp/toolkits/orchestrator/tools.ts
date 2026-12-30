@@ -8,6 +8,7 @@ import {
   OrchestratorMcpCapabilitiesResult,
   OrchestratorMcpEnvironmentLinkInput,
   OrchestratorMcpEnvironmentLinkResult,
+  OrchestratorMcpEnvironmentLinksInput,
   OrchestratorMcpEnvironmentLinksResult,
   OrchestratorMcpEnvironmentUnlinkInput,
   OrchestratorMcpEnvironmentUnlinkResult,
@@ -362,7 +363,8 @@ const ThreadHandoffTool = Tool.make("t3_thread_handoff", {
 
 const EnvironmentLinksTool = Tool.make("t3_environment_links", {
   description:
-    "List linked environments (the user's other machines) and whether each answers now. Pass one's `environmentId` to a tool to act there; `delegate_task` takes `target.environmentId`. Expired: link it again with `t3_environment_link`.",
+    "List linked machines. `probe=false` skips the live check and returns stored labels. Pass `environmentId` to tools or `target.environmentId` to `delegate_task`. Renew expired links with `t3_environment_link`.",
+  parameters: OrchestratorMcpEnvironmentLinksInput,
   success: OrchestratorMcpEnvironmentLinksResult,
   failure: OrchestratorMcpFailure,
   failureMode: "return",

@@ -406,8 +406,8 @@ export class WorkflowStore extends Context.Service<
       stopped: ReadonlyArray<RunningThread>,
       closeAgentSteps: boolean,
     ) => Effect.Effect<void>;
-    /** Whether cleanup can start after giving recorded turns a chance to stop. */
-    readonly cancelStopReady: (runId: string) => Effect.Effect<boolean>;
+    /** Whether a cancelled run's cleanup still needs a try and can start now. */
+    readonly cancelCleanupReady: (runId: string, step: string) => Effect.Effect<boolean>;
     /** Cancelled runs of `tags` whose `onEnd` has not completed and may still be tried, with its tries. */
     readonly runsToEnd: (
       step: string,
@@ -422,9 +422,11 @@ export class WorkflowStore extends Context.Service<
       >
     >;
     /** Cancelled runs whose steps, apart from `except`, still need to be stopped or closed. */
-    readonly cancelsCutShort: (except: string) => Effect.Effect<ReadonlyArray<RunRow>>;
+    readonly cancelsCutShort: (
+      except: string,
+    ) => Effect.Effect<ReadonlyArray<Pick<RunRow, "run_id" | "engine_tag" | "ended_at">>>;
     /** Ended runs whose parent still waits to hear of it. */
-    readonly untold: Effect.Effect<ReadonlyArray<RunRow>>;
+    readonly untold: Effect.Effect<ReadonlyArray<Pick<RunRow, "run_id">>>;
     readonly stepThread: (
       runId: string,
       name: string,
@@ -1499,13 +1501,18 @@ export const make = Effect.gen(function* () {
           );
       },
     ),
-    cancelStopReady: Effect.fn("WorkflowStore.cancelStopReady")(function* (runId) {
+    cancelCleanupReady: Effect.fn("WorkflowStore.cancelCleanupReady")(function* (runId, step) {
       const rows = yield* sql`
-        SELECT 1 WHERE EXISTS (
-          SELECT 1 FROM workflow_marks WHERE run_id = ${runId} AND name = ${CANCEL_STOP_PASS}
-        ) OR NOT EXISTS (
+        SELECT 1 WHERE NOT EXISTS (
           SELECT 1 FROM workflow_steps
-          WHERE run_id = ${runId} AND kind = 'agent' AND status = 'running'
+          WHERE run_id = ${runId} AND name = ${step} AND status = 'completed'
+        ) AND (
+          EXISTS (
+            SELECT 1 FROM workflow_marks WHERE run_id = ${runId} AND name = ${CANCEL_STOP_PASS}
+          ) OR NOT EXISTS (
+            SELECT 1 FROM workflow_steps
+            WHERE run_id = ${runId} AND kind = 'agent' AND status = 'running'
+          )
         )
       `.pipe(Effect.orDie);
       return rows.length > 0;
@@ -1524,8 +1531,8 @@ export const make = Effect.gen(function* () {
     }),
     // CROSS JOIN starts from the few running steps: SQLite would otherwise read every cancelled run.
     cancelsCutShort: Effect.fn("WorkflowStore.cancelsCutShort")(function* (except) {
-      return yield* sql<RunRow>`
-        SELECT r.* FROM (
+      return yield* sql<Pick<RunRow, "run_id" | "engine_tag" | "ended_at">>`
+        SELECT r.run_id, r.engine_tag, r.ended_at FROM (
           SELECT DISTINCT run_id FROM workflow_steps
           WHERE status = 'running' AND name != ${except}
         ) s
@@ -1534,8 +1541,8 @@ export const make = Effect.gen(function* () {
       `.pipe(Effect.orDie);
     }),
     // CROSS JOIN keeps the few open waits outside: SQLite would otherwise read every run.
-    untold: sql<RunRow>`
-      SELECT c.* FROM workflow_waits w
+    untold: sql<Pick<RunRow, "run_id">>`
+      SELECT c.run_id FROM workflow_waits w
       CROSS JOIN workflow_runs c ON c.parent_run_id = w.run_id AND c.parent_wait = w.name
       WHERE w.signalled_at IS NULL AND c.ended_at IS NOT NULL
     `.pipe(Effect.orDie),

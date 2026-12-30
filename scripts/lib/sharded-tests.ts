@@ -1,6 +1,5 @@
 // oxlint-disable effecttsgo/node-builtin-import -- Vitest discovery runs outside the application runtime.
 import * as NodePath from "node:path";
-import { createVitest } from "vite-plus/test/node";
 
 export async function shardedTestFiles(root: string, shard: string) {
   const match = /^(\d+)\/(\d+)$/.exec(shard);
@@ -9,6 +8,7 @@ export async function shardedTestFiles(root: string, shard: string) {
   if (!Number.isSafeInteger(index) || !Number.isSafeInteger(count) || index < 1 || index > count) {
     throw new Error("Shard must be index/count with 1 <= index <= count");
   }
+  const { createVitest } = await import("vite-plus/test/node");
   const context = await createVitest("test", { root, watch: false, shard });
   try {
     const files = await context.globTestSpecifications();

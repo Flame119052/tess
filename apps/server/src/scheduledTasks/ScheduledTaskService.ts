@@ -646,7 +646,7 @@ export const layer = Layer.effect(
       Effect.asVoid,
     );
 
-    const selectAllRows = () =>
+    const selectRows = (status?: "running") =>
       sql<ScheduledTaskRow>`
       SELECT
         task_id,
@@ -678,13 +678,14 @@ export const layer = Layer.effect(
         webhook_token,
         webhook_secret
       FROM scheduled_tasks
+      ${status === undefined ? sql`` : sql`WHERE last_run_status = ${status}`}
       -- Not updated_at: toggles, runs and edits rewrite it, and clients render
       -- this order as-is, so rows would move under the pointer.
       ORDER BY created_at DESC, task_id ASC
     `.pipe(NodeSqliteClient.readOnly);
 
     const listRows = Effect.fn("ScheduledTaskService.listRows")(function* () {
-      const rows = yield* selectAllRows();
+      const rows = yield* selectRows();
       const origin = yield* readWebhookOrigin;
       return yield* Effect.forEach(
         rows,
@@ -2069,8 +2070,7 @@ export const layer = Layer.effect(
 
     // Recover crash-left running rows that the due-task filter would otherwise skip forever.
     yield* Effect.gen(function* () {
-      const rows = yield* selectAllRows();
-      const stuck = rows.filter((row) => row.last_run_status === "running");
+      const stuck = yield* selectRows("running");
       if (stuck.length === 0) return;
       const now = yield* localNow;
       yield* Effect.forEach(

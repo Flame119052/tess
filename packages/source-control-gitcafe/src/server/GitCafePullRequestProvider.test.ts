@@ -505,6 +505,49 @@ describe("GitCafePullRequestProvider", () => {
     }).pipe(Effect.provide(server.layer));
   });
 
+  it.effect.each([1, 2])(
+    "skips %s-page commits for conversation reads while keeping the timeline",
+    (commitPages) => {
+      const comment = { ...root, id: "c1", threadId: "c1", body: "Looks good", path: null };
+      const server = fakeGitCafe({
+        "GET /repos/owner/repo/pulls/7": pull,
+        "GET /repos/owner/repo/pulls/7/comments": { items: [comment], next: null },
+        "GET /repos/owner/repo/pulls/7/reviews": { items: [], next: null },
+        "GET /repos/owner/repo/pulls/7/reactions/": { items: [], next: null },
+        "GET /repos/owner/repo/pulls/7/commits": (request: SentRequest) => {
+          const page = request.query.has("after") ? 2 : 1;
+          return {
+            items: [{ oid: headOid, summary: `Commit ${page}`, time: 1_788_000_000 }],
+            truncated: false,
+            next: page < commitPages ? "next-page" : null,
+            headOid,
+          };
+        },
+      });
+      return Effect.gen(function* () {
+        const provider = yield* GitCafePullRequestProvider.make;
+        for (const mode of [undefined, { commentsAfter: null, reviewsAfter: null }] as const) {
+          server.sent.length = 0;
+          const activity = yield* provider.getChangeRequestActivity(target, mode);
+          assert.deepStrictEqual(
+            activity.commits.map((commit) => commit.messageHeadline),
+            Array.from({ length: commitPages }, (_, index) => `Commit ${index + 1}`),
+          );
+          assert.strictEqual(server.sent.length, 4 + commitPages);
+        }
+        server.sent.length = 0;
+        const conversation = yield* provider.getChangeRequestActivity(target, "conversation");
+        assert.deepStrictEqual(conversation.commits, []);
+        assert.deepStrictEqual(
+          conversation.comments.map((entry) => entry.body),
+          ["Looks good"],
+        );
+        assert.strictEqual(server.sent.length, 4);
+        assert.isFalse(server.sent.some((request) => request.path.endsWith("/commits")));
+      }).pipe(Effect.provide(server.layer));
+    },
+  );
+
   it.effect("submits a review against the pull request's current head", () => {
     const server = fakeGitCafe({
       "GET /repos/owner/repo/pulls/7": pull,

@@ -2144,6 +2144,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       const eventSink = yield* EventSink.EventSinkV2;
       const executor = yield* ThreadCommandExecutor.ThreadCommandExecutor;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
       const now = yield* DateTime.now;
       const delegate = Effect.fnUntraced(function* (parentThreadId: ThreadId) {
         yield* orchestrator.dispatch({
@@ -2191,6 +2192,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
         const childRun = (yield* orchestrator.getThreadProjection(childThreadId)).runs[0]!;
         const requestId = RuntimeRequestId.make(`${childThreadId}:question`);
         return {
+          childThreadId,
           wakeMessageId: MessageId.make(
             `message:delegated-task-question:${parentThreadId}:${requestId}`,
           ),
@@ -2218,10 +2220,12 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
           }),
         };
       });
+      const getThread = vi.fn(projections.getThread);
       // Started as server.ts starts it, so its wakes come from its own event stream.
       yield* DelegatedTaskQuestionReactor.DelegatedTaskQuestionReactor.pipe(
         Effect.flatMap((reactor) => reactor.start()),
         Effect.provide(DelegatedTaskQuestionReactor.layer),
+        Effect.provideService(ProjectionStore.ProjectionStoreV2, { ...projections, getThread }),
       );
       const busyThreadId = ThreadId.make("runtime-question-wake-busy");
       const busy = yield* delegate(busyThreadId);
@@ -2257,6 +2261,10 @@ it.layer(layerTest)("OrchestrationV2LayerLive", (it) => {
       yield* TestClock.adjust("1 minute");
       yield* Fiber.join(busyLock);
 
+      assert.sameMembers(
+        getThread.mock.calls.map(([id]) => id),
+        [busy.childThreadId, idle.childThreadId],
+      );
       assert.deepEqual(order, ["idle coordinator woken", "busy coordinator's lock released"]);
     }),
   );

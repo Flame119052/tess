@@ -634,7 +634,17 @@ const failureOf = (result: McpSchema.CallToolResult) => {
 it.effect("an agent here works on a linked environment's threads within its own modes", () =>
   Effect.scoped(
     Effect.gen(function* () {
-      const { a, seen } = yield* setupLinked("auto");
+      const { a, b, seen } = yield* setupLinked("auto");
+
+      const before = yield* Ref.get(b.probes);
+      const saved = yield* a.call("thread:laptop-full", "t3_environment_links", { probe: false });
+      expect(yield* Ref.get(b.probes)).toBe(before);
+      expect(saved.structuredContent).toMatchObject({
+        environmentId: laptop.environmentId,
+        links: [
+          { environmentId: box.environmentId, label: "Box", status: "unchecked", access: "auto" },
+        ],
+      });
 
       const listed = yield* a.call("thread:laptop-full", "t3_environment_links", {});
       expect(listed.structuredContent).toMatchObject({

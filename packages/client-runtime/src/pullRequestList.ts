@@ -341,10 +341,11 @@ export function filterPullRequestList<
   const reachable = (entry: Entry) =>
     !connectedEnvironmentIds ||
     (entry.environmentId !== undefined && connectedEnvironmentIds.has(entry.environmentId));
+  const coverage = coveredRepositories?.size ? coveredRepositories : undefined;
   const unique = new Map<string, Entry>();
   for (const entry of filtered) {
-    if (coveredRepositories && !reachable(entry)) {
-      const coveredViewers = coveredRepositories.get(pullRequestListEntryRepositoryKey(entry));
+    if (coverage && !reachable(entry)) {
+      const coveredViewers = coverage.get(pullRequestListEntryRepositoryKey(entry));
       if (coveredViewers !== undefined) {
         if (!viewerScoped) continue;
         const viewerKey = entry.environmentId ? `${entry.environmentId} ${entry.host}` : entry.host;

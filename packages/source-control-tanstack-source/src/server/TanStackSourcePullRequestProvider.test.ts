@@ -78,7 +78,14 @@ const RESPONSES: Record<string, unknown> = {
     headSha: null,
     mergeBaseSha: null,
     available: true,
-    commits: [],
+    commitsTruncated: false,
+    commits: [
+      {
+        sha: "e".repeat(40),
+        title: "Fix the thing",
+        author: { name: "Bob", timestamp: 1 },
+      },
+    ],
   },
   "/repos/acme/web/pulls?state=closed": { items: [MERGED_PULL, CLOSED_PULL], next: null },
   "/repos/acme/web/pulls/43": CLOSED_PULL,
@@ -86,17 +93,8 @@ const RESPONSES: Record<string, unknown> = {
   "/user": { username: "alice" },
 };
 
-const api = TanStackSourceApi.TanStackSourceApi.of({
-  request: (input) =>
-    input.path in RESPONSES
-      ? Effect.succeed(JSON.stringify(RESPONSES[input.path]))
-      : Effect.die(`unexpected ${input.path}`),
-  response: () => Effect.die("unexpected response read"),
-});
-
-const provider = TanStackSourcePullRequestProvider.make.pipe(
+const withServices = TanStackSourcePullRequestProvider.make.pipe(
   Effect.provide(Digest.layerWebCrypto),
-  Effect.provideService(TanStackSourceApi.TanStackSourceApi, api),
   Effect.provideService(
     Credentials.TanStackSourceCredentials,
     Credentials.TanStackSourceCredentials.of({
@@ -110,6 +108,24 @@ const provider = TanStackSourcePullRequestProvider.make.pipe(
     HttpClient.make(() => Effect.die("unexpected http request")),
   ),
 );
+
+const makeProvider = (paths?: Array<string>) =>
+  withServices.pipe(
+    Effect.provideService(
+      TanStackSourceApi.TanStackSourceApi,
+      TanStackSourceApi.TanStackSourceApi.of({
+        request: (input) => {
+          paths?.push(input.path);
+          return input.path in RESPONSES
+            ? Effect.succeed(JSON.stringify(RESPONSES[input.path]))
+            : Effect.die(`unexpected ${input.path}`);
+        },
+        response: () => Effect.die("unexpected response read"),
+      }),
+    ),
+  );
+
+const provider = makeProvider();
 
 describe("TanStackSourcePullRequestProvider.getChangeRequest", () => {
   // A client without this host's definition percent-encodes the owner's `@`; stored links
@@ -137,6 +153,36 @@ describe("TanStackSourcePullRequestProvider.getChangeRequest", () => {
   );
 });
 
+describe("TanStackSourcePullRequestProvider.getChangeRequestPreview", () => {
+  it.effect("reads a private preview from the pull request alone", () =>
+    Effect.gen(function* () {
+      const repository = "%40acme/web.private";
+      const requests: Array<string> = [];
+      const provider = yield* makeProvider(requests);
+      const preview = yield* (provider.getChangeRequestPreview ?? provider.getChangeRequest)({
+        host: HOST,
+        repository,
+        number: 42,
+        cwd: "/repo",
+      });
+      assert.deepStrictEqual(requests, ["/repos/acme/web/pulls/42"]);
+      assert.deepInclude(preview, {
+        number: 42,
+        title: "Fix the thing",
+        url: `https://${HOST}/@acme/web/pull/42`,
+        author: {
+          login: "bob",
+          name: null,
+          avatarUrl: `https://${HOST}/avatars/bob`,
+        },
+        state: "open",
+        isDraft: false,
+        createdAt: "1970-01-01T00:00:01.000Z",
+      });
+    }),
+  );
+});
+
 describe("TanStackSourcePullRequestProvider.listChangeRequests", () => {
   it.effect("lists closed pull requests without the merged ones", () =>
     Effect.gen(function* () {
@@ -160,16 +206,29 @@ describe("TanStackSourcePullRequestProvider.listChangeRequests", () => {
 describe("TanStackSourcePullRequestProvider.getChangeRequestActivity", () => {
   it.effect("reads the comments of a timeline that also holds events", () =>
     Effect.gen(function* () {
-      const activity = yield* (yield* provider).getChangeRequestActivity({
-        host: HOST,
-        repository: "acme/web",
-        number: 42,
-        cwd: "/repo",
-      });
+      const requests: Array<string> = [];
+      const api = yield* makeProvider(requests);
+      const target = { host: HOST, repository: "acme/web", number: 42, cwd: "/repo" };
+      const conversation = yield* api.getChangeRequestActivity(target, "conversation");
       assert.deepStrictEqual(
-        activity.comments.map((comment) => comment.body),
+        conversation.comments.map((comment) => comment.body),
         ["Looks good"],
       );
+      assert.deepStrictEqual(conversation.commits, []);
+      assert.deepStrictEqual(requests.toSorted(), [
+        "/repos/acme/web/issues/42",
+        "/repos/acme/web/pulls/42/comments",
+      ]);
+      for (const mode of [undefined, { commentsAfter: null, reviewsAfter: null }] as const) {
+        requests.length = 0;
+        const activity = yield* api.getChangeRequestActivity(target, mode);
+        assert.strictEqual(requests.length, 3);
+        assert.deepStrictEqual(
+          activity.commits.map((commit) => commit.oid),
+          ["e".repeat(40)],
+        );
+        assert.deepStrictEqual({ ...activity, commits: [] }, conversation);
+      }
     }),
   );
 });

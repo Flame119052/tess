@@ -50,7 +50,7 @@ const makeReconcileWith = Effect.fn("WorktreeBranchSync.makeReconcileWith")(func
         .map((thread) => [thread.threadId, thread.worktreePath]),
     );
     if (matchingThreads.size === 0) return;
-    const rows = yield* Effect.forEach(matchingThreads.keys(), projections.findThread, opts);
+    const rows = yield* projections.findThreads([...matchingThreads.keys()]);
     const live = rows.flatMap((t) => (t !== null && t.deletedAt === null ? [t] : []));
     const sharing = live.filter(
       (thread) =>

@@ -379,15 +379,16 @@ describe("omitOlderSettledShells", () => {
         sideChat: true,
       },
     });
+    const withTies = [row("newest-tie", 0.1), ...newest.slice(1), row("b-at-cut", 2.4)];
     const result = omit([
-      ...newest,
-      sideChat,
       row("old", 30),
+      ...withTies,
+      sideChat,
       row("b-old", 40),
       row("unsettled", null),
     ]);
     expect(result.threads.map((thread) => thread.id)).toEqual([
-      ...newest.map((thread) => thread.id),
+      ...withTies.map((thread) => thread.id),
       "side-chat",
       "unsettled",
     ]);
@@ -565,7 +566,9 @@ describe("shellStreamItemsFromInitialSnapshot", () => {
       ...emptyShellSnapshot,
       projects: [
         { id: "project-a", workspaceRoot: "/workspace/a", repositoryIdentity: identity },
+        { id: "project-c", workspaceRoot: "/workspace/b", repositoryIdentity: identity },
         { id: "project-b", workspaceRoot: "/workspace/b", repositoryIdentity: null },
+        { id: "project-d", workspaceRoot: "/workspace/b", repositoryIdentity: identity },
       ],
       threads: [shellFixture({})],
     } as unknown as OrchestrationV2ShellSnapshot;
@@ -579,17 +582,17 @@ describe("shellStreamItemsFromInitialSnapshot", () => {
 
     const mixed = shellStreamItemsFromInitialSnapshot({
       snapshot,
-      resolvedRepositoryIdentityRoots: ["/workspace/a", "/workspace/b"],
+      resolvedRepositoryIdentityRoots: ["/workspace/a", "/missing", "/workspace/b", "/missing"],
     });
     expect(mixed).toHaveLength(2);
     expect(mixed[1]).toMatchObject({
       kind: "snapshot",
       snapshot: {
-        projects: [{ id: "project-b", workspaceRoot: "/workspace/b", repositoryIdentity: null }],
+        projects: snapshot.projects.slice(1),
         threads: [],
         archivedThreads: [],
       },
-      resolvedRepositoryIdentityRoots: ["/workspace/b"],
+      resolvedRepositoryIdentityRoots: ["/missing", "/workspace/b"],
     });
 
     const resumed = shellStreamItemsFromResumeSnapshot({

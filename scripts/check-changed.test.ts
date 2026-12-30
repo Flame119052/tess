@@ -169,7 +169,7 @@ function launcherFixture() {
     import fs from 'node:fs';
     import path from 'node:path';
     const args = process.argv.slice(2);
-    fs.writeFileSync(path.join(process.env.RECORDS, process.pid + '.json'), JSON.stringify({ args, cwd: process.cwd() }));
+    fs.writeFileSync(path.join(process.env.RECORDS, process.pid + '.json'), JSON.stringify({ args, cwd: process.cwd(), ...(args[0] === "test" && { workers: process.env.VITEST_MAX_WORKERS }) }));
     if (process.env.FORMAT_ADD_FILE && args[0] === 'fmt' && !args.includes('--check')) {
       const dest = path.join(process.cwd(), process.env.FORMAT_ADD_FILE);
       fs.mkdirSync(path.dirname(dest), { recursive: true });
@@ -256,7 +256,7 @@ function launcherFixture() {
         },
       );
     },
-    calls: (): Array<{ args: Array<string>; cwd: string }> =>
+    calls: (): Array<{ args: Array<string>; cwd: string; workers?: string }> =>
       NodeFS.readdirSync(records).map((file) =>
         JSON.parse(NodeFS.readFileSync(NodePath.join(records, file), "utf8")),
       ),
@@ -280,6 +280,30 @@ it("invalidates cached checks for same-size tracked binary edits", () => {
   project.write(project.source, "a\0c");
   expect(run()).toContain("cache: updated");
 });
+
+it.each([
+  { concurrency: 1, inherited: "8", expected: "1" },
+  { concurrency: 2, inherited: "1", expected: "1" },
+])(
+  "bounds both test runners at $concurrency with an inherited limit of $inherited",
+  ({ concurrency, inherited, expected }) => {
+    using project = launcherFixture();
+    for (const name of ["one", "two", "three"]) {
+      project.write(`packages/example/${name}.test.ts`, "export {};\n");
+      project.write(`.github/scripts/${name}.test.cjs`, "module.exports = {};\n");
+    }
+    const result = project.run("", ["--concurrency", String(concurrency)], {
+      VITEST_MAX_WORKERS: inherited,
+    });
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    const calls = project.calls();
+    expect(calls.find(({ args }) => args[0] === "test")?.workers).toBe(expected);
+    const node = calls.find(({ args }) => args.includes("--test"));
+    expect(node?.args).toContain(
+      `--test-concurrency=${Math.max(1, Math.min(concurrency, NodeOS.availableParallelism() - 1))}`,
+    );
+  },
+);
 
 it("checks changed source paths through the Windows launcher", () => {
   using project = launcherFixture();

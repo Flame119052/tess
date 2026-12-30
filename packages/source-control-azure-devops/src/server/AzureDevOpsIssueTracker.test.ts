@@ -221,6 +221,19 @@ describe("AzureDevOpsIssueTracker", () => {
           closesIssue: false,
         },
       ]);
+      expect(seen).toHaveLength(5);
+      expect(seen.filter((args) => args.includes("updates"))).toHaveLength(1);
+      seen.length = 0;
+      const brief = yield* api.getIssue({
+        cwd: "/w",
+        host: "dev.azure.com",
+        scope: "acme/Web App",
+        key: "7",
+        brief: true,
+      });
+      expect(seen).toHaveLength(4);
+      expect(seen.filter((args) => args.includes("updates"))).toEqual([]);
+      expect(brief).toEqual({ ...issue, events: [] });
     }),
   );
 
@@ -306,6 +319,10 @@ describe("AzureDevOpsIssueTracker", () => {
       // Work item 7 is in "Web App", so another project's scope is told it does not exist.
       const elsewhere = yield* Effect.flip(api.getIssue({ ...target, scope: "acme/Other" }));
       expect(elsewhere).toMatchObject({ operation: "getIssue", reason: "not-found" });
+      const elsewhereBrief = yield* Effect.flip(
+        api.getIssue({ ...target, scope: "acme/Other", brief: true }),
+      );
+      expect(elsewhereBrief).toMatchObject({ operation: "getIssue", reason: "not-found" });
       broken.add("workitemtypes");
       const workflow = yield* Effect.flip(api.getIssue({ ...target, scope: "acme/Other" }));
       expect(workflow).toMatchObject({ operation: "getIssue", reason: "failed" });

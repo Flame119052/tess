@@ -366,13 +366,13 @@ export const make = Effect.gen(function* () {
       );
     },
 
-    getChangeRequestActivity: (input) => {
+    getChangeRequestActivity: (input, mode) => {
       const target = { repository: input.repository, number: input.number };
       return Effect.all(
         [
           api.getPullRequest(target),
           recoverRead(api.listComments(target), { comments: [], threads: [], truncated: true }),
-          recoverRead(api.listCommits(target), []),
+          mode === "conversation" ? Effect.succeed([]) : recoverRead(api.listCommits(target), []),
         ],
         { concurrency: 3 },
       ).pipe(
