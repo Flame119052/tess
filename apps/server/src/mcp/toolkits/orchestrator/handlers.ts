@@ -287,11 +287,11 @@ const handlers = {
         };
       }),
   ),
-  t3_environment_links: McpToolAccess.reads(() =>
+  t3_environment_links: McpToolAccess.reads(({ probe }) =>
     Effect.gen(function* () {
       const scope = yield* McpInvocationContext.McpInvocationContext;
       const forwarding = yield* PeerForwarding.PeerForwarding;
-      return yield* forwarding.links(scope);
+      return yield* forwarding.links(scope, probe);
     }),
   ),
   // A link lets every agent here reach the other environment, so it is an
