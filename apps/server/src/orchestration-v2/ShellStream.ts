@@ -77,11 +77,15 @@ export const planShellResume = Effect.fnUntraced(function* (
   }
   const replayGap = headSequence - afterSequence;
   if (replayGap < 0) return { kind: "snapshot" } satisfies ShellResumePlan;
-  // The log already coalesced one batch. Across batches a parent may appear both before and
-  // after a waking child. Keeping only its last update would force a snapshot in guardShellChains.
-  if (replayGap <= SHELL_EVENT_BATCH_SIZE) {
+  // Across batches, coalescing a parent updated before and after a waking child would put
+  // the child first and force a snapshot in guardShellChains. A lone thread has no such ordering.
+  if (replayGap <= SHELL_RESUME_MAX_GAP) {
     const changes = yield* events.shellChangesAfter(afterSequence);
-    if (changes?.throughSequence === headSequence) {
+    if (
+      changes?.throughSequence === headSequence &&
+      (replayGap <= SHELL_EVENT_BATCH_SIZE ||
+        (changes.changes.length === 1 && "threadId" in changes.changes[0]!))
+    ) {
       return { kind: "changes", ...changes } satisfies ShellResumePlan;
     }
   }
@@ -241,18 +245,27 @@ interface ShellTrimFacts {
 
 const NEWEST_SETTLED_KEPT = 25;
 
-/** With fewer than 25 settled, the oldest one is the cut, so nothing is older. */
+/** Keep the newest 25 timestamps in descending order. Ties still occupy separate slots. */
 function newestSettledCutMs(rows: ReadonlyArray<ShellTrimRow>): number | undefined {
-  const settledTimes = rows
-    .flatMap((row) =>
-      isListedThreadLineage(row.lineage) &&
-      row.settledOverride === "settled" &&
-      row.settledAt !== null
-        ? [DateTime.toEpochMillis(row.settledAt)]
-        : [],
-    )
-    .sort((left, right) => right - left);
-  return settledTimes[NEWEST_SETTLED_KEPT - 1] ?? settledTimes.at(-1);
+  const newest: number[] = [];
+  for (const row of rows) {
+    if (
+      !isListedThreadLineage(row.lineage) ||
+      row.settledOverride !== "settled" ||
+      row.settledAt === null
+    ) {
+      continue;
+    }
+    const time = DateTime.toEpochMillis(row.settledAt);
+    const cut = newest[NEWEST_SETTLED_KEPT - 1];
+    if (cut !== undefined) {
+      if (time <= cut) continue;
+      newest.pop();
+    }
+    const position = newest.findIndex((other) => other < time);
+    newest.splice(position < 0 ? newest.length : position, 0, time);
+  }
+  return newest.at(-1);
 }
 
 function shellTrimFacts(rows: ReadonlyArray<ShellTrimRow>): ShellTrimFacts {
@@ -452,7 +465,9 @@ function selectSubscriberThreads(
     entry.lineage.workflowStep === true
       ? { ...entry, lineage: { ...entry.lineage, workflowStep: false } }
       : entry;
-  const stepBeforeMs = newestSettledCutMs(index.map(asListed));
+  const stepBeforeMs = index.some((entry) => entry.lineage.workflowStep === true)
+    ? newestSettledCutMs(index.map(asListed))
+    : beforeMs;
   const isOlderSettled = (entry: ActiveShellIndexEntry) => {
     const cutMs = entry.lineage.workflowStep === true ? stepBeforeMs : beforeMs;
     return cutMs !== undefined && isOlderSettledThreadShell(asListed(entry), cutMs);
@@ -758,6 +773,16 @@ export function composeShellStreamWithEnrichment<A, E, R, A2, E2, R2, A3, E3, R3
 
 const sameProjects = Schema.toEquivalence(Schema.Array(ProjectShellSchema));
 
+function projectsByResolvedRoot(
+  projects: ReadonlyArray<OrchestrationProjectShell>,
+  roots: ReadonlyArray<string>,
+) {
+  const byRoot = new Map<string, OrchestrationProjectShell[]>();
+  for (const root of roots) byRoot.set(root, []);
+  for (const project of projects) byRoot.get(project.workspaceRoot)?.push(project);
+  return byRoot;
+}
+
 export function dedupeShellEnrichment<E, R>(
   stream: Stream.Stream<OrchestrationV2ShellStreamItem, E, R>,
 ): Stream.Stream<OrchestrationV2ShellStreamItem, E, R> {
@@ -779,11 +804,9 @@ export function dedupeShellEnrichment<E, R>(
           sent.clear();
           return true;
         }
-        const byRoot = new Map(
-          item.resolvedRepositoryIdentityRoots.map((root) => [
-            root,
-            item.snapshot.projects.filter((project) => project.workspaceRoot === root),
-          ]),
+        const byRoot = projectsByResolvedRoot(
+          item.snapshot.projects,
+          item.resolvedRepositoryIdentityRoots,
         );
         const unchanged = [...byRoot].every(([root, projects]) => {
           const prior = sent.get(root);
@@ -801,37 +824,25 @@ export function shellStreamItemFromEnrichmentRefresh(input: {
   readonly snapshot: OrchestrationV2ShellSnapshot;
   readonly changes: ReadonlyArray<{ readonly workspaceRoot: string }>;
 }): Extract<OrchestrationV2ShellStreamItem, { readonly kind: "snapshot" }> {
-  const resolvedRepositoryIdentityRoots = [
-    ...new Set(input.changes.map((change) => change.workspaceRoot)),
-  ];
-  return {
-    kind: "snapshot",
-    snapshot: {
-      ...input.snapshot,
-      projects: input.snapshot.projects.filter((project) =>
-        resolvedRepositoryIdentityRoots.includes(project.workspaceRoot),
-      ),
-      threads: [],
-      archivedThreads: [],
-    },
-    resolvedRepositoryIdentityRoots,
-  };
+  return enrichmentSnapshotItem(
+    input.snapshot,
+    new Set(input.changes.map((change) => change.workspaceRoot)),
+  );
 }
 
 function enrichmentSnapshotItem(
   snapshot: OrchestrationV2ShellSnapshot,
-  roots: ReadonlyArray<string>,
+  roots: ReadonlySet<string>,
 ): Extract<OrchestrationV2ShellStreamItem, { readonly kind: "snapshot" }> {
-  const uniqueRoots = [...new Set(roots)];
   return {
     kind: "snapshot",
     snapshot: {
       ...snapshot,
-      projects: snapshot.projects.filter((project) => uniqueRoots.includes(project.workspaceRoot)),
+      projects: snapshot.projects.filter((project) => roots.has(project.workspaceRoot)),
       threads: [],
       archivedThreads: [],
     },
-    resolvedRepositoryIdentityRoots: uniqueRoots,
+    resolvedRepositoryIdentityRoots: [...roots],
   };
 }
 
@@ -848,19 +859,17 @@ export function shellStreamItemsFromInitialSnapshot(input: {
   }
   // Authoritative snapshots already apply non-null repository identities; a marked follow-up
   // is only needed so clients clear a stale cached identity on roots resolved to null.
-  const hasResolvedIdentity = (root: string) => {
-    let matched = false;
-    for (const project of input.snapshot.projects) {
-      if (project.workspaceRoot !== root) continue;
-      matched = true;
-      if (project.repositoryIdentity == null) return false;
-    }
-    return matched;
-  };
-  const rootsToConfirmNull = [...new Set(input.resolvedRepositoryIdentityRoots)].filter(
-    (root) => !hasResolvedIdentity(root),
+  const byRoot = projectsByResolvedRoot(
+    input.snapshot.projects,
+    input.resolvedRepositoryIdentityRoots,
   );
-  if (rootsToConfirmNull.length === 0) {
+  const rootsToConfirmNull = new Set<string>();
+  for (const [root, projects] of byRoot) {
+    if (projects.length === 0 || projects.some((project) => project.repositoryIdentity == null)) {
+      rootsToConfirmNull.add(root);
+    }
+  }
+  if (rootsToConfirmNull.size === 0) {
     return [authoritative];
   }
   return [authoritative, enrichmentSnapshotItem(input.snapshot, rootsToConfirmNull)];
@@ -873,7 +882,7 @@ export function shellStreamItemsFromResumeSnapshot(input: {
   if (input.resolvedRepositoryIdentityRoots.length === 0) {
     return [];
   }
-  return [enrichmentSnapshotItem(input.snapshot, input.resolvedRepositoryIdentityRoots)];
+  return [enrichmentSnapshotItem(input.snapshot, new Set(input.resolvedRepositoryIdentityRoots))];
 }
 
 const UNCHANGED_THREAD_SHELL_RESEND_MS = 5_000;

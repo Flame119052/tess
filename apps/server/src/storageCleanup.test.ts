@@ -541,19 +541,29 @@ const cleanupFixture = (
                         }),
                       },
                     ]
-                  : strings.join("").includes("deleted_at IS NOT NULL")
-                    ? deletedThreads.map((thread) => ({
-                        payload_json: JSON.stringify(thread),
-                        workspaceRoot: repo,
-                      }))
-                    : strings.join("").includes('AS "worktreePath"')
-                      ? [
-                          ...threads.flatMap((thread) => thread.worktreePath ?? []),
-                          ...storedWorktreePaths,
-                        ].map((worktreePath) => ({ worktreePath }))
-                      : strings.join("").includes("scheduled_tasks")
-                        ? scheduledThreadIds.map((threadId) => ({ threadId }))
-                        : [],
+                  : strings.join("").includes('AS "present"')
+                    ? [
+                        {
+                          present: threads.some(
+                            (thread) => thread.deletedAt === null && thread.worktreePath !== null,
+                          )
+                            ? 1
+                            : 0,
+                        },
+                      ]
+                    : strings.join("").includes("deleted_at IS NOT NULL")
+                      ? deletedThreads.map((thread) => ({
+                          payload_json: JSON.stringify(thread),
+                          workspaceRoot: repo,
+                        }))
+                      : strings.join("").includes('AS "worktreePath"')
+                        ? [
+                            ...threads.flatMap((thread) => thread.worktreePath ?? []),
+                            ...storedWorktreePaths,
+                          ].map((worktreePath) => ({ worktreePath }))
+                        : strings.join("").includes("scheduled_tasks")
+                          ? scheduledThreadIds.map((threadId) => ({ threadId }))
+                          : [],
             )) as unknown as SqlClient.SqlClient),
       ),
       Effect.provideService(GitManager.GitManager, {
@@ -2733,6 +2743,92 @@ describe("deleted thread worktrees", () => {
       });
       expect(yield* fixture.fs.exists(fixture.worktree)).toBe(true);
     }).pipe(Effect.provide(cleanupTestLayer)),
+  );
+});
+
+describe("worktree sweep shell reads", () => {
+  it.effect(
+    "skips the shell snapshot when no thread has a worktree and still reports orphans",
+    () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const fixture = yield* cleanupFixture();
+        fixture.setThreads([]);
+        fixture.setDeletedThreads([]);
+        fixture.setStoredWorktreePaths([]);
+        yield* fixture.command(fixture.repo, ["worktree", "remove", fixture.worktree]);
+        const orphan = `${fixture.config.worktreesDir}/repository/orphan`;
+        yield* fixture.fs.makeDirectory(orphan, { recursive: true });
+        yield* fixture.fs.utimes(orphan, 1, 1);
+
+        const report = yield* fixture.service.runNow;
+
+        expect(fixture.snapshotReads()).toBe(0);
+        expect(report.entries).toContainEqual(
+          expect.objectContaining({
+            path: orphan,
+            reason: "No thread uses this folder, and it isn't a git worktree",
+          }),
+        );
+      }).pipe(Effect.provide(cleanupTestLayer)),
+  );
+
+  it.effect.each(["deleted-only", "archived-only", "live"] as const)(
+    "reads the shell snapshot for %s worktree candidates",
+    (kind) =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const fixture = yield* cleanupFixture();
+        const candidate = shell({ branch: "feature", worktreePath: fixture.worktree });
+        fixture.setThreads(
+          kind === "live"
+            ? [candidate]
+            : kind === "archived-only"
+              ? [{ ...candidate, archivedAt: at(-DAY_MS) }]
+              : [],
+        );
+        fixture.setDeletedThreads(
+          kind === "deleted-only" ? [{ ...candidate, deletedAt: at(-DAY_MS) }] : [],
+        );
+        fixture.setStoredWorktreePaths([fixture.worktree]);
+
+        const report = yield* fixture.service.runNow;
+
+        expect(fixture.snapshotReads()).toBeGreaterThan(0);
+        expect(report.entries.find((entry) => entry.path === fixture.worktree)).toMatchObject({
+          outcome: "removed",
+          threadId: candidate.id,
+        });
+        expect(yield* fixture.fs.exists(fixture.worktree)).toBe(false);
+      }).pipe(Effect.provide(cleanupTestLayer)),
+  );
+
+  it.live("finds worktree threads through the lookup index before reading shells", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const texts: string[] = [];
+        const fixture = yield* cleanupFixture(
+          undefined,
+          new Proxy(sql, {
+            apply(target, thisArg, args) {
+              if (Array.isArray(args[0])) texts.push(args[0].join(""));
+              return Reflect.apply(target, thisArg, args);
+            },
+          }),
+        );
+        fixture.setThreads([]);
+        fixture.setStoredWorktreePaths([]);
+        yield* fixture.service.runNow;
+        const query = texts.find((text) => text.includes('AS "present"'));
+        expect(query).toBeDefined();
+        const plan = (yield* sql.unsafe<{ readonly detail: string }>(`EXPLAIN QUERY PLAN ${query}`))
+          .map((row) => row.detail)
+          .join("\n");
+        expect(plan).toContain("orchestration_v2_projection_threads_worktree_lookup_idx");
+        expect(plan).not.toMatch(/^SCAN orchestration_v2_projection_threads$/m);
+      }).pipe(Effect.provide(Sqlite.layerMemory)),
+    ),
   );
 });
 

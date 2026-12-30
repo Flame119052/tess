@@ -1890,7 +1890,20 @@ const make = Effect.gen(function* () {
                 ),
               ),
     );
-    const snapshot = yield* readThreads();
+    const hasWorktreeThread =
+      deletedThreads.length > 0 ||
+      (yield* sql<{ readonly present: number }>`
+        SELECT EXISTS(
+          SELECT 1 FROM orchestration_v2_projection_threads
+            INDEXED BY orchestration_v2_projection_threads_worktree_lookup_idx
+          WHERE deleted_at IS NULL
+            AND CASE WHEN json_valid(payload_json)
+              THEN json_extract(payload_json, '$.worktreePath') END IS NOT NULL
+        ) AS "present"
+      `.pipe(NodeSqliteClient.readOnly))[0]?.present === 1;
+    const snapshot: Effect.Success<ReturnType<typeof readThreads>> = hasWorktreeThread
+      ? yield* readThreads()
+      : { projects: [], threads: [] };
     const threadsById = new Map(snapshot.threads.map((thread) => [thread.id, thread]));
     const projectsById = new Map(snapshot.projects.map((entry) => [entry.id, entry]));
     // Failures are cached too, so one broken repository costs one fetch per sweep.

@@ -20,29 +20,43 @@ jobs:
       BUDGET: apps/server/src/provider/agentContextBudget.json
       ALLOW_INCREASE: ${{ contains(github.event.pull_request.labels.*.name, 'agent-context-increase') }}
     steps:
-      - name: Checkout
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          sparse-checkout: apps/server/src/provider/agentContextBudget.json
-          sparse-checkout-cone-mode: false
-          fetch-depth: 2
-
-      # The checkout is the PR merged onto main; compare with that merge's main parent. A fresh
-      # fetch of main can be newer and lower, which reports the PR as growing what main just cut.
-      - name: Compare with main
-        # HEAD is the PR merge commit; its first parent is the main it was built on. A freshly
-        # fetched main can hold lower values the PR never saw, which would read as growth.
+      # Read both small files in one request. The merge's first parent is the
+      # base the PR was tested against, even if main has advanced since.
+      - name: Read agent context budgets
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          if ! git cat-file -e "HEAD^1:$BUDGET" 2>/dev/null; then
+          # GraphQL expands its own variables.
+          # shellcheck disable=SC2016
+          gh api graphql -f owner="$GITHUB_REPOSITORY_OWNER" -f repo="${GITHUB_REPOSITORY#*/}" \
+            -f parent="$GITHUB_SHA^1" -f base="$GITHUB_SHA^1:$BUDGET" -f head="$GITHUB_SHA:$BUDGET" \
+            -f query='
+              query($owner: String!, $repo: String!, $parent: String!, $base: String!, $head: String!) {
+                repository(owner: $owner, name: $repo) {
+                  parent: object(expression: $parent) { oid }
+                  base: object(expression: $base) { ... on Blob { text isTruncated } }
+                  head: object(expression: $head) { ... on Blob { text isTruncated } }
+                }
+              }' > "$RUNNER_TEMP/budgets.json"
+
+      - name: Compare with main
+        run: |
+          budgets="$RUNNER_TEMP/budgets.json"
+          # A missing baseline is allowed only if its commit actually resolved.
+          jq -e '.data.repository.parent.oid' "$budgets" > /dev/null
+          if jq -e '.data.repository.base == null' "$budgets" > /dev/null; then
             echo "main has no agent context budget yet."
             exit 0
           fi
-          git show "HEAD^1:$BUDGET" > "$RUNNER_TEMP/main.json"
-          grown=$(jq -r --slurpfile main "$RUNNER_TEMP/main.json" '
+          for side in base head; do
+            jq -ec --arg side "$side" '.data.repository[$side] | select(.isTruncated == false) | .text | fromjson | objects' \
+              "$budgets" > "$RUNNER_TEMP/$side.json"
+          done
+          grown=$(jq -r --slurpfile main "$RUNNER_TEMP/base.json" '
             to_entries[]
             | select($main[0][.key] != null and .value > $main[0][.key])
             | "\(.key): \($main[0][.key]) -> \(.value) (+\(.value - $main[0][.key]))"
-          ' "$BUDGET")
+          ' "$RUNNER_TEMP/head.json")
           if [ -z "$grown" ]; then
             echo "Agent context is not larger than main."
             exit 0
