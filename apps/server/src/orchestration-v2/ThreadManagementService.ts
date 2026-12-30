@@ -60,11 +60,13 @@ import { derivePendingBackgroundWork } from "@t3tools/shared/orchestrationV2Pend
 import { latestUnheldRun, runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 import { threadTranscriptHeader } from "@t3tools/shared/threadTranscript";
 import { AgentScope } from "@t3tools/shared/AgentScope";
+import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FiberMap from "effect/FiberMap";
 import * as Layer from "effect/Layer";
@@ -741,25 +743,44 @@ const make = Effect.gen(function* () {
   const worktreeRestore = yield* ThreadWorktreeRestore;
 
   const assertProviderInstanceEnabled: ThreadManagementServiceShape["assertProviderInstanceEnabled"] =
-    (input) =>
-      receipts.getByCommandId(input.commandId).pipe(
-        Effect.orElseSucceed(() => Option.none()),
-        Effect.flatMap((receipt) =>
-          Option.isSome(receipt)
-            ? Effect.void
-            : serverSettings.getSettings.pipe(
-                Effect.orDie,
-                Effect.flatMap((current) =>
-                  resolveProjectProviderInstanceEnabled(current, input.projectId, input.instanceId)
-                    ? Effect.void
-                    : new ThreadManagementProviderInstanceDisabledError({
-                        projectId: input.projectId,
-                        instanceId: input.instanceId,
-                      }),
-                ),
-              ),
-        ),
+    (input) => {
+      // A command with a receipt replays its recorded outcome, even after an administrator disabled
+      // the instance or settings became unreadable. Enabled commands need no receipt lookup.
+      const replayOrDisabled = (settingsFailure?: Cause.Cause<never>) =>
+        receipts.getByCommandId(input.commandId).pipe(
+          Effect.orElseSucceed(() => Option.none()),
+          Effect.flatMap((receipt) =>
+            Option.isSome(receipt)
+              ? Effect.void
+              : settingsFailure === undefined
+                ? Effect.fail(
+                    new ThreadManagementProviderInstanceDisabledError({
+                      projectId: input.projectId,
+                      instanceId: input.instanceId,
+                    }),
+                  )
+                : Effect.failCause(settingsFailure),
+          ),
+        );
+      return serverSettings.getSettings.pipe(
+        Effect.orDie,
+        Effect.exit,
+        Effect.flatMap((settings) => {
+          if (Exit.isSuccess(settings)) {
+            return resolveProjectProviderInstanceEnabled(
+              settings.value,
+              input.projectId,
+              input.instanceId,
+            )
+              ? Effect.void
+              : replayOrDisabled();
+          }
+          return Cause.hasInterrupts(settings.cause)
+            ? Effect.failCause(settings.cause)
+            : replayOrDisabled(settings.cause);
+        }),
       );
+    };
 
   const isProviderInstanceEnabledForProject: ThreadManagementServiceShape["isProviderInstanceEnabledForProject"] =
     (input) =>

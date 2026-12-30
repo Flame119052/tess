@@ -23,9 +23,11 @@ import { ProviderDriverKind, ProviderInstanceId } from "@t3tools/contracts/provi
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import * as ProviderAdapter from "@t3tools/provider-core/server/ProviderAdapter";
 import { AgentScope } from "@t3tools/shared/AgentScope";
+import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -81,13 +83,14 @@ const makeStubAdapter = (
 
 const makeLayer = (options?: {
   readonly settings?: Parameters<typeof ServerSettings.layerTest>[0];
+  readonly settingsLayer?: Layer.Layer<ServerSettings.ServerSettingsService>;
   readonly adapters?: ReadonlyArray<ProviderAdapter.ProviderAdapter["Service"]>;
   readonly worktreeRestore?: Layer.Layer<ThreadWorktreeRestore>;
   readonly agentScope?: Layer.Layer<never>;
   readonly runEffectWorker?: boolean;
 }) => {
   const layerDb = SqlitePersistence.layerMemory;
-  const layerSettings = ServerSettings.layerTest(options?.settings);
+  const layerSettings = options?.settingsLayer ?? ServerSettings.layerTest(options?.settings);
   const layerCore = ProviderReplayHarness.layerWithRegistry(
     { name: "thread-management-test" },
     ProviderAdapterRegistry.layerFromAdapters(
@@ -250,6 +253,176 @@ it.effect(
     }).pipe(Effect.provide(layer));
   },
 );
+
+const makeFailingSettingsLayer = (getSettings: Effect.Effect<never, never>) =>
+  Layer.effect(
+    ServerSettings.ServerSettingsService,
+    Effect.map(ServerSettings.ServerSettingsService, (base) =>
+      ServerSettings.ServerSettingsService.of({
+        ...base,
+        getSettings,
+      }),
+    ),
+  ).pipe(Layer.provide(ServerSettings.layerTest()), Layer.orDie);
+
+it.effect("replays a rejected command receipt while the provider is disabled", () => {
+  const projectId = ProjectId.make("project:thread-management:rejected-replay");
+  const threadId = ThreadId.make("thread:thread-management:rejected-replay");
+  const instanceId = ProviderInstanceId.make("codex_work");
+  const layer = makeLayer({
+    adapters: [makeStubAdapter(instanceId)],
+    settings: {
+      providerInstances: { [instanceId]: { driver: "codex", enabled: true } },
+      projectSettingsOverrides: {
+        [projectId]: { providerInstances: { [instanceId]: { enabled: false } } },
+      },
+    },
+  });
+  return Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
+    const threads = yield* ThreadManagementService.ThreadManagementService;
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make("command:rejected-replay:create"),
+      threadId,
+      projectId,
+      title: "Rejected replay",
+      modelSelection: { instanceId, model: "gpt-5.4" },
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      createdBy: "user",
+      creationSource: "web",
+    });
+    const commandId = CommandId.make("command:rejected-replay:dispatch");
+    yield* receipts.insertIfAbsent({
+      commandId,
+      threadId,
+      commandType: "message.dispatch",
+      acceptedAt: yield* DateTime.now,
+      resultSequence: 1,
+      status: "rejected",
+      error: "Original rejection.",
+    });
+    const error = yield* Effect.flip(
+      threads.dispatch({
+        type: "message.dispatch",
+        commandId,
+        threadId,
+        messageId: MessageId.make("message:rejected-replay:dispatch"),
+        text: "Replay rejected.",
+        attachments: [],
+        dispatchMode: { type: "queue_after_active" },
+        createdBy: "agent",
+        creationSource: "server",
+      }),
+    );
+    expect(error).toBeInstanceOf(Orchestrator.OrchestratorCommandPreviouslyRejectedError);
+    expect(error).toMatchObject({ detail: "Original rejection." });
+    expect((yield* orchestrator.getThreadProjection(threadId)).runs).toHaveLength(0);
+  }).pipe(Effect.provide(layer));
+});
+
+it.effect("skips the receipt lookup when the provider instance is enabled", () => {
+  const projectId = ProjectId.make("project:thread-management:enabled-lookup");
+  const commandId = CommandId.make("command:enabled-lookup:missing");
+  return Effect.gen(function* () {
+    const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
+    const threads = yield* ThreadManagementService.ThreadManagementService;
+    const lookup = vi.spyOn(receipts, "getByCommandId");
+    yield* threads.assertProviderInstanceEnabled({
+      projectId,
+      commandId,
+      instanceId: codexInstanceId,
+    });
+    expect(lookup).not.toHaveBeenCalled();
+    lookup.mockRestore();
+  }).pipe(Effect.provide(makeLayer()));
+});
+
+it.effect("preserves receipt replays and settings failures when settings are unreadable", () => {
+  const projectId = ProjectId.make("project:thread-management:settings-failure");
+  const layer = makeLayer({
+    settingsLayer: makeFailingSettingsLayer(Effect.die(new Error("Settings unavailable."))),
+  });
+  return Effect.gen(function* () {
+    const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
+    const threads = yield* ThreadManagementService.ThreadManagementService;
+    for (const status of ["accepted", "rejected"] as const) {
+      const commandId = CommandId.make(`command:settings-failure:${status}`);
+      yield* receipts.insertIfAbsent({
+        commandId,
+        threadId: ThreadId.make("thread:thread-management:settings-failure"),
+        commandType: "message.dispatch",
+        acceptedAt: yield* DateTime.now,
+        resultSequence: 1,
+        status,
+        error: status === "rejected" ? "Original rejection." : null,
+      });
+      yield* threads.assertProviderInstanceEnabled({
+        projectId,
+        commandId,
+        instanceId: codexInstanceId,
+      });
+    }
+    const exit = yield* Effect.exit(
+      threads.assertProviderInstanceEnabled({
+        projectId,
+        commandId: CommandId.make("command:settings-failure:missing"),
+        instanceId: codexInstanceId,
+      }),
+    );
+    expect(Exit.isFailure(exit)).toBe(true);
+    if (Exit.isFailure(exit)) {
+      expect(Cause.hasDies(exit.cause)).toBe(true);
+      const failure = Cause.squash(exit.cause);
+      expect(failure).toBeInstanceOf(Error);
+      if (failure instanceof Error) expect(failure.message).toBe("Settings unavailable.");
+    }
+  }).pipe(Effect.provide(layer));
+});
+
+it.effect("finds a receipt recorded while an unreadable settings read is pending", () => {
+  return Effect.gen(function* () {
+    const entered = yield* Deferred.make<void>();
+    const release = yield* Deferred.make<void>();
+    const layer = makeLayer({
+      settingsLayer: makeFailingSettingsLayer(
+        Effect.gen(function* () {
+          yield* Deferred.succeed(entered, undefined);
+          yield* Deferred.await(release);
+          return yield* Effect.die(new Error("Settings unavailable."));
+        }),
+      ),
+    });
+    yield* Effect.gen(function* () {
+      const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
+      const threads = yield* ThreadManagementService.ThreadManagementService;
+      const projectId = ProjectId.make("project:thread-management:settings-race");
+      const commandId = CommandId.make("command:settings-race:accepted");
+      const effect = threads.assertProviderInstanceEnabled({
+        projectId,
+        commandId,
+        instanceId: codexInstanceId,
+      });
+      const fiber = yield* Effect.forkChild(effect);
+      yield* Deferred.await(entered);
+      yield* receipts.insertIfAbsent({
+        commandId,
+        threadId: ThreadId.make("thread:thread-management:settings-race"),
+        commandType: "message.dispatch",
+        acceptedAt: yield* DateTime.now,
+        resultSequence: 1,
+        status: "accepted",
+        error: null,
+      });
+      yield* Deferred.succeed(release, undefined);
+      yield* Fiber.join(fiber);
+    }).pipe(Effect.provide(layer));
+  });
+});
 
 const startRunningTurn = Effect.fn(function* (threadId: ThreadId) {
   const orchestrator = yield* Orchestrator.OrchestratorV2;
