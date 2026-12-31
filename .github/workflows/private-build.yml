@@ -8,9 +8,9 @@ concurrency:
   group: private-sealed-build
   cancel-in-progress: false
 env:
-  VERSION: "0.1.17-nightly.20261225.1131"
-  SOURCE: "12833347d20e52f7bc6ea0cf4a9d755530f087a2"
-  TREE: "708a386a9b45e174e0b287f414439807fe4ae942"
+  VERSION: "0.1.19-nightly.20261231.2344"
+  SOURCE: "abe04f30aaced90aa1cb57979d1dba7156cb5e2f"
+  TREE: "2b9a1d63c27cae7aae3f7a8ec6b3711297f826c1"
   RECIPIENT: "age1ch8nfcwntactfqt7cwc4jlzv6nedk7vwqk2ejqajvcjs9ya6ughsu9yrgt"
   T3CODE_TELEMETRY_CHANNEL: dev
   NODE_OPTIONS: --max-old-space-size=6144
@@ -30,7 +30,7 @@ jobs:
       - &checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
-          ref: "12833347d20e52f7bc6ea0cf4a9d755530f087a2"
+          ref: "abe04f30aaced90aa1cb57979d1dba7156cb5e2f"
           persist-credentials: false
           sparse-checkout: |
             /*
@@ -132,3 +132,47 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 5
+  tests:
+    if: ${{ true }}
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [server-1, server-2, server-3, server-4, server-5, server-6, server-7, server-8, web-1, web-2, packages, mobile, check]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      SUITE: ${{ matrix.suite }}
+    steps:
+      - *checkout
+      - *verify_tree
+      - name: Prepare host
+        if: matrix.suite == 'packages' || matrix.suite == 'check'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y libsecret-1-dev pkg-config
+      - uses: ./.github/actions/setup-ci-deps
+        with:
+          save-pnpm-store: 'false'
+      - name: Browser for tests
+        if: startsWith(matrix.suite, 'server-') || startsWith(matrix.suite, 'web-')
+        run: |
+          case "$SUITE" in
+            web-*) node apps/web/node_modules/playwright/cli.js install --with-deps --only-shell chromium ;;
+            *) node apps/server/node_modules/playwright-core/cli.js install --with-deps --only-shell chromium ;;
+          esac
+      - name: Electron for tests
+        if: matrix.suite == 'packages' || matrix.suite == 'check'
+        run: vp run --filter @t3tools/desktop ensure:electron
+      - name: Test
+        run: |
+          set -o pipefail
+          case "$SUITE" in
+            server-*) vp run test:cached -- --shard "${SUITE#server-}/8" --concurrency 4 --uncached apps/server/benchmarks/transferBudgetV2.integration.test.ts --uncached apps/server/benchmarks/wireTransferBenchmark.integration.test.ts apps/server ;;
+            web-*) vp run --filter @t3tools/web test --shard "${SUITE#web-}/2" ;;
+            mobile) vp run --filter @t3tools/mobile test 2>&1 | iconv -c -t ascii ;;
+            packages)
+              python3 -B .github/scripts/stage-preview-bundle.test.py
+              node --test .github/scripts/*.test.mjs .github/scripts/*.test.cjs
+              vp run --parallel --concurrency-limit 4 --filter '!t3' --filter '!@t3tools/monorepo' --filter '!@t3tools/web' --filter '!@t3tools/mobile' test 2>&1 | iconv -c -t ascii ;;
+            check) vp run i18n:check && vp run knip:check && vpr check ;;
+          esac
