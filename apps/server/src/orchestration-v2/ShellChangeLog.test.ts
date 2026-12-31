@@ -168,7 +168,8 @@ describe("planShellResume", () => {
       expect(resume.kind).toBe("changes");
       if (resume.kind !== "changes") return;
       expect(shellReplayFromChanges(resume.changes, 0, new Set())).toEqual([
-        { sequence: head, event: { threadId: "thread" }, acknowledgesCommand: true },
+        // Message updates leave a regular thread's row alone, so the pin is its last change.
+        { sequence: 1, event: { threadId: "thread" }, acknowledgesCommand: true },
       ]);
       expect((yield* plan(log, 0, head + 1)).kind).toBe("events");
       log.record([threadEvent(head + 1, "thread", "message.updated")]);

@@ -105,7 +105,7 @@ const make = Effect.gen(function* () {
   // The parent and fork origin are fixed at creation. Re-read all mutable state after taking the lock.
   const originOf = (child: OrchestrationV2AppThread) => ({
     parentThreadId: child.lineage.parentThreadId,
-    forkedNodeId: child.forkedFrom?.type === "node" ? child.forkedFrom.nodeId : undefined,
+    forkedFrom: child.forkedFrom,
   });
 
   // Runs for every domain event; most events return before any work is needed.
@@ -200,7 +200,7 @@ const make = Effect.gen(function* () {
       if (event.type !== "runtime-request.updated" || event.payload.kind !== "user_input") {
         return;
       }
-      const { parentThreadId, forkedNodeId } =
+      const { parentThreadId, forkedFrom } =
         origin ?? originOf(yield* projections.getThread(event.threadId));
       if (parentThreadId === null) return;
       const request = yield* projections.getRuntimeRequest(event.threadId, event.payload.id);
@@ -217,7 +217,8 @@ const make = Effect.gen(function* () {
         askingRun ??
         (yield* projections.getThreadRecords(event.threadId, ["runs"], { latestRunLimit: 1 }))
           .runs[0];
-      const taskId = run?.delegatedTaskId ?? forkedNodeId;
+      const taskId =
+        run?.delegatedTaskId ?? (forkedFrom?.type === "node" ? forkedFrom.nodeId : undefined);
       if (taskId === undefined) return;
       const parent = yield* projections.getThreadRecords(parentThreadId, ["subagents", "runs"], {
         subagentIds: [taskId],
@@ -231,13 +232,12 @@ const make = Effect.gen(function* () {
       ) {
         return;
       }
-      const child = yield* projections.getThread(event.threadId);
-      if (isQuietFollowup(task, child)) {
-        const controls = yield* projections.getDelegatedChildControls(child.id, {
+      if (isQuietFollowup(task, { forkedFrom })) {
+        const controls = yield* projections.getDelegatedChildControls(event.threadId, {
           taskIds: [task.id],
           windowSize: Orchestrator.DELEGATED_CHILD_RUN_WINDOW,
         });
-        const { messages } = yield* projections.getThreadRecords(child.id, ["messages"], {
+        const { messages } = yield* projections.getThreadRecords(event.threadId, ["messages"], {
           messageRoles: ["user"],
           messageRunIds: delegatedTaskRuns(controls, task.id).map(({ id }) => id),
         });
@@ -274,9 +274,9 @@ const make = Effect.gen(function* () {
   ): Effect.Effect<ReturnType<typeof originOf> | null, ProjectionStore.ProjectionStoreV2Error> => {
     switch (event.type) {
       case "run.updated":
-        return Effect.succeed({ parentThreadId: event.threadId, forkedNodeId: undefined });
+        return Effect.succeed({ parentThreadId: event.threadId, forkedFrom: null });
       case "subagent.updated":
-        return Effect.succeed({ parentThreadId: event.payload.threadId, forkedNodeId: undefined });
+        return Effect.succeed({ parentThreadId: event.payload.threadId, forkedFrom: null });
       case "runtime-request.updated":
         return event.payload.kind === "user_input"
           ? projections.getThread(event.threadId).pipe(Effect.map(originOf))
