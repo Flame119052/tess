@@ -8,9 +8,9 @@ concurrency:
   group: private-sealed-build
   cancel-in-progress: false
 env:
-  VERSION: "0.1.19-nightly.20261231.2344"
-  SOURCE: "abe04f30aaced90aa1cb57979d1dba7156cb5e2f"
-  TREE: "2b9a1d63c27cae7aae3f7a8ec6b3711297f826c1"
+  VERSION: "0.1.19-nightly.20261231.2352"
+  SOURCE: "64abe07941809ba9448694031474170b8c96b728"
+  TREE: "a75647e708b1eb64c15af499dd68f6d9683e1f18"
   RECIPIENT: "age1ch8nfcwntactfqt7cwc4jlzv6nedk7vwqk2ejqajvcjs9ya6ughsu9yrgt"
   T3CODE_TELEMETRY_CHANNEL: dev
   NODE_OPTIONS: --max-old-space-size=6144
@@ -30,7 +30,7 @@ jobs:
       - &checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
-          ref: "abe04f30aaced90aa1cb57979d1dba7156cb5e2f"
+          ref: "64abe07941809ba9448694031474170b8c96b728"
           persist-credentials: false
           sparse-checkout: |
             /*
